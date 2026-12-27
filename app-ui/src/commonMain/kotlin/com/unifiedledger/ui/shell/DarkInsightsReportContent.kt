@@ -1,7 +1,6 @@
 package com.unifiedledger.ui.shell
 
 import androidx.compose.foundation.lazy.LazyListScope
-import com.unifiedledger.ui.theme.DarkLedgerTheme
 
 internal fun LazyListScope.darkInsightsReportItems(
     controller: DarkInsightsController,
@@ -10,17 +9,11 @@ internal fun LazyListScope.darkInsightsReportItems(
     onManageBudget: () -> Unit,
 ) {
     item(key = "insights-summary") {
-        DarkInsightsSummaryCard(
-            data = data,
-            budgetProgress = controller.budgetProgress,
-        )
+        DarkInsightsSummaryCard(data = data)
     }
     if (data.isEmpty) {
         item(key = "insights-empty") {
-            DarkInsightsMessageCard(
-                text = darkInsightsEmptyText(data),
-                barColor = DarkLedgerTheme.colors.accent,
-            )
+            DarkInsightsMessageCard(text = darkInsightsEmptyText(data))
         }
     }
     if (showMonthly) {

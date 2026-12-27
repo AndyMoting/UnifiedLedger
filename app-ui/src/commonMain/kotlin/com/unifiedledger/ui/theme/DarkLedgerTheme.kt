@@ -9,13 +9,24 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.LocalAppearanceMode
+import com.unifiedledger.ui.LocalAppearancePreferences
+import com.unifiedledger.ui.UiStylePreset
 import com.unifiedledger.ui.isDarkAppearance
+import com.unifiedledger.ui.resolveUnifiedTheme
+import com.unifiedledger.ui.shell.LocalQuietStyleTokens
+import com.unifiedledger.ui.shell.QuietLedgerTheme
+import com.unifiedledger.ui.shell.QuietStyleTokens
+import ui.feice.mochi.ios.iosColorScheme
+import ui.feice.mochi.theme.MochiColorScheme
+import ui.feice.mochi.theme.MochiTheme
 
 const val DARK_LEDGER_TABULAR_NUM_FEATURE = "tnum"
 
@@ -47,56 +58,171 @@ data class DarkLedgerColors(
     /** System alert, validation error, destructive action, and rejection banner accent. */
     val signal: Color = Color(0xFFFF7C63),
     val signalSoft: Color = Color(0x26FF7C63),
+    /** Signal accent that stays readable as text on the tonal surfaces. */
+    val signalText: Color = Color(0xFFFFA28E),
     /** Positive financial inflow / income semantic accent. */
     val green: Color = Color(0xFF58C497),
     /** Financial outflow / expense / negative delta semantic accent (distinct from system [signal]). */
     val red: Color = Color(0xFFFF7C6D),
+    /** Solid destructive fill for the quiet palette's inverted danger actions. */
+    val redSolid: Color = Color(0xFFC83628),
     val amber: Color = Color(0xFFD9AD65),
     val teal: Color = Color(0xFF62B9A8),
     val violet: Color = Color(0xFFB2A0E5),
     val rose: Color = Color(0xFFE58A9F),
     val heroBg: Color = Color(0xFF1E2220),
+    /** Text color on the inverted [heroBg] / [ink] surfaces. */
+    val inkOn: Color = Color(0xFF0D100E),
+    /** Hero-panel text color kept for the existing hero surfaces. */
     val heroInk: Color = Color(0xFFF6F3EA),
+    /** Secondary/helper text on the hero panel; always paired with [heroBg]. */
+    val heroMuted: Color = Color(0xFFB9B8B1),
 )
 
 val LocalDarkLedgerColors = staticCompositionLocalOf { DarkLedgerColors() }
 
+/** Light Mode Option C · Midnight Glass: Soft Warm Alabaster + Slate Ink + Deep Indigo. */
+fun lightLedgerColors(preset: UiStylePreset = UiStylePreset.IOS): DarkLedgerColors {
+    resolveUnifiedTheme(preset)
+    val bg = Color(0xFFF8F8F6)
+    val bgDeep = Color(0xFFF0F0ED)
+    val surface = Color(0xFFFFFFFF)
+    val surface2 = Color(0xFFF2F3F5)
+    val surface3 = Color(0xFFEBEDF1)
+    val ink = Color(0xFF222936)
+    val muted = Color(0xFF596272)
+    val accent = Color(0xFF414BA8)
+    val accentSoft = Color(0xFF414BA8).copy(alpha = 0.09f)
+    val income = Color(0xFF146648)
+    val expense = Color(0xFF414B60)
+    val warning = Color(0xFF855000)
+    val destructive = Color(0xFFB4233C)
+    val colors =
+        DarkLedgerColors(
+            bg = bg,
+            bgDeep = bgDeep,
+            surface = surface,
+            surface2 = surface2,
+            surface3 = surface3,
+            surfaceGlass = surface.copy(alpha = 0.92f),
+            ink = ink,
+            ink2 = muted,
+            muted = muted,
+            faint = muted,
+            line = Color(0xFF222936).copy(alpha = 0.08f),
+            line2 = Color(0xFF222936).copy(alpha = 0.16f),
+            accent = accent,
+            accentStrong = accent,
+            accentSoft = accentSoft,
+            accentOn = Color(0xFFFFFFFF),
+            accentText = accent,
+            signal = destructive,
+            signalSoft = Color(0xFFB4233C).copy(alpha = 0.10f),
+            signalText = destructive,
+            green = income,
+            red = expense,
+            redSolid = destructive,
+            amber = warning,
+            teal = accent,
+            violet = accent,
+            rose = destructive,
+            heroBg = surface,
+            inkOn = Color(0xFFFFFFFF),
+            heroInk = ink,
+            heroMuted = muted,
+        )
+    return colors.withReadableText()
+}
+
+/** Dark Mode Option C · Midnight Glass: Midnight Navy + Moonlight Ink + Periwinkle Indigo. */
+fun darkLedgerColors(preset: UiStylePreset = UiStylePreset.IOS): DarkLedgerColors {
+    resolveUnifiedTheme(preset)
+    val bg = Color(0xFF101320)
+    val bgDeep = Color(0xFF0B0D16)
+    val surface = Color(0xFF191E2E)
+    val surface2 = Color(0xFF22283A)
+    val surface3 = Color(0xFF2D3448)
+    val ink = Color(0xFFF5F6FA)
+    val muted = Color(0xFFA5ADBF)
+    val accent = Color(0xFF92A8FF)
+    val accentSoft = Color(0xFF92A8FF).copy(alpha = 0.14f)
+    val income = Color(0xFF71DBAD)
+    val expense = Color(0xFFCDD4E1)
+    val warning = Color(0xFFFFA477)
+    val destructive = Color(0xFFFF8998)
+    val colors =
+        DarkLedgerColors(
+            bg = bg,
+            bgDeep = bgDeep,
+            surface = surface,
+            surface2 = surface2,
+            surface3 = surface3,
+            surfaceGlass = surface.copy(alpha = 0.88f),
+            ink = ink,
+            ink2 = muted,
+            muted = muted,
+            faint = muted,
+            line = Color(0xFFFFFFFF).copy(alpha = 0.10f),
+            line2 = Color(0xFFFFFFFF).copy(alpha = 0.18f),
+            accent = accent,
+            accentStrong = accent,
+            accentSoft = accentSoft,
+            accentOn = Color(0xFF101320),
+            accentText = accent,
+            signal = destructive,
+            signalSoft = Color(0xFFFF8998).copy(alpha = 0.16f),
+            signalText = destructive,
+            green = income,
+            red = expense,
+            redSolid = destructive,
+            amber = warning,
+            teal = accent,
+            violet = accent,
+            rose = destructive,
+            heroBg = surface,
+            inkOn = bg,
+            heroInk = ink,
+            heroMuted = muted,
+        )
+    return colors.withReadableText()
+}
+
+private fun midnightLedgerColors(darkTheme: Boolean): DarkLedgerColors = if (darkTheme) darkLedgerColors() else lightLedgerColors()
+
 /**
- * The light appearance palette, preserving every semantic role of [DarkLedgerColors]. Text roles
- * are WCAG AA verified (>= 4.5:1) on [DarkLedgerColors.bg], [DarkLedgerColors.surface] and
- * [DarkLedgerColors.surface2]; the semantic accents stay readable as text/icon foregrounds on the
- * light surfaces. All roles are opaque except the overlay/border tokens and glass surface.
+ * Bridges the Option C Midnight Glass palette into the Mochi component color scheme so Mochi
+ * controls share the same semantic tones as [DarkLedgerColors].
  */
-fun lightLedgerColors(): DarkLedgerColors =
-    DarkLedgerColors(
-        bg = Color(0xFFF5F4EF),
-        bgDeep = Color(0xFFECEAE3),
-        surface = Color(0xFFFFFFFF),
-        surface2 = Color(0xFFF1F0EA),
-        surface3 = Color(0xFFE5E4DC),
-        surfaceGlass = Color(0xEDFFFFFF),
-        ink = Color(0xFF141714),
-        ink2 = Color(0xFF3A4039),
-        muted = Color(0xFF4F574E),
-        faint = Color(0xFF646C62),
-        line = Color(0x17141714),
-        line2 = Color(0x2B141714),
-        accent = Color(0xFF3E57C2),
-        accentStrong = Color(0xFF2F48B0),
-        accentSoft = Color(0x263E57C2),
-        accentOn = Color(0xFFFFFFFF),
-        accentText = Color(0xFF2E489F),
-        signal = Color(0xFFB3261E),
-        signalSoft = Color(0x1FB3261E),
-        green = Color(0xFF1E7A4C),
-        red = Color(0xFFB23A2E),
-        amber = Color(0xFF8A5A00),
-        teal = Color(0xFF146F66),
-        violet = Color(0xFF6449A8),
-        rose = Color(0xFFA63D5B),
-        heroBg = Color(0xFF1F2421),
-        heroInk = Color(0xFFF6F3EA),
+internal fun midnightMochiColorScheme(darkTheme: Boolean): MochiColorScheme {
+    val colors = midnightLedgerColors(darkTheme)
+    return iosColorScheme(darkTheme, false).copy(
+        primary = colors.accent,
+        onPrimary = colors.accentOn,
+        primaryContainer = colors.accentSoft,
+        onPrimaryContainer = colors.accentText,
+        secondary = colors.teal,
+        onSecondary = colors.bgDeep,
+        tertiary = colors.amber,
+        onTertiary = colors.bgDeep,
+        background = colors.bg,
+        onBackground = colors.ink,
+        surface = colors.surface,
+        onSurface = colors.ink,
+        surfaceVariant = colors.surface2,
+        onSurfaceVariant = colors.ink2,
+        surfaceContainerLowest = colors.bgDeep,
+        surfaceContainerLow = colors.surface,
+        surfaceContainer = colors.surface2,
+        surfaceContainerHigh = colors.surface2,
+        surfaceContainerHighest = colors.surface3,
+        outline = colors.line2,
+        outlineVariant = colors.line,
+        error = colors.signal,
+        onError = colors.bgDeep,
+        errorContainer = colors.signalSoft,
+        onErrorContainer = colors.signalText,
     )
+}
 
 /** Material-independent typography tokens usable from modules without a direct Material 3 dependency. */
 @Immutable
@@ -273,6 +399,12 @@ object DarkLedgerTheme {
         @Composable
         @ReadOnlyComposable
         get() = MaterialTheme.typography
+
+    /** Preset-driven corner, border and dock-material tokens for the active style preset. */
+    val style: QuietStyleTokens
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalQuietStyleTokens.current
 }
 
 @Composable
@@ -281,15 +413,13 @@ fun DarkLedgerTheme(
     textStyles: DarkLedgerTextStyles = DarkLedgerTextStyles(),
     typography: Typography = darkLedgerTypography(textStyles),
     darkTheme: Boolean = isDarkAppearance(LocalAppearanceMode.current),
+    stylePreset: UiStylePreset = LocalAppearancePreferences.current.stylePreset(),
     content: @Composable () -> Unit,
 ) {
+    val unifiedPreset = resolveUnifiedTheme(stylePreset)
     val resolvedColors =
         colors
-            ?: if (darkTheme) {
-                DarkLedgerColors()
-            } else {
-                lightLedgerColors()
-            }
+            ?: remember(darkTheme, unifiedPreset) { midnightLedgerColors(darkTheme) }
     val colorScheme =
         if (darkTheme) {
             darkLedgerColorScheme(resolvedColors)
@@ -297,13 +427,64 @@ fun DarkLedgerTheme(
             lightLedgerColorScheme(resolvedColors)
         }
     CompositionLocalProvider(
+        LocalAmountMask provides (LocalAmountMask.current || LocalAppearancePreferences.current.amountMasked()),
         LocalDarkLedgerColors provides resolvedColors,
-        LocalDarkLedgerTextStyles provides textStyles,
     ) {
-        MaterialTheme(
-            colorScheme = colorScheme,
-            typography = typography,
-            content = content,
+        QuietLedgerTheme(darkTheme = darkTheme, stylePreset = unifiedPreset) {
+            val bridgedTextStyles = rememberBridgedTextStyles(textStyles)
+            val bridgedTypography =
+                remember(typography, textStyles, bridgedTextStyles) {
+                    if (typography == darkLedgerTypography(textStyles)) {
+                        darkLedgerTypography(bridgedTextStyles)
+                    } else {
+                        typography
+                    }
+                }
+            CompositionLocalProvider(LocalDarkLedgerTextStyles provides bridgedTextStyles) {
+                MaterialTheme(
+                    colorScheme = colorScheme,
+                    typography = bridgedTypography,
+                    content = content,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Bridges the active Mochi theme's typography (including Nothing's dot-matrix display font) into
+ * Quiet Ledger's own [DarkLedgerTextStyles]. The default tokens adopt the Mochi metrics while
+ * keeping tabular numerals on the amount-bearing display/headline styles; caller-supplied custom
+ * styles keep their metrics and only inherit the active Mochi font family.
+ */
+@Composable
+private fun rememberBridgedTextStyles(textStyles: DarkLedgerTextStyles): DarkLedgerTextStyles {
+    val mochiText = MochiTheme.textStyles
+    return remember(textStyles, mochiText) {
+        val useMochiMetrics = textStyles == DarkLedgerTextStyles()
+
+        fun adopt(
+            base: TextStyle,
+            mochiStyle: TextStyle,
+            tabular: Boolean = false,
+        ): TextStyle {
+            val fontFamily = mochiStyle.fontFamily ?: base.fontFamily
+            val merged = if (useMochiMetrics) mochiStyle.copy(fontFamily = fontFamily) else base.copy(fontFamily = fontFamily)
+            return if (tabular) merged.tabularNumbers() else merged
+        }
+        DarkLedgerTextStyles(
+            displaySmall = adopt(textStyles.displaySmall, mochiText.displaySmall, tabular = true),
+            headlineMedium = adopt(textStyles.headlineMedium, mochiText.headlineMedium, tabular = true),
+            headlineSmall = adopt(textStyles.headlineSmall, mochiText.headlineSmall, tabular = true),
+            titleLarge = adopt(textStyles.titleLarge, mochiText.titleLarge),
+            titleMedium = adopt(textStyles.titleMedium, mochiText.titleMedium),
+            titleSmall = adopt(textStyles.titleSmall, mochiText.titleSmall),
+            bodyLarge = adopt(textStyles.bodyLarge, mochiText.bodyLarge),
+            bodyMedium = adopt(textStyles.bodyMedium, mochiText.bodyMedium),
+            bodySmall = adopt(textStyles.bodySmall, mochiText.bodySmall),
+            labelLarge = adopt(textStyles.labelLarge, mochiText.labelLarge),
+            labelMedium = adopt(textStyles.labelMedium, mochiText.labelMedium),
+            labelSmall = adopt(textStyles.labelSmall, mochiText.labelSmall),
         )
     }
 }

@@ -36,33 +36,34 @@ class ShareDeliveryHostWiringTest {
         // P709SD-05: without this line the channel can never match a resumed token, every delivery
         // parks, and the whole suite would stay green — so pin the wiring itself.
         val root =
-            repositoryFile("android-app/src/main/kotlin/com/unifiedledger/android/App.kt")
+            repositoryFile("android-app/src/main/kotlin/com/unifiedledger/android/MainActivity.kt")
                 .toFile()
                 .readLines()
                 .map { it.trim() }
                 .filterNot { it.startsWith("//") }
         assertTrue(
-            root.any { it == "inboundHostToken = activity," },
-            "the Android composition root must bind the Activity as the inbound host token",
+            root.any { it == "inboundHostToken = this@MainActivity," },
+            "the Android root must bind the Activity as the inbound host token",
         )
     }
 
     @Test
     fun theCompositionBindsAndUnbindsTheSameHostToken() {
-        // P709SD2-06: the actual bind point is the composition, one level below App.kt. Passing a null
-        // token there would park every delivery silently while the rest of the suite stayed green.
+        // P709SD2-06: the actual bind point is the dark shell's external-navigation effects, one
+        // level below MainActivity. Passing a null token there would park every delivery silently
+        // while the rest of the suite stayed green.
         val composition =
-            repositoryFile("app-ui/src/commonMain/kotlin/com/unifiedledger/ui/P503App.kt")
+            repositoryFile("app-ui/src/commonMain/kotlin/com/unifiedledger/ui/shell/DarkShellExternalNavigationEffects.kt")
                 .toFile()
                 .readLines()
                 .map { it.trim() }
                 .filterNot { it.startsWith("//") || it.startsWith("*") || it.startsWith("/*") }
         assertTrue(
             composition.any { it.startsWith("externalNavigationChannel?.subscribe(inboundHostToken) { request ->") },
-            "the composition must bind the inbound host token it was given",
+            "the dark shell must bind the inbound host token it was given",
         )
-        // ACC-D-SHARE-02 turned the one-line onDispose into a block (it now unbinds BOTH the request
-        // and the refusal binding), so this pins the two statements rather than the old one-liner.
+        // ACC-D-SHARE-02: disposing the composition unbinds BOTH the request and the refusal binding,
+        // so this pins the two statements rather than the old one-liner.
         assertTrue(
             composition.any { it == "externalNavigationChannel?.subscribe(inboundHostToken, null)" },
             "disposing the composition must unbind the request binding of that same token",
@@ -75,29 +76,73 @@ class ShareDeliveryHostWiringTest {
 
     @Test
     fun theCompositionRendersARefusalAsASiblingOfEverySurface() {
-        // ACC-D-SHARE-02: a refusal has no pending slot to land in, and the reducer's Busy field exists
-        // only on slot surfaces. Rendering it as a sibling of the surface content is what makes it
-        // visible on the read-only detail / recycle bin / failure pages too, so pin both the binding and
-        // the render seam's position.
-        val composition =
-            repositoryFile("app-ui/src/commonMain/kotlin/com/unifiedledger/ui/P503App.kt")
+        // ACC-D-SHARE-02: a refusal has no pending slot to land in, and the shell Busy field exists
+        // only on slot surfaces. Rendering it in a sibling overlay of the surface content is what
+        // makes it visible on the read-only detail / recycle bin / failure pages too, so pin both
+        // the binding and the render seam's position in the dark shell.
+        val effects =
+            repositoryFile("app-ui/src/commonMain/kotlin/com/unifiedledger/ui/shell/DarkShellExternalNavigationEffects.kt")
                 .toFile()
                 .readText()
         assertTrue(
-            composition.contains("externalNavigationChannel?.subscribeShareRejections(inboundHostToken) { reason ->"),
-            "the composition must bind the refusal channel to the same host token",
+            effects.contains("externalNavigationChannel?.subscribeShareRejections(inboundHostToken) { reason ->"),
+            "the dark shell must bind the refusal channel to the same host token",
         )
-        assertTrue(composition.contains("hostShareRejection = reason"), "the refusal must land the host-level notice")
         assertTrue(
-            composition.contains("hostShareRejection?.let { reason ->"),
+            effects.contains("latestShareRejectionChange.value(reason)"),
+            "the refusal must land the host-level notice",
+        )
+        val banners =
+            repositoryFile("app-ui/src/commonMain/kotlin/com/unifiedledger/ui/shell/DarkShellBanners.kt")
+                .toFile()
+                .readText()
+        assertTrue(
+            banners.contains("shareRejection?.let { reason ->"),
             "the notice must be rendered (a stored-but-never-shown value is the silent drop again)",
         )
-        val noticeAt = composition.indexOf("hostShareRejection?.let { reason ->")
-        // The surface seam is the weight(1f) box that wraps the whole state dispatch. It now carries the
-        // push-slide modifier (`miuixPushModifier`), so the needle stops before the closing paren: the
-        // pinned fact is still "the notice renders ABOVE that box", not the exact modifier argument list.
-        val contentAt = composition.indexOf("Box(Modifier.weight(1f)")
-        assertTrue(noticeAt in 0 until contentAt, "the notice must render ABOVE the surface content, not inside one state")
+        assertTrue(
+            banners.contains("DarkShareRejectionBanner("),
+            "the rendered notice must be the shared share-rejection banner",
+        )
+        val content =
+            repositoryFile("app-ui/src/commonMain/kotlin/com/unifiedledger/ui/shell/DarkShellMainContent.kt")
+                .toFile()
+                .readText()
+        assertTrue(
+            content.contains("shareRejection = shareRejection,"),
+            "the shell must hand the stored refusal to the banner overlay",
+        )
+        val swipeHost =
+            repositoryFile("app-ui/src/commonMain/kotlin/com/unifiedledger/ui/shell/DarkShellSwipeVoidHost.kt")
+                .toFile()
+                .readText()
+        assertTrue(
+            swipeHost.contains("DarkLedgerShellBanners(") && swipeHost.contains("shareRejection = shareRejection,"),
+            "the banner host must forward the stored refusal to DarkLedgerShellBanners",
+        )
+        val branchAt = content.indexOf("if (showMine) {")
+        assertTrue(branchAt >= 0, "the shell must keep the mine/other surface if/else branch")
+        val elseAt = content.indexOf("} else {", branchAt)
+        assertTrue(elseAt > branchAt, "the shell must keep the mine/other surface if/else branch")
+        val elseOpen = content.indexOf('{', elseAt)
+        val elseClose = matchingBrace(content, elseOpen)
+        assertTrue(elseClose > elseOpen, "the else branch must be a balanced block")
+        val mineSurfaceAt = content.indexOf("DarkShellMineScreenHost(", branchAt)
+        assertTrue(
+            mineSurfaceAt in (branchAt + 1) until elseAt,
+            "the mine surface must sit inside the if branch",
+        )
+        val contentAt = content.indexOf("DarkLedgerShellMainContent(", elseOpen)
+        assertTrue(
+            contentAt in (elseOpen + 1) until elseClose,
+            "the non-mine surface must sit inside the else branch",
+        )
+        val bannersAt = content.indexOf("DarkShellSwipeBannersHost(")
+        assertTrue(bannersAt >= 0, "the banner overlay host must exist")
+        assertTrue(
+            bannersAt > elseClose,
+            "the banner overlay must be composed after the entire if/else block, outside both surface branches",
+        )
     }
 
     @Test
@@ -152,5 +197,51 @@ class ShareDeliveryHostWiringTest {
             candidate = candidate.parent ?: error("repository root not found")
         }
         error("repository root not found")
+    }
+
+    private fun matchingBrace(
+        source: String,
+        openAt: Int,
+    ): Int {
+        assertTrue(openAt in source.indices && source[openAt] == '{', "expected an opening brace")
+        var depth = 0
+        var index = openAt
+        while (index < source.length) {
+            when (source[index]) {
+                '{' -> depth += 1
+                '}' -> {
+                    depth -= 1
+                    if (depth == 0) return index
+                }
+                '"' -> {
+                    index += 1
+                    while (index < source.length && source[index] != '"') {
+                        if (source[index] == '\\') index += 1
+                        index += 1
+                    }
+                }
+                '\'' -> {
+                    index += 1
+                    while (index < source.length && source[index] != '\'') {
+                        if (source[index] == '\\') index += 1
+                        index += 1
+                    }
+                }
+                '/' -> {
+                    when (source.getOrNull(index + 1)) {
+                        '/' -> {
+                            val newline = source.indexOf('\n', index + 2)
+                            index = if (newline < 0) source.length else newline
+                        }
+                        '*' -> {
+                            val end = source.indexOf("*/", index + 2)
+                            index = if (end < 0) source.length else end + 1
+                        }
+                    }
+                }
+            }
+            index += 1
+        }
+        return -1
     }
 }

@@ -64,6 +64,9 @@ import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.Money
 import com.unifiedledger.domain.PostingId
 import com.unifiedledger.ui.ImportFilePickResultChannel
+import com.unifiedledger.ui.LedgerLeaseScope
+import com.unifiedledger.ui.LedgerRuntimeOwner
+import com.unifiedledger.ui.LedgerStartupResult
 import com.unifiedledger.ui.UuidV7ImportCommitIdSource
 import java.io.File
 import java.security.SecureRandom
@@ -163,24 +166,64 @@ internal class P801ChainFixture(
     lateinit var handle: AndroidLedgerDatabaseHandle
         private set
 
+    private var owner: LedgerRuntimeOwner<CloseableLedgerGraph>? = null
+    private var leaseScope: LedgerLeaseScope? = null
+
     /**
-     * Opens the production graph. [openDriver] is the documented injectable seam on
-     * [openAndroidStableStorageLedger]: the production default is called unchanged, and the handle
-     * it returns is captured here (the driver itself stays private to that handle).
+     * Opens the production graph through the production runtime owner. [openDriver] is the
+     * documented injectable seam on [openAndroidStableStorageLedger]: the production default is
+     * called unchanged, and the handle it returns is captured here (the driver itself stays private
+     * to that handle). The owner is the same lease boundary the product shell uses, and the lease
+     * scope carries the graph's own reconciliation read/bind/propose/confirm ports so the surviving
+     * gateway layer can drive them under that lease.
      */
     fun open() {
-        graph =
-            openAndroidStableStorageLedger(
-                context = context,
-                importFilePickPort = silentImportPort(),
-                importPickChannel = ImportFilePickResultChannel(),
-                openDriver = { name -> createAndroidLedgerDatabase(context, name).also { handle = it } },
+        var boundScope: LedgerLeaseScope? = null
+        val runtimeOwner =
+            LedgerRuntimeOwner<CloseableLedgerGraph>(
+                openGeneration = {
+                    openAndroidStableStorageLedger(
+                        context = context,
+                        importFilePickPort = silentImportPort(),
+                        importPickChannel = ImportFilePickResultChannel(),
+                        openDriver = { name -> createAndroidLedgerDatabase(context, name).also { handle = it } },
+                    ).also { opened ->
+                        graph = opened
+                        val scope =
+                            checkNotNull(boundScope) {
+                                "the lease scope must exist before the owner opens the graph"
+                            }
+                        scope.accountReconciliationRead = opened.accountReconciliationRead
+                        scope.proposeReconciliationCandidates = opened.proposeReconciliationCandidates
+                        scope.bindReconciliationEvidence = opened.bindReconciliationEvidence
+                        scope.confirmReconciliationLink = opened.confirmReconciliationLink
+                    }
+                },
+                closeGraph = { opened -> opened.close() },
+                facadeOf = { opened -> opened.facade },
             )
+        val scope = LedgerLeaseScope(runtimeOwner)
+        boundScope = scope
+        leaseScope = scope
+        owner = runtimeOwner
+        val started = runtimeOwner.startup()
+        check(started is LedgerStartupResult.Started) { "the production runtime owner must start, got $started" }
     }
+
+    /** The lease scope bound to the opened graph; valid once [open] succeeded. */
+    fun leaseScope(): LedgerLeaseScope = checkNotNull(leaseScope) { "the fixture must be opened before the lease scope is read" }
+
+    /** The owner's in-flight operation-lease count (every gateway call must release its lease). */
+    fun inFlightLeaseCount(): Int = owner?.inFlightLeaseCount ?: 0
 
     /** Closes the graph (which closes the driver) and removes this case's whole ledger root. */
     override fun close() {
-        if (::graph.isInitialized) graph.close()
+        val activeOwner = owner
+        if (activeOwner != null) {
+            activeOwner.closeActiveGraph()
+        } else if (::graph.isInitialized) {
+            graph.close()
+        }
         root.deleteRecursively()
     }
 

@@ -63,6 +63,16 @@ internal fun DarkEntryKeypad(
             horizontalArrangement = Arrangement.spacedBy(KEY_ROW_SPACING),
         ) {
             DarkKeyButton(
+                key = DarkExpressionKey.LEFT_PAREN,
+                onClick = { onKey(DarkExpressionKey.LEFT_PAREN) },
+                modifier = Modifier.weight(1f),
+            )
+            DarkKeyButton(
+                key = DarkExpressionKey.RIGHT_PAREN,
+                onClick = { onKey(DarkExpressionKey.RIGHT_PAREN) },
+                modifier = Modifier.weight(1f),
+            )
+            DarkKeyButton(
                 key = DarkExpressionKey.CLEAR,
                 onClick = onClear,
                 modifier = Modifier.weight(1f),
@@ -89,7 +99,7 @@ private fun DarkKeyButton(
     val background = if (isMuted) colors.surface else colors.surface2
     val textColor =
         when {
-            key.isOperator -> colors.accentText
+            key.isOperator || key.isParen -> colors.accentText
             isMuted -> colors.muted
             else -> colors.ink
         }

@@ -1591,8 +1591,7 @@ internal sealed interface ImportReviewRenderItem {
      * P8-04 i1 (D-11): the 「获取导入模板」 entry row. It renders directly after the format
      * matrix (the P8-00 entry's placement precedent: the template is the FIRST thing a user
      * without a self-entry sheet needs, before any picker), carries no availability semantics
-     * (the template download is platform-independent) and dispatches the typed
-     * [P503UiEvent.RequestImportTemplateDownload] via the composable's callback — zero
+     * (the template download is platform-independent) and triggers the template download callback — zero
      * presentation state beyond its existence (reducer-absorbed everywhere; the host owns the
      * SAF launch).
      */
@@ -1743,7 +1742,7 @@ internal sealed interface ImportReviewRenderItem {
      * D-332 (approved v2, Q1 = ③+①): `enumerationInProgress` rides the render item so the
      * composable can disable the confirm affordance while the session-level enumeration round
      * is still landing pages — the visualized form of the D-280 §3.4 refusal gate
-     * (`P503App.kt` `confirmImportDuplicateGroupDisposition`), whose semantics stay untouched:
+     * (host-side duplicate-group disposition confirmation), whose semantics stay untouched:
      * the confirm is still refused until the round ends, the disabled state only makes the
      * refusal visible BEFORE the tap. The visible copy never changes (frozen); the in-flight
      * hint travels in `contentDescription` only (Q3). Default `false` keeps every pre-D-332
@@ -1979,7 +1978,7 @@ internal fun importReviewRenderItems(
         // flag — the same `view.groupEnumerationInProgress` source that carries the
         // 正在整理重复组…… progress line (:1359, cleared only by the round's Completed). The
         // composable disables the confirm affordance while the flag holds and re-enables it
-        // when the round clears it; the refusal gate itself (P503App confirm) stays untouched.
+        // when the round clears it; the refusal gate itself stays untouched.
         items +=
             ImportReviewRenderItem.GroupDispositionCardFooter(
                 itemCount = page.totalCount,

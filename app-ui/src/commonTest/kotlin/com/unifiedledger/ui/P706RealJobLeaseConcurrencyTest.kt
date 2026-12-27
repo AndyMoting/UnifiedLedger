@@ -598,7 +598,7 @@ class P706RealJobLeaseConcurrencyTest {
         )
 
     /**
-     * The composition-root dispatch-run shape (P503App runImportBatchDispatch): ONE lease covers
+     * The composition-root dispatch-run shape: ONE lease covers
      * the pre-phase read, the use-case factory and the sequential per-item loop, and the execute
      * callback runs the real [ConfirmImportCandidate] core chain.
      *

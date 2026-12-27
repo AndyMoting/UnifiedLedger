@@ -82,6 +82,13 @@ interface DarkLedgerReadGateway {
         cursor: TagMerchantFilterCursor? = null,
     ): DarkSearchPageResult = DarkSearchPageResult.Unavailable(DARK_SEARCH_UNWIRED_MESSAGE)
 
+    /**
+     * Optional count-only helper for predicted facet counts. Implementations that cannot answer
+     * count-only return `null` (the default), and callers fall back to the authoritative total
+     * count of the bounded search read.
+     */
+    suspend fun countSearchMatches(condition: SearchCondition): Long? = null
+
     /** The active ledger's id when known, used to freeze request snapshots before a write call. */
     val ledgerId: LedgerId? get() = null
 

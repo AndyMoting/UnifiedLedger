@@ -1,5 +1,6 @@
 package com.unifiedledger.ui
 
+import com.unifiedledger.application.P806SnapshotFailure
 import com.unifiedledger.application.presentationCurrencyDisplayPrecision
 
 /**
@@ -44,3 +45,6 @@ internal fun formatSourceMinorUnits(
     val extraZeros = "0".repeat(effectivePrecision - rawPrecision)
     return if (rawPrecision == 0) "$rawText.$extraZeros" else rawText + extraZeros
 }
+
+/** The typed account-flow failure copy — one reason per line, never a zero and never an empty account. */
+internal fun accountFlowFailureText(failure: P806SnapshotFailure): String = p806SnapshotFailureUserText(failure, CPresentationSurface.ACCOUNT_FLOW)

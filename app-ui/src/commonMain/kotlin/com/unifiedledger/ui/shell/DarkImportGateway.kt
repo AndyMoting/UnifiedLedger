@@ -32,6 +32,18 @@ interface DarkImportGateway {
         file: PickedImportFile,
     ): DarkImportIntakeResult
 
+    /**
+     * Staged intake variant reporting [DarkImportProgress] transitions while a large bill is read,
+     * parsed, de-duplicated and staged for preview. The optional default keeps older call sites
+     * source-compatible; gateways that do not report stages simply delegate to the two-argument
+     * overload, so existing fakes and overrides stay valid.
+     */
+    suspend fun intakePickedFile(
+        format: ImportFormatId,
+        file: PickedImportFile,
+        onProgress: (DarkImportProgress) -> Unit = {},
+    ): DarkImportIntakeResult = intakePickedFile(format, file)
+
     suspend fun loadPendingCandidates(
         sessionInputRef: String? = null,
         afterCandidateId: String? = null,

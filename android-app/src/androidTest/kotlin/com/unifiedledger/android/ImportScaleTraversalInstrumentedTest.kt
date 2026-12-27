@@ -44,7 +44,7 @@ private const val DRAWER_MENU_WAIT_MILLIS = 30_000
 private const val DRAWER_ROW_WAIT_MILLIS = 30_000
 private const val CANDIDATE_CHECKBOX_DESC = "勾选候选"
 
-/** D-376 HIG preview list's row checkbox description (`HIG_IMPORT_PREVIEW_SELECT_ROW`). */
+/** D-376 preview list's row checkbox description. */
 private const val PREVIEW_SELECT_ROW_DESC = "选择这笔明细"
 private val CANDIDATE_ROW_CHECK_DESCRIPTIONS = setOf(CANDIDATE_CHECKBOX_DESC, PREVIEW_SELECT_ROW_DESC)
 private const val CURRENCY_SUFFIX = "CNY"
@@ -74,7 +74,7 @@ private val STARTUP_FAILURE_PREFIXES = listOf("无法打开本地账本")
 // lines end the same way, so the check passed 8 ms after the tab tap, on the still-rendered HOME
 // screen (the device run's reading of that frame: amount rows present, checkboxes=0), the tab
 // transition was never confirmed, and the scrollable-container lookup that followed found nothing.
-// The predicate below matches only markers HOME does not carry: the HIG import preview title
+// The predicate below matches only markers HOME does not carry: the import preview title
 // [IMPORT_SCREEN_PREVIEW_TITLE_REGEX] / entry marker [IMPORT_SCREEN_PICK_TEXT], or the candidate
 // row's [CANDIDATE_CHECKBOX_DESC] / [PREVIEW_SELECT_ROW_DESC] checkbox. The header items live inside
 // the same lazy container as the rows, so a scrolled list has neither of them - the checkbox branch
@@ -500,8 +500,8 @@ private const val DUPLICATE_STATUS_HISTOGRAM_SQL =
  *
  * The group entry 整组标记为重复 is SESSION-SCOPED rather than merely list-position-scoped: the
  * affordance is gated on `view.lastIntakeSession?.inputRef`
- * (`app-ui/.../P503ImportReviewPresentation.kt:891`), and `lastIntakeSession` is written by exactly
- * one reducer event - the file-intake result (`app-ui/.../P503Reducer.kt:632`). It is therefore
+ * (`app-ui/.../P503ImportReviewPresentation.kt:891`), and `lastIntakeSession` is written by the
+ * file-intake result. It is therefore
  * rendered only when a file import completed inside the running app session. A run that traverses a
  * pre-existing candidate list to its end finds no group entry, so the acceptance run must import a
  * file while the instrumentation is already running.
@@ -593,7 +593,7 @@ private const val DUPLICATE_STATUS_HISTOGRAM_SQL =
  * holds a `UiAutomation` connection, so a host-driven import could only ever complete BEFORE the mode's
  * first automation call - which is exactly the state the 完整计数 vector already has (a pre-existing
  * library) and cannot separate reading (A) from reading (B). The mode therefore navigates the product
- * picker through the accessibility tree: on HIG Step 0 it selects the `支付宝账单（CSV）` channel row, then
+ * picker through the accessibility tree: on import step 0 it selects the `支付宝账单（CSV）` channel row, then
  * taps the full-width action labelled `导入支付宝账单` (the label follows the selected channel), waits for
  * the system picker window (the first interactive window whose root package
  * is not [TARGET_PACKAGE] and whose subtree holds the fixture file name), clicks that row through
@@ -1974,7 +1974,7 @@ class ImportScaleTraversalInstrumentedTest {
             "baseline rowCount=${countText(baselineRowCount)} dbCandidates=${countText(dbBaseline)} " +
                 "listCandidates=${countText(baselineRowCount)} listCandidatesNote=rowCountMinusNonCandidateItemCountUnknown",
         )
-        // Step 2a (HIG Step 0): select the channel row whose display name is [formatLabel], then tap
+        // Step 2a (import step 0): select the channel row whose display name is [formatLabel], then tap
         // the full-width action whose label names the selected channel ([pickLabel]).
         val formatNode = findByText(appRoot(), formatLabel)
         assertTrue(
@@ -4352,9 +4352,9 @@ class ImportScaleTraversalInstrumentedTest {
      * Whether ONE snapshot is the import review screen, and which marker says so. The screen half used to be
      * "a node whose text ends with [CURRENCY_SUFFIX]", which the HOME screen's transaction lines satisfy; the
      * markers below are the import screen's OWN and HOME carries none of them (class doc):
-     * - the preview-title branch matches the HIG preview heading 「共 N 笔明细」
+     * - the preview-title branch matches the preview heading 「共 N 笔明细」
      *   ([IMPORT_SCREEN_PREVIEW_TITLE_REGEX]);
-     * - the pick branch matches the HIG entry section header [IMPORT_SCREEN_PICK_TEXT];
+     * - the pick branch matches the entry section header [IMPORT_SCREEN_PICK_TEXT];
      * - the tolerant fallback matches the candidate row's [CANDIDATE_CHECKBOX_DESC] or
      *   [PREVIEW_SELECT_ROW_DESC] checkbox AND requires a candidate amount row in the SAME snapshot,
      *   which is what a list that has scrolled its header items away still carries.
@@ -4405,7 +4405,7 @@ class ImportScaleTraversalInstrumentedTest {
         val matches = collectNodes(root) { node -> nodeText(node) == text }
         matches.firstOrNull { node -> node.isClickable }?.let { return it }
         matches.firstOrNull()?.let { return it }
-        // D-375 HIG pushed pages render their back affordance as "‹ 返回" (MiuixBackLink); keep the
+        // D-375 pushed pages render their back affordance as "‹ 返回"; keep the
         // exact copy first and accept the chevron-prefixed form for callers that pass "返回".
         val chevronMatches = collectNodes(root) { node -> nodeText(node) == "‹ $text" }
         return chevronMatches.firstOrNull { node -> node.isClickable } ?: chevronMatches.firstOrNull()

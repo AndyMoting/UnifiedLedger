@@ -47,7 +47,13 @@ class LedgerLeaseDarkImportGateway(
     override suspend fun intakePickedFile(
         format: ImportFormatId,
         file: PickedImportFile,
-    ): DarkImportIntakeResult = darkImportIntakePickedFile(leaseScope, format, file)
+    ): DarkImportIntakeResult = darkImportIntakePickedFile(leaseScope, format, file) {}
+
+    override suspend fun intakePickedFile(
+        format: ImportFormatId,
+        file: PickedImportFile,
+        onProgress: (DarkImportProgress) -> Unit,
+    ): DarkImportIntakeResult = darkImportIntakePickedFile(leaseScope, format, file, onProgress)
 
     override suspend fun loadPendingCandidates(
         sessionInputRef: String?,

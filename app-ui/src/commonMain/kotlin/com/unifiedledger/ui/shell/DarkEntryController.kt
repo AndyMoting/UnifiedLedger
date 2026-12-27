@@ -27,8 +27,9 @@ class DarkEntryController(
     private val onFrozenSnapshotChanged: (DarkEntryFrozenSnapshot?) -> Unit = {},
     private val ledgerGenerationKey: String = "",
     private val onBusyChanged: ((Boolean) -> Unit)? = null,
+    initialOptions: DarkEntryOptions? = gateway.peekCachedOptions(),
 ) {
-    var options by mutableStateOf<DarkEntryOptions?>(null)
+    var options by mutableStateOf<DarkEntryOptions?>(initialOptions)
         private set
     var loading by mutableStateOf(false)
         private set
@@ -151,7 +152,9 @@ class DarkEntryController(
     }
 
     suspend fun load(): DarkEntryOptionsResult {
-        loading = true
+        if (options == null) {
+            loading = true
+        }
         loadError = null
         // Restore the frozen identity before touching options: recovery must stay reachable even
         // when loadOptions() fails.
@@ -189,7 +192,11 @@ class DarkEntryController(
                     validateRestoredSnapshotAgainstCurrentLedger(result.options.ledgerId)
                 }
             }
-            is DarkEntryOptionsResult.Unavailable -> loadError = result.message
+            is DarkEntryOptionsResult.Unavailable -> {
+                if (options == null) {
+                    loadError = result.message
+                }
+            }
         }
         notifyBusy()
         return result

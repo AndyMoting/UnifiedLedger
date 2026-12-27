@@ -21,7 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
@@ -38,24 +38,36 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.budgetScopeKey
+import com.unifiedledger.domain.BudgetScope
 import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.ui.BudgetLimitDraft
+import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.LocalAppearancePreferences
+import com.unifiedledger.ui.LocalUiStylePreset
+import com.unifiedledger.ui.UiStylePreset
 import com.unifiedledger.ui.maskAmountText
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlinx.datetime.YearMonth
+import ui.feice.mochi.basic.MochiButtonStyle
+
+private val BUDGET_TOP_BAR_HEIGHT = 52.dp
 
 internal const val DARK_BUDGET_SHEET_TITLE = "预算设置"
 internal const val DARK_BUDGET_TOTAL_SECTION_TITLE = "总预算"
@@ -72,21 +84,23 @@ internal fun DarkBackButton(
     enabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val colors = DarkLedgerTheme.colors
-    Box(
-        modifier =
-            modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .background(colors.surface2)
-                .border(1.dp, colors.line2, CircleShape)
-                .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
+    QuietGlassIconButton(
+        onClick = onClick,
+        contentDescription = "返回",
+        modifier = modifier,
+        enabled = enabled,
+        size = 38.dp,
+        fallbackStyle =
+            if (LocalUiStylePreset.current == UiStylePreset.NOTHING) {
+                MochiButtonStyle.Outlined
+            } else {
+                MochiButtonStyle.Tonal
+            },
+    ) { tint ->
         Icon(
             imageVector = DarkShellIcons.Back,
-            contentDescription = "返回",
-            tint = if (enabled) colors.ink else colors.faint,
+            contentDescription = null,
+            tint = tint,
             modifier = Modifier.size(18.dp),
         )
     }
@@ -104,7 +118,7 @@ internal fun DarkBudgetSheet(
 ) {
     val colors = DarkLedgerTheme.colors
     val preferences = LocalAppearancePreferences.current
-    val amountMasked = preferences.amountMasked()
+    val amountMasked = LocalAmountMask.current || preferences.amountMasked()
     val latestOnBudgetChanged = rememberUpdatedState(onBudgetChanged)
     val latestOnBudgetBusyChanged = rememberUpdatedState(onBudgetBusyChanged)
     val controller =
@@ -140,73 +154,102 @@ internal fun DarkBudgetSheet(
         onDispose { latestOnBudgetBusyChanged.value?.invoke(false) }
     }
     LaunchedEffect(controller) { controller.load() }
-    Column(
-        modifier =
-            modifier
-                .fillMaxSize()
-                .background(colors.bg)
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .windowInsetsPadding(WindowInsets.navigationBars),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            DarkBackButton(
-                onClick = { if (!controller.submitting) onDismiss() },
-                enabled = !controller.submitting,
-            )
-            Spacer(Modifier.width(12.dp))
-            Text(
-                text = DARK_BUDGET_SHEET_TITLE,
-                color = colors.ink,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
-        val editing = controller.editing
-        if (editing != null) {
-            DarkBudgetEditorPanel(
-                controller = controller,
-                entry = editing,
-                currency = controller.currency,
-                amountMasked = amountMasked,
-                onCancel = controller::cancelEditor,
-                onSubmitLimit = { scope.launch(start = CoroutineStart.UNDISPATCHED) { controller.saveLimit() } },
-                onCloseBudget = { scope.launch(start = CoroutineStart.UNDISPATCHED) { controller.closeBudget() } },
-            )
-            return@Column
-        }
-        when {
-            controller.loading && controller.state == null -> DarkBudgetMessage("正在读取预算设置…")
-            controller.loadError != null ->
-                DarkBudgetErrorState(
-                    message = controller.loadError.orEmpty(),
-                    onRetry = { scope.launch { controller.load() } },
-                )
-            controller.state == null -> DarkBudgetMessage(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE)
-            else ->
-                DarkBudgetStateList(
-                    controller = controller,
-                    month = month,
-                    state = controller.state!!,
-                    amountMasked = amountMasked,
-                    addingCategory = addingCategory,
-                    onToggleAddCategory = { addingCategory = !addingCategory },
-                    onEdit = controller::openEditor,
-                    onClose = { entry ->
-                        if (controller.openEditor(entry)) {
+    val statusBarTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
+    val topInset = statusBarTop + BUDGET_TOP_BAR_HEIGHT
+    QuietGlassSheetScaffold(
+        modifier = modifier,
+        topBar = {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.statusBars),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(BUDGET_TOP_BAR_HEIGHT).padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    DarkBackButton(
+                        onClick = { if (!controller.submitting) onDismiss() },
+                        enabled = !controller.submitting,
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = DARK_BUDGET_SHEET_TITLE,
+                        color = colors.ink,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        },
+        body = {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.navigationBars),
+            ) {
+                val editing = controller.editing
+                if (editing != null) {
+                    DarkBudgetEditorPanel(
+                        controller = controller,
+                        entry = editing,
+                        currency = controller.currency,
+                        amountMasked = amountMasked,
+                        topInset = topInset,
+                        onCancel = controller::cancelEditor,
+                        onSubmitLimit = {
+                            scope.launch(start = CoroutineStart.UNDISPATCHED) { controller.saveLimit() }
+                        },
+                        onCloseBudget = {
                             scope.launch(start = CoroutineStart.UNDISPATCHED) { controller.closeBudget() }
-                        }
-                    },
-                    onAddCategory = { choice ->
-                        addingCategory = false
-                        controller.openAddCategory(choice)
-                    },
-                    onRetryLoad = { scope.launch { controller.load() } },
-                )
-        }
-    }
+                        },
+                    )
+                } else {
+                    when {
+                        controller.loading && controller.state == null ->
+                            DarkBudgetMessage(
+                                text = "正在读取预算设置…",
+                                modifier = Modifier.padding(top = topInset),
+                            )
+                        controller.loadError != null ->
+                            DarkBudgetErrorState(
+                                message = controller.loadError.orEmpty(),
+                                onRetry = { scope.launch { controller.load() } },
+                                modifier = Modifier.padding(top = topInset),
+                            )
+                        controller.state == null ->
+                            DarkBudgetMessage(
+                                text = DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE,
+                                modifier = Modifier.padding(top = topInset),
+                            )
+                        else ->
+                            DarkBudgetStateList(
+                                controller = controller,
+                                month = month,
+                                state = controller.state!!,
+                                amountMasked = amountMasked,
+                                addingCategory = addingCategory,
+                                topInset = topInset,
+                                onToggleAddCategory = { addingCategory = !addingCategory },
+                                onEdit = controller::openEditor,
+                                onClose = { entry ->
+                                    if (controller.openEditor(entry)) {
+                                        scope.launch(start = CoroutineStart.UNDISPATCHED) { controller.closeBudget() }
+                                    }
+                                },
+                                onAddCategory = { choice ->
+                                    addingCategory = false
+                                    controller.openAddCategory(choice)
+                                },
+                                onRetryLoad = { scope.launch { controller.load() } },
+                            )
+                    }
+                }
+            }
+        },
+    )
 }
 
 @Composable
@@ -216,6 +259,7 @@ private fun DarkBudgetStateList(
     state: DarkBudgetEditorState,
     amountMasked: Boolean,
     addingCategory: Boolean,
+    topInset: Dp,
     onToggleAddCategory: () -> Unit,
     onEdit: (DarkBudgetEditorEntry) -> Unit,
     onClose: (DarkBudgetEditorEntry) -> Unit,
@@ -224,9 +268,23 @@ private fun DarkBudgetStateList(
 ) {
     val colors = DarkLedgerTheme.colors
     val currency = state.currency
+    val listState = rememberLazyListState()
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+        state = listState,
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .quietScrollEdge(
+                    enabled = true,
+                    top = topInset,
+                    alpha = {
+                        quietScrollEdgeAlpha(
+                            firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                            firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
+                        )
+                    },
+                ),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topInset + 4.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item(key = "budget-notice") {
@@ -383,15 +441,31 @@ private fun DarkBudgetEditorPanel(
     entry: DarkBudgetEditorEntry,
     currency: CurrencyUnit,
     amountMasked: Boolean,
+    topInset: Dp,
     onCancel: () -> Unit,
     onSubmitLimit: () -> Unit,
     onCloseBudget: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
     var inputFocused by remember(controller) { mutableStateOf(false) }
+    val focusRequester = remember(controller) { FocusRequester() }
+    val listState = rememberLazyListState()
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+        state = listState,
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .quietScrollEdge(
+                    enabled = true,
+                    top = topInset,
+                    alpha = {
+                        quietScrollEdgeAlpha(
+                            firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                            firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
+                        )
+                    },
+                ),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topInset + 4.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item(key = "editor-notice") {
@@ -468,6 +542,7 @@ private fun DarkBudgetEditorPanel(
                             .clip(fieldShape)
                             .background(colors.surface2)
                             .border(1.dp, colors.line2, fieldShape)
+                            .focusRequester(focusRequester)
                             .onFocusChanged { state -> inputFocused = state.isFocused },
                     decorationBox = { inner ->
                         Box(
@@ -485,6 +560,24 @@ private fun DarkBudgetEditorPanel(
                         }
                     },
                 )
+                if (entry.scope == BudgetScope.Total) {
+                    val parsedLimit = controller.limitDraft
+                    val scrubBaseMinor = (parsedLimit as? BudgetLimitDraft.Valid)?.minorUnits ?: 0L
+                    val fieldEditable = controller.canEdit(entry) && !controller.submitting
+                    val scrubEnabled =
+                        fieldEditable &&
+                            !(amountMasked && !inputFocused) &&
+                            (controller.limitText.isEmpty() || parsedLimit is BudgetLimitDraft.Valid)
+                    DarkBudgetScrubber(
+                        initialMinor = scrubBaseMinor,
+                        precision = currency.precision,
+                        enabled = scrubEnabled,
+                        onScrubDraft = controller::updateLimitText,
+                        onRequestFocus = {
+                            if (fieldEditable) focusRequester.requestFocus()
+                        },
+                    )
+                }
                 controller.editorError?.let { error ->
                     Text(
                         text = error,
@@ -611,10 +704,13 @@ private fun DarkBudgetNotice(
 }
 
 @Composable
-private fun DarkBudgetMessage(text: String) {
+private fun DarkBudgetMessage(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
     val colors = DarkLedgerTheme.colors
     Box(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
+        modifier = modifier.fillMaxSize().padding(24.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -630,10 +726,11 @@ private fun DarkBudgetMessage(text: String) {
 private fun DarkBudgetErrorState(
     message: String,
     onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = DarkLedgerTheme.colors
     Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
+        modifier = modifier.fillMaxSize().padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {

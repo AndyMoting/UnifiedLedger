@@ -1,6 +1,7 @@
 package com.unifiedledger.ui.shell
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,6 +75,13 @@ fun DarkLedgerShell(
     var pendingExternalNavigationEncoded by rememberSaveable { mutableStateOf<String?>(null) }
     val incrementDataVersion: () -> Unit = { dataVersion += 1 }
     val bumpDataVersion: () -> Unit = { dataVersion = darkShellBumpedDataVersion(dataVersion) }
+    LaunchedEffect(entryGateway, dataVersion, ledgerGenerationKey) {
+        val activeGateway = entryGateway ?: return@LaunchedEffect
+        if (dataVersion > 0 || ledgerGenerationKey > 0) {
+            activeGateway.invalidateOptionsCache()
+        }
+        activeGateway.prewarmOptions()
+    }
     val incrementEntrySheetRequestKey: () -> Unit = { entrySheetRequestKey += 1 }
     val updateShellBusyState: ((DarkShellBusyState) -> DarkShellBusyState) -> Unit = { transform ->
         shellBusyState = transform(shellBusyState)

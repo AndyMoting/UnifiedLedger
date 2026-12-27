@@ -28,7 +28,7 @@ internal fun backupExportEntryVisible(exportWired: Boolean): Boolean = exportWir
  * P8-00 b2 fix round (2026-11-08 user ruling; review F-Q1): whether the EXPORT face offers the
  * restore affordance — the drawer carrier's restore leg. The restore surface stays reachable from
  * the drawer's 备份与恢复 carrier row: the row opens the export face, and this affordance issues
- * [P503UiEvent.OpenBackupRestore] on it. The host passes [restoreWired] = whether the composition
+ * the restore flow on it. The host passes [restoreWired] = whether the composition
  * root bound the restore use cases (the same null-callback convention as the export entry): a
  * wired composition renders the clickable 恢复备份 affordance; an unwired one renders the honest
  * disabled affordance with its 暂未开放 suffix (the shell batch's disabled-row precedent) — never

@@ -1,25 +1,10 @@
 package com.unifiedledger.android
 
-import android.app.Activity
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.util.Log
-import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import com.unifiedledger.application.BindReconciliationEvidence
 import com.unifiedledger.application.BudgetMonthConfigReader
 import com.unifiedledger.application.CATALOG_MANAGED_CURRENCY
@@ -207,10 +192,7 @@ import com.unifiedledger.ui.LedgerStartupResult
 import com.unifiedledger.ui.LedgerStorageFailure
 import com.unifiedledger.ui.LedgerStorageLayout
 import com.unifiedledger.ui.LedgerStorageRejectedException
-import com.unifiedledger.ui.LocalAppVersion
-import com.unifiedledger.ui.P503App
 import com.unifiedledger.ui.P503LedgerFacade
-import com.unifiedledger.ui.P503StartupScreen
 import com.unifiedledger.ui.P503StartupState
 import com.unifiedledger.ui.PointerMissingRecoveryProbe
 import com.unifiedledger.ui.PointerMissingRecoveryState
@@ -225,15 +207,12 @@ import com.unifiedledger.ui.RestorePreflightUseCase
 import com.unifiedledger.ui.ShareImportSourcePort
 import com.unifiedledger.ui.UiPresentationProfile
 import com.unifiedledger.ui.UuidV7ImportCommitIdSource
-import com.unifiedledger.ui.WidgetInvalidationObserver
 import com.unifiedledger.ui.importCreditRefundOriginalExpenseProvider
 import com.unifiedledger.ui.isUsableSqliteMainFile
 import com.unifiedledger.ui.ledgerStorageLayout
 import com.unifiedledger.ui.openExplicitGeneration
 import com.unifiedledger.ui.openGenerationForSelection
 import com.unifiedledger.ui.openStableStorageLedger
-import com.unifiedledger.ui.theme.LocalUiDesignFamily
-import com.unifiedledger.ui.theme.UiDesignFamily
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -244,179 +223,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.SecureRandom
 import kotlin.time.Clock
-
-/**
- * Android composition root (P5-03 spec sections 8/10.2). Uses the application-private
- * `ledger.db` through the existing AndroidSqliteDriver handle pattern, assembles the same
- * object graph as the desktop root (only the driver and random source differ) and calls the
- * shared [P503App]. Startup is fail-closed: only Retry and Exit are offered on failure.
- *
- * D-374 sections 3.2/3.6: this root is the one Android place that selects the HIG design family. The
- * appearance port, the resolved appearance mode and the persisted glass level are published one level
- * ABOVE (the Activity), so the pre-Ready startup screen and this surface read ONE appearance state.
- */
-@Composable
-fun app() {
-    // D-203 startup trace: composition-root assembly window begins (the launcher registrations below).
-    StartupTrace.emit("compositionRoot.begin")
-    val context = LocalContext.current
-    val activity = context as? Activity
-    // P7-09 09.0 (spec section 6.3; D-225 Q19 P1): the runtime owner is now PROCESS-scoped. The
-    // composition no longer constructs a controller of its own; it resolves the ONE holder owned by
-    // UnifiedLedgerApplication and reads the same controller every non-composition entry reaches
-    // (spec section 6.3: at most one owner/active graph per process; no buildLedgerGraph). The
-    // holder is absent only when the process runs without the Application subclass (a plain unit
-    // test); the composition then fails closed rather than constructing a second owner.
-    val holder = ledgerProcessHolderFor(context)
-    // P7-04.A (D-146 R-Q08-1): the SAF launchers must be registered in composition before the
-    // activity is RESUMED; they stay Activity-scoped, while the owner they feed is process-scoped.
-    // The holder's launch slot decouples the two: the composition re-points the launchers here on
-    // every composition (so an Activity recreation re-points them), and the process-scoped ports
-    // read them at launch time.
-    val importSafLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            holder?.safSlot?.deliverOpenDocumentResult?.invoke(uri)
-        }
-    // P7-06 06.B (D-177; spec section 3.5 phase 2): the SAF CreateDocument launcher for the backup
-    // export target, registered in composition like the import picker.
-    val backupSaveLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-            holder?.safSlot?.deliverCreateDocumentResult?.invoke(uri)
-        }
-    // P8-04 i1 (D-11): the SAF CreateDocument launcher for the import template save, registered
-    // in composition like the backup-export launcher (same contract, XLSX MIME).
-    val templateSaveLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")) { uri ->
-            holder?.safSlot?.deliverTemplateCreateDocumentResult?.invoke(uri)
-        }
-    // P8-05 批 b (D-331 spec D-E12): the SAF CreateDocument launcher for the readable-export
-    // target, registered in composition like the backup-export and template launchers — its OWN
-    // launcher, so the three CreateDocument flows never consume each other's results.
-    val readableExportSaveLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")) { uri ->
-            holder?.safSlot?.deliverReadableExportCreateDocumentResult?.invoke(uri)
-        }
-    // P7-06 06.D (D-182; spec section 6, P2-7): the SAF OpenDocument launcher for the restore
-    // SOURCE, registered in composition like the import/export launchers.
-    val restoreSourceLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            holder?.safSlot?.deliverRestoreSourceResult?.invoke(uri)
-        }
-    // Point the process-scoped holder's slot at THIS composition's launchers. Re-pointed on every
-    // composition so an Activity recreation cannot leave a stale launcher behind.
-    DisposableEffect(holder, importSafLauncher, backupSaveLauncher, templateSaveLauncher, readableExportSaveLauncher, restoreSourceLauncher) {
-        val slot = holder?.safSlot
-        if (slot != null) {
-            slot.launchOpenDocument = importSafLauncher::launch
-            slot.launchCreateDocument = backupSaveLauncher::launch
-            slot.launchTemplateCreateDocument = templateSaveLauncher::launch
-            slot.launchReadableExportCreateDocument = readableExportSaveLauncher::launch
-            slot.launchRestoreSource = restoreSourceLauncher::launch
-        }
-        onDispose {
-            // Deliberately does NOT clear the slot: the launchers themselves are disposed with the
-            // composition, and clearing here would race a recreation that re-points them.
-        }
-    }
-    // D-203 startup trace: composition root assembled (launchers registered).
-    StartupTrace.emit("compositionRoot.controllerCreated")
-    // Start the process's ONE controller at most once for the whole process (idempotent across
-    // re-compositions, Activity recreations and any non-composition entry).
-    LaunchedEffect(holder) {
-        holder?.ensureStarted()
-    }
-
-    val controller = holder?.controller
-    val facade = controller?.ledger
-    // D-S5f-1 (spec §10.7): the ONE application-version fact this process publishes. `PackageManager`
-    // is the only honest source here — the repository has no `BuildConfig` field and this slice adds no
-    // Gradle configuration. Read once per composition identity and fail closed to `null` on a missing
-    // package or an empty name, so the about page renders NO version section rather than a placeholder.
-    val appVersion: String? =
-        remember(context) {
-            runCatching {
-                context.packageManager
-                    .getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0))
-                    .versionName
-            }.getOrNull()?.takeIf { it.isNotBlank() }
-        }
-    // Enforced edge-to-edge draws content behind the status bar; a root-level statusBarsPadding
-    // keeps every screen's top controls reachable without touching the shared UI (D-128).
-    Box(Modifier.fillMaxSize().statusBarsPadding()) {
-        when {
-            controller != null && controller.state == P503StartupState.Ready && facade != null ->
-                // D-S5f-1 (spec §10.7): publish the version fact this process read from
-                // `PackageManager`. The about page is the one consumer, and `null` (a missing package
-                // or a blank name) renders no version section rather than a placeholder.
-                CompositionLocalProvider(LocalAppVersion provides appVersion) {
-                    P503App(
-                        facade,
-                        onExit = { activity?.finish() },
-                        backHandler = { enabled, onBack ->
-                            val modalBackDispatcher = com.unifiedledger.ui.LocalHigModalBackDispatcher.current
-                            BackHandler(enabled || modalBackDispatcher.hasHandlers, onBack)
-                        },
-                        // P7-09 09.0 (spec sections 2.1/2.2; D-225 Q19): the process-scoped
-                        // inbound-navigation channel, so the shared host subscribes and routes the
-                        // neutral requests the Activity's share intake delivers.
-                        externalNavigationChannel = holder?.externalNavigationChannel,
-                        // P7-09 09.A delivery order (spec section 2.2; ACC-D-SHARE-01): this Activity is
-                        // the host the channel may deliver to. A second instance in the same process
-                        // binds its own token, and the previous instance is refused until it resumes.
-                        inboundHostToken = activity,
-                        // P7-09 09.C (spec section 6.4; D-225 Q20): the first refresh leg — a confirmed
-                        // formal write/restore invalidates every widget. The composition reports the
-                        // determinate landing through this platform-neutral observer and the
-                        // process-scoped holder fans it out to the widgets (the same holder the receiver
-                        // reads through, spec section 6.3). A null holder leaves the no-op default.
-                        widgetInvalidation =
-                            WidgetInvalidationObserver { holder?.invalidateAllWidgets() },
-                        // D-369 A: Android opts into the new presentation contract explicitly; the
-                        // shared default remains LEGACY so the desktop root and every test keep their
-                        // existing output.
-                        uiPresentationProfile = ANDROID_UI_PRESENTATION_PROFILE,
-                        // D-374 section 3.2: Android is the one composition that renders the HIG visual
-                        // family; the shared default stays P8 so the desktop root and every test keep
-                        // their existing output.
-                        uiDesignFamily = UiDesignFamily.HIG,
-                        // D-S2-5/G6 (spec section 3.4): the predictive-back bridge. The shared host decides
-                        // whether the current surface intercepts the gesture (its `enabled` fact), runs the
-                        // same back action the plain `BackHandler` path runs, and receives the gesture's two
-                        // reports; `higPredictiveBackBridge` is the one place `PredictiveBackHandler` is used.
-                        higBackBridge = { enabled, onBack, onProgress, onCancel ->
-                            higPredictiveBackBridge(
-                                enabled = enabled,
-                                onBack = onBack,
-                                onProgress = onProgress,
-                                onCancel = onCancel,
-                            )
-                        },
-                    )
-                }
-            else ->
-                // S4-2 (P1-1 fix): this root is ALWAYS the HIG family, but the pre-Ready startup
-                // screen is composed OUTSIDE `P503App` — the only other place that publishes
-                // `LocalUiDesignFamily` — so without this provider the shared screen would read the
-                // P8 default and the startup surface's HIG face (loading, failure and the pointer
-                // recovery face) would be unreachable dead code on the one path that renders it.
-                // Providing the root's own constant here does not branch any behaviour: the P8 body
-                // of `P503StartupScreen` is untouched and the desktop root (which publishes nothing)
-                // keeps its P8 output.
-                CompositionLocalProvider(LocalUiDesignFamily provides UiDesignFamily.HIG) {
-                    P503StartupScreen(
-                        state = controller?.state ?: P503StartupState.StartupError,
-                        onRetry = { controller?.start() },
-                        onExit = { activity?.finish() },
-                        // P7-06 06.D (spec section 5.3): the user-confirmed recovery actions; the
-                        // face itself decides which affordances exist (a verified candidate, the
-                        // legacy guard), so the callbacks can always be handed over.
-                        onAdoptPointer = controller?.let { { it.adoptPointerRecovery() } },
-                        onDiscardAndReUpgrade = controller?.let { { it.discardPointerRecoveryAndReUpgrade() } },
-                    )
-                }
-        }
-    }
-}
 
 /**
  * Testable composition-root startup state (spec section 8) with P5-04.4 fail-closed retry
@@ -430,7 +236,7 @@ fun app() {
  * legacy-upgrade plan that open performs a full copy of the legacy database, which on a large
  * ledger exceeded the input-dispatch timeout and ANR'd the app. The state writes resume on
  * [startScope] (the composition main dispatcher), matching the established
- * `scope.launch(Dispatchers.Default) { ... }` precedent in `P503App.requestCatalogSnapshotLoad`.
+ * `scope.launch(Dispatchers.Default) { ... }` precedent established for post-command reads.
  * The reentrancy guard is still a synchronous caller-thread decision taken before the launch.
  *
  * Lifecycle (MUST FIX 2 / MUST FIX C): because the open now outlives a single composition pass,
@@ -631,11 +437,12 @@ internal class AndroidStartupController(
         }
 
     /**
-     * P7-06 06.1 fix (review REJECT): the product surface handed to [P503App] is the LEASE-SCOPED
-     * accessor, never the raw facade. [LedgerRuntimeOwner.facade] is `internal` (module-private),
-     * so this composition root cannot obtain the raw projection at all; every `facade.*` business
-     * call P503App makes therefore goes through [LedgerLeaseScope.withFacade]/`probe`, which
-     * acquire and release an operation lease. The lease is non-vacuous by construction.
+     * P7-06 06.1 fix (review REJECT): the product surface handed to the dark ledger shell is the
+     * LEASE-SCOPED accessor, never the raw facade. [LedgerRuntimeOwner.facade] is `internal`
+     * (module-private), so this composition root cannot obtain the raw projection at all; every
+     * `facade.*` business call the shell makes therefore goes through
+     * [LedgerLeaseScope.withFacade]/`probe`, which acquire and release an operation lease. The
+     * lease is non-vacuous by construction.
      */
     val ledger: LedgerLeaseScope?
         get() = if (state == P503StartupState.Ready) leaseScope else null
@@ -1642,7 +1449,7 @@ internal fun buildLedgerGraph(
                 ConfirmImportCandidate(
                     handle.importSpineStore,
                     twoPostingIds,
-                    TransferFlowFormalFactory(currentCatalog, AccountId(DEFAULT_MANAGEABLE_ACCOUNT_ID)),
+                    TransferFlowFormalFactory.dynamic(currentCatalog),
                     currentCatalog,
                 ),
             creditExpense = ConfirmImportCandidate(handle.importSpineStore, twoPostingIds, creditFormalFactory, currentCatalog),
@@ -1881,7 +1688,7 @@ internal fun buildLedgerGraph(
             importMerchantMemory = importPreviewStore,
             importFallbackCategory = ensureImportFallbackCategory,
             importSessionPrefillRead = importPreviewStore,
-            // D-376 batch 3A: the latest effective imported month for the HIG completion/home.
+            // D-376 batch 3A: the latest effective imported month for the completion/home surface.
             importLatestMonth = importPreviewStore,
             // D-372 batch 5 (seam C1): all three undo entries are real here too, so the opened
             // session's whole-batch undo is reachable from the product path instead of hidden.
@@ -1890,7 +1697,7 @@ internal fun buildLedgerGraph(
             importSessionUndoRequestIdSource = { importSessionUndoRequestIdGenerator.next() },
             // A-PERF (P7-04 read-governance batch, spec section 2.1): the shared
             // intake-completion statistics refresh — the handle's controlled driver entry,
-            // invoked by the shared P503App host pipeline off the UI thread right after the
+            // invoked by the shared dark ledger shell pipeline off the UI thread right after the
             // intake transaction (the ~10x row-growth trigger point).
             // A-PERF rework 3: the intake-completion trigger runs the explicit full-schema
             // ANALYZE (PRAGMA optimize does not grant first-time analysis to tables without a

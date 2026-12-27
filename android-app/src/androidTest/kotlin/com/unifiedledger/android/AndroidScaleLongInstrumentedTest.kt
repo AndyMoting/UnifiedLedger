@@ -38,7 +38,7 @@ import kotlin.time.Instant
  * D-320: the jump accelerator's candidate index WITHIN the review list's first
  * loaded page. The target is that page's first confirmable row (the session
  * imported first), so the index must stay inside the loaded page: `0 until` the
- * page's candidate count (`IMPORT_REVIEW_PAGE_SIZE` = 50 in `P503App.kt`). 0 is
+ * page's candidate count (`IMPORT_REVIEW_PAGE_SIZE` = 50). 0 is
  * chosen because the scan never moves backward — an overshoot past the target is
  * unrecoverable — and the accelerator's `+ 12` item slack lands in the list's
  * non-candidate preamble either way.
@@ -910,7 +910,7 @@ class AndroidScaleLongInstrumentedTest {
             // to that effect instead of to the tree's claim.
             // D-338 review (P0): the entry is the selection's effect, but it can already be
             // true on arrival — the first submit above selected this candidate and a completed
-            // batch never clears the selection (P503Reducer.kt:3111, :2701-2705). Toggling
+            // batch never clears the selection. Toggling
             // unconditionally would therefore UNSELECT it, and the stale client tree would then
             // keep reporting the vanished entry as present. So: take the effect as-is when it
             // already holds, and only toggle when it is genuinely missing (when root.refresh()
@@ -959,7 +959,7 @@ class AndroidScaleLongInstrumentedTest {
             ui.await { ui.has("导入", prefix = true) }
             // Landing gate: the authorize hop leaves ImportBatchSubmitting for
             // the overview with the import surface still mounted
-            // (P503Reducer.kt:3093-3111), and that surface recomposes at its
+            // and that surface recomposes at its
             // TOP, where 刷新清单 is the first row. The bottom walk below needs
             // the list, not the submitting screen.
             ui.await { ui.has("刷新清单") }
@@ -1292,7 +1292,7 @@ class AndroidScaleLongInstrumentedTest {
         // group, and a refused synthetic tap says nothing about the product — it says this harness
         // cannot inject coordinates. The detail copy that follows is verified only when the screen
         // opened.
-        // B4: the HIG/Android home row renders the normalized `yyyy-MM-dd HH:mm` display time.
+        // B4: the Android home row renders the normalized `yyyy-MM-dd HH:mm` display time.
         val statisticsText = statisticsPresentationTime(Instant.parse("2026-01-15T08:00:00+08:00")).text().replace('T', ' ')
         check(ui.has(statisticsText, prefix = true)) { "the Android HOME row must print its Shanghai statistics text [$statisticsText]" }
         val transactionDetailOpened =

@@ -139,7 +139,8 @@ class DarkReadableExportAndSearchTest {
         )
         assertFalse(controller.running)
         assertFalse(controller.goBack())
-        assertEquals("已导出 3 笔。可能留有不完整的文件，请删除。", controller.outcomeText)
+        assertEquals("已导出 3 笔。", controller.outcomeText)
+        assertFalse(controller.outcomeText.orEmpty().contains(READABLE_EXPORT_REMNANT_HINT))
         assertFalse(controller.outcomeIsError)
         assertTrue(controller.startEnabled)
 

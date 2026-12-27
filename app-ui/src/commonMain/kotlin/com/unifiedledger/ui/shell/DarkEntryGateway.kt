@@ -100,6 +100,15 @@ interface DarkEntryGateway {
     val currentLedgerId: LedgerId?
         get() = null
 
+    /** Synchronously returns warm-cached options for the current ledger, or null when cold. */
+    fun peekCachedOptions(): DarkEntryOptions? = null
+
+    /** Asynchronously prewarms the options cache in the background. */
+    suspend fun prewarmOptions() {}
+
+    /** Invalidates any cached options (e.g. after a write, catalog change, or restore). */
+    fun invalidateOptionsCache() {}
+
     suspend fun loadOptions(): DarkEntryOptionsResult
 
     suspend fun submit(request: DarkEntrySubmitRequest): DarkEntrySubmitResult

@@ -12,7 +12,7 @@ import kotlin.test.assertFailsWith
 /**
  * P7-01 desktop migration fix evidence (spec section 5.4, D-143). Covers the three frozen
  * branches of [migrateToCurrentSchema]: a lower existing version migrates in place, an equal
- * version reopens directly, and a higher version fails closed without touching the file.
+ * version reopens directly, and a newer version fails closed without touching the file.
  */
 class DesktopCatalogMigrationTest {
     @Test

@@ -1374,7 +1374,7 @@ internal class P807Q2Flow1Ui(
     }
 
     /**
-     * Leaves the current in-app surface through the system back channel. Under the HIG three-step
+     * Leaves the current in-app surface through the system back channel. Under the three-step
      * import shell, Back unwinds PREVIEW -> ENTRY -> home (and dismisses a completion sheet first),
      * so the helper keeps issuing bounded back actions until the home capsule is observed.
      */
@@ -1642,7 +1642,7 @@ internal class P807Q2Flow1Ui(
 
     /**
      * Sets the field that belongs to [label] and verifies the refreshed read-back is exactly
-     * [text]. The HIG/miuix search fields are addressed by their label row rather than by
+     * [text]. The dark-shell search fields are addressed by their label row rather than by
      * position, so the custom window's adjacent date fields can never be confused when the
      * keyboard or the invalid-range warning reflows the form. The IME is dismissed before
      * seeking and typing, the label is scrolled into view, and every value judgement forces a

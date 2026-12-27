@@ -14,9 +14,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -24,8 +29,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.ImportReviewRow
+import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.formatMinorUnits
+import com.unifiedledger.ui.maskAmountText
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+
+/** Refund labels end in an amount and a local timestamp. Categories can contain separators. */
+internal fun darkRefundOptionLabel(
+    label: String,
+    masked: Boolean,
+): String {
+    if (!masked) return label
+    val separator = " · "
+    val timeStart = label.lastIndexOf(separator)
+    if (timeStart <= 0) return maskAmountText(label)
+    val amountStart = label.lastIndexOf(separator, timeStart - 1)
+    if (amountStart < 0 || amountStart + separator.length >= timeStart) return maskAmountText(label)
+    val start = amountStart + separator.length
+    return label.take(start) + maskAmountText(label.substring(start, timeStart)) + label.substring(timeStart)
+}
 
 private fun darkRowIsCreditExpenseRefund(row: ImportReviewRow): Boolean = row.candidateKind == "credit_expense" && row.paymentProfileVariant == "credit_expense_refund"
 
@@ -54,6 +76,7 @@ internal fun DarkImportDecisionExtraInputs(
     val isRefund = darkRowIsCreditExpenseRefund(item.row)
     val isMixed = darkRowIsMixedPayment(item.row)
     if (!isRefund && !isMixed) return
+    val masked = LocalAmountMask.current
     val colors = DarkLedgerTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (isRefund) {
@@ -77,7 +100,7 @@ internal fun DarkImportDecisionExtraInputs(
                 ) {
                     Text(
                         text = refundOriginalOptionsError,
-                        color = colors.signal,
+                        color = colors.signalText,
                         fontSize = 11.sp,
                         modifier = Modifier.weight(1f),
                     )
@@ -105,7 +128,7 @@ internal fun DarkImportDecisionExtraInputs(
                 ) {
                     options.forEach { option ->
                         DarkChip(
-                            text = option.label,
+                            text = darkRefundOptionLabel(option.label, masked),
                             selected = decision.originalTransactionId?.value == option.transactionId,
                             enabled = editable,
                             onClick = { onSelectOriginalTransaction(option.transactionId) },
@@ -127,7 +150,7 @@ internal fun DarkImportDecisionExtraInputs(
             if (decision.originalTransactionId == null) {
                 Text(
                     text = "信用退款需关联原交易，可点选记录或手动输入编号",
-                    color = colors.signal,
+                    color = colors.signalText,
                     fontSize = 11.sp,
                 )
             }
@@ -146,7 +169,7 @@ internal fun DarkImportDecisionExtraInputs(
                     }
                 } ?: "未知"
             Text(
-                text = "混合支付拆分（总金额 $totalText）",
+                text = "混合支付拆分（总金额 ${darkDisplayAmount(totalText, masked)}）",
                 color = colors.muted,
                 fontSize = 11.sp,
             )
@@ -154,6 +177,7 @@ internal fun DarkImportDecisionExtraInputs(
             DarkImportInputField(
                 value = darkDecisionAssetLegText(decision, displayPrecision),
                 placeholder = "资产支付金额",
+                maskWhenUnfocused = masked,
                 isError = split.error != null && split.assetLegMinor == null,
                 enabled = editable,
                 onValueChange = onUpdateAssetLegAmount,
@@ -161,6 +185,7 @@ internal fun DarkImportDecisionExtraInputs(
             DarkImportInputField(
                 value = darkDecisionCreditLegText(decision, displayPrecision),
                 placeholder = "信用支付金额",
+                maskWhenUnfocused = masked,
                 isError = split.error != null && split.creditLegMinor == null,
                 enabled = editable,
                 onValueChange = onUpdateCreditLegAmount,
@@ -168,7 +193,7 @@ internal fun DarkImportDecisionExtraInputs(
             split.error?.let { error ->
                 Text(
                     text = darkMixedPaymentSplitErrorText(error),
-                    color = colors.signal,
+                    color = colors.signalText,
                     fontSize = 11.sp,
                 )
             }
@@ -189,13 +214,16 @@ private fun DarkImportInputField(
     placeholder: String,
     onValueChange: (String) -> Unit,
     isError: Boolean = false,
+    maskWhenUnfocused: Boolean = false,
     enabled: Boolean = true,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius)
+    var focused by remember { mutableStateOf(false) }
+    val hidden = maskWhenUnfocused && (!enabled || !focused)
     BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
+        value = darkDisplayAmount(value, hidden),
+        onValueChange = { if (!hidden) onValueChange(it) },
         singleLine = true,
         enabled = enabled,
         textStyle = TextStyle(color = if (enabled) colors.ink else colors.faint, fontSize = 14.sp),
@@ -203,6 +231,7 @@ private fun DarkImportInputField(
         modifier =
             Modifier
                 .fillMaxWidth()
+                .onFocusChanged { focused = it.isFocused }
                 .clip(shape)
                 .background(colors.surface2)
                 .border(1.dp, if (isError) colors.signal else colors.line2, shape)

@@ -12,8 +12,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * Spec section 1.4 records the gap this type closes: the startup controller (and therefore its
  * [com.unifiedledger.ui.LedgerRuntimeOwner]) used to be constructed inside the Compose
- * `remember(context)` block and disposed with the composition (`App.kt:239 → :288/:433 →
- * :323-324`), so any NON-composition entry (an `AppWidgetProvider.onUpdate`, a shortcut cold
+ * `remember(context)` block of the composition root and disposed with the composition, so any
+ * NON-composition entry (an `AppWidgetProvider.onUpdate`, a shortcut cold
  * start, an `onNewIntent` share before the first composition) could not reach the runtime at
  * all — and the only ready path to a business graph from there was the forbidden
  * `buildLedgerGraph` (which bootstraps/migrates). Spec section 6.3 freezes the requirement: a
@@ -101,12 +101,13 @@ internal class LedgerProcessHolder(
     /**
      * P7-09 09.C (spec section 6.4; D-225 Q20): re-render EVERY host-assigned widget instance. This
      * is the process-scoped half of the first refresh leg — "已知正式写入成功/恢复成功的合并失效". The
-     * Android composition root hands it to `P503App`'s platform-neutral
-     * `com.unifiedledger.ui.WidgetInvalidationObserver`, so a determinate write/restore success
-     * observed in the composition invalidates the widgets through the SAME process-scoped holder the
-     * widget receiver reads through (spec section 6.3: one owner/active graph per process, no second
-     * graph, no composition-scoped owner). It carries no amount and no month; the fan-out lives on
-     * [LedgerWidgetProvider] and re-runs the existing guarded render path (no full-ledger scan).
+     * Android composition root hands it to the dark ledger shell gateways' write-success callbacks
+     * (`onWriteSuccess` / `onRestoreCommitted` / `onCatalogChanged`), so a determinate write/restore
+     * success observed in the composition invalidates the widgets through the SAME process-scoped
+     * holder the widget receiver reads through (spec section 6.3: one owner/active graph per process,
+     * no second graph, no composition-scoped owner). It carries no amount and no month; the fan-out
+     * lives on [LedgerWidgetProvider] and re-runs the existing guarded render path (no full-ledger
+     * scan).
      */
     fun invalidateAllWidgets() {
         LedgerWidgetProvider.reRenderAllWidgets(applicationContext)

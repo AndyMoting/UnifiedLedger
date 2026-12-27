@@ -30,7 +30,10 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DarkQuickEntryTest {
@@ -52,20 +55,116 @@ class DarkQuickEntryTest {
     private fun pressAll(vararg keys: DarkExpressionKey): DarkExpressionDraft = keys.fold(DarkExpressionDraft()) { draft, key -> draft.press(key) }
 
     private class FakeDarkEntryGateway(
-        private val options: DarkEntryOptions,
+        private var currentOptions: DarkEntryOptions,
     ) : DarkEntryGateway {
         val requests = mutableListOf<DarkEntrySubmitRequest>()
         var submitResult: DarkEntrySubmitResult = DarkEntrySubmitResult.Success
         var gate: CompletableDeferred<Unit>? = null
+        var loadGate: CompletableDeferred<Unit>? = null
+        var optionsResultOverride: DarkEntryOptionsResult? = null
+        private var cached: DarkEntryOptions? = null
 
-        override suspend fun loadOptions(): DarkEntryOptionsResult = DarkEntryOptionsResult.Loaded(options)
+        override fun peekCachedOptions(): DarkEntryOptions? = cached
+
+        override suspend fun prewarmOptions() {
+            val loaded = loadOptions()
+            if (loaded is DarkEntryOptionsResult.Loaded) {
+                cached = loaded.options
+            }
+        }
+
+        override fun invalidateOptionsCache() {
+            cached = null
+        }
+
+        fun updateOptions(next: DarkEntryOptions) {
+            currentOptions = next
+        }
+
+        override suspend fun loadOptions(): DarkEntryOptionsResult {
+            loadGate?.await()
+            val result = optionsResultOverride ?: DarkEntryOptionsResult.Loaded(currentOptions)
+            if (result is DarkEntryOptionsResult.Loaded) {
+                cached = result.options
+            }
+            return result
+        }
 
         override suspend fun submit(request: DarkEntrySubmitRequest): DarkEntrySubmitResult {
             requests += request
             gate?.await()
+            if (submitResult == DarkEntrySubmitResult.Success) {
+                invalidateOptionsCache()
+            }
             return submitResult
         }
     }
+
+    @Test
+    fun warmCachedOptionsRenderImmediatelyOnFrameZeroAndSilentRefreshUpdatesWithoutFlashing() =
+        runBlocking {
+            val gateway = FakeDarkEntryGateway(options)
+            assertNull(gateway.peekCachedOptions())
+            gateway.prewarmOptions()
+            assertEquals(options, gateway.peekCachedOptions())
+
+            // Frame 0: controller starts warm with options != null and loading == false.
+            val controller = DarkEntryController(gateway)
+            assertEquals(options, controller.options)
+            assertFalse(controller.loading)
+
+            // Silent background refresh updates options without setting loading = true or blanking UI.
+            val refreshed =
+                options.copy(
+                    expenseCategories =
+                        options.expenseCategories + DarkEntryCategoryOption(CategoryId("c3"), "交通"),
+                )
+            gateway.updateOptions(refreshed)
+            val gate = CompletableDeferred<Unit>()
+            gateway.loadGate = gate
+            val refreshJob = async { controller.load() }
+            yield()
+            assertFalse(controller.loading, "warm refresh must not flash loading state")
+            assertEquals(options, controller.options, "warm options must remain visible during refresh")
+            gate.complete(Unit)
+            assertIs<DarkEntryOptionsResult.Loaded>(refreshJob.await())
+            assertEquals(refreshed, controller.options)
+            assertFalse(controller.loading)
+
+            // Transient refresh failure must not blank already-rendered warm options.
+            gateway.loadGate = null
+            gateway.optionsResultOverride = DarkEntryOptionsResult.Unavailable("暂时读不到")
+            assertIs<DarkEntryOptionsResult.Unavailable>(controller.load())
+            assertEquals(refreshed, controller.options)
+            assertNull(controller.loadError)
+        }
+
+    @Test
+    fun entryOptionsCacheInvalidatesOnExplicitInvalidationAndWriteSuccess() =
+        runBlocking {
+            val gateway = FakeDarkEntryGateway(options)
+            gateway.prewarmOptions()
+            assertNotNull(gateway.peekCachedOptions())
+
+            // Explicit invalidation (e.g. dataVersion / catalog change / restore).
+            gateway.invalidateOptionsCache()
+            assertNull(gateway.peekCachedOptions())
+
+            // Re-prewarm, then verify a successful write invalidates the cache.
+            gateway.prewarmOptions()
+            assertNotNull(gateway.peekCachedOptions())
+            val controller = DarkEntryController(gateway)
+            val outcome =
+                controller.submit(
+                    kind = DarkEntryKind.EXPENSE,
+                    draft = pressAll(DarkExpressionKey.FIVE),
+                    categoryId = CategoryId("c1"),
+                    accountId = AccountId("a1"),
+                    note = "咖啡",
+                )
+            assertEquals(DarkEntrySubmitOutcome.Success, outcome)
+            assertNull(gateway.peekCachedOptions())
+        }
 
     @Test
     fun expressionDraftEnforcesInputRules() {

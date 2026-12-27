@@ -14,7 +14,8 @@ import kotlin.test.assertSame
  * SAF port with `String` doubles. The P7-04.A fail-loud placeholder (`error("... not wired until
  * P7-04.C")`) is replaced by the shared [ImportFilePickResultChannel]: the port's `onResult`
  * delivers every typed SAF outcome into the channel, and the channel forwards to its subscribed
- * listener exactly once per delivery (the shared P503App host subscribes through the facade).
+ * listener exactly once per delivery (the dark ledger shell's import gateway subscribes through
+ * the facade).
  */
 class AndroidImportPickResultChannelTest {
     private fun channelPort(metadata: (String) -> PickedSafFileMetadata = { PickedSafFileMetadata("synthetic-statement.csv", null) }): Pair<AndroidImportFilePickPort<String>, ImportFilePickResultChannel> {

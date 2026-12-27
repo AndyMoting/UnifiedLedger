@@ -11,6 +11,10 @@ import kotlinx.coroutines.CancellationException
 internal class DarkMineIntakeCoordinator(
     private val state: DarkMineCoordinatorState,
 ) {
+    /** Live staged progress for the running intake, or null when no intake is in flight. */
+    val importProgress: DarkImportProgress?
+        get() = state.importProgress
+
     fun launchTemplateDownload() {
         with(state) {
             val active = gateway ?: return
@@ -261,6 +265,7 @@ internal class DarkMineIntakeCoordinator(
         with(state) {
             val currentGateway = gateway ?: return
             importing = true
+            importProgress = DarkImportProgress(DarkImportParseStage.READING_FILE)
             pendingCompletedImport = null
             importMessage = null
             intakeSummaryLines = emptyList()
@@ -269,7 +274,9 @@ internal class DarkMineIntakeCoordinator(
             try {
                 val result =
                     try {
-                        currentGateway.intakePickedFile(format, file)
+                        currentGateway.intakePickedFile(format, file) { progress ->
+                            importProgress = progress
+                        }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (failure: Exception) {
@@ -351,6 +358,7 @@ internal class DarkMineIntakeCoordinator(
                 }
             } finally {
                 importing = false
+                importProgress = null
             }
         }
     }

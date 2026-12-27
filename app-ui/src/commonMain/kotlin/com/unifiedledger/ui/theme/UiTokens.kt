@@ -4,7 +4,6 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.unifiedledger.ui.theme.glass.HigGlassLevel
 
 /**
  * Which visual family a composition renders (spec §3.2; D-374 item 1). [P8] is the default and keeps
@@ -17,7 +16,7 @@ enum class UiDesignFamily {
     HIG,
 }
 
-/** The design family in force; provided by [com.unifiedledger.ui.P503App] from its argument. */
+/** The design family in force for the current composition. */
 val LocalUiDesignFamily = staticCompositionLocalOf { UiDesignFamily.P8 }
 
 /**
@@ -216,8 +215,6 @@ data class UiTokens(
     val categorySlots: List<Color>,
     /** 图表序列色. */
     val chartSeries: List<Color>,
-    /** 玻璃档位（§7.1）. */
-    val glassLevel: HigGlassLevel,
     /** 字号阶梯（§5）. */
     val type: UiTypeScale,
     /**
@@ -288,7 +285,6 @@ fun p8Tokens(
         badgeBg = palette.expense,
         categorySlots = eightSlots(palette.categoryTints),
         chartSeries = palette.categoryTints,
-        glassLevel = HigGlassLevel.Default,
         type = p8TypeScale,
         dark = dark,
     )
@@ -308,11 +304,10 @@ val LocalUiTokens = staticCompositionLocalOf { p8Tokens(p8DarkPalette()) }
 internal fun uiTokensFor(
     designFamily: UiDesignFamily,
     dark: Boolean,
-    level: HigGlassLevel = HigGlassLevel.Default,
 ): UiTokens =
     when (designFamily) {
         UiDesignFamily.P8 -> p8Tokens(if (dark) p8DarkPalette() else p8LightPalette(), dark)
-        UiDesignFamily.HIG -> higTokens(dark, level)
+        UiDesignFamily.HIG -> higTokens(dark)
     }
 
 /**

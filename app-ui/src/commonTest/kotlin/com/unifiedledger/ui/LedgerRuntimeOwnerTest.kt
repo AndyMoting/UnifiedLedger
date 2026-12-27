@@ -1,21 +1,8 @@
 package com.unifiedledger.ui
 
-import com.unifiedledger.application.CollectDraft
-import com.unifiedledger.application.ExpenseDraft
 import com.unifiedledger.application.ImportRouteReplacementPreviewReadPort
 import com.unifiedledger.application.ImportRouteReplacementPreviewReason
 import com.unifiedledger.application.ImportRouteReplacementPreviewResult
-import com.unifiedledger.application.IncomeDraft
-import com.unifiedledger.application.LendDraft
-import com.unifiedledger.application.ManualCollectSubmissionResult
-import com.unifiedledger.application.ManualEntrySubmissionResult
-import com.unifiedledger.application.ManualExpenseSubmissionResult
-import com.unifiedledger.application.ManualIncomeSubmissionResult
-import com.unifiedledger.application.ManualLendSubmissionResult
-import com.unifiedledger.application.ManualRefundReceiptSubmissionResult
-import com.unifiedledger.application.ManualTransferSubmissionResult
-import com.unifiedledger.application.RefundReceiptDraft
-import com.unifiedledger.application.TransferDraft
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -799,38 +786,6 @@ class LedgerRuntimeOwnerTest {
         val fresh = assertIs<LeaseOutcome.Completed<String>>(scope.leased { _, _ -> "payload-2" })
         if (scope.isCurrentGeneration(fresh.generation)) landed = fresh.value
         assertEquals("payload-2", landed, "a current-generation payload must land")
-    }
-
-    @Test
-    fun theNotReadySubmitLandingMapsEveryDraftTypeToItsTypedFailure() {
-        // P3-7 (review fix): `submit` when the runtime is not Ready (the `ledger.probe` null
-        // path) must land the typed InfrastructureFailure for every draft type — never a silently
-        // dropped submission.
-        val occurredAt = kotlin.time.Instant.parse("2026-01-15T00:30:00Z")
-        val drafts =
-            listOf(
-                ExpenseDraft(null, null, "1.00", occurredAt),
-                IncomeDraft(null, null, "1.00", occurredAt),
-                TransferDraft(null, null, "1.00", occurredAt = occurredAt),
-                LendDraft(null, "1.00", null, occurredAt),
-                CollectDraft(null, "1.00", "1.00", "0.00", destinationAccountId = null, occurredAt = occurredAt),
-                // P8-03 i2b (D-312; spec section 2.7): the refund type carries the shared
-                // InfrastructureFailure landing like the other five types.
-                RefundReceiptDraft(null, null, "1.00", occurredAt),
-            )
-        for (draft in drafts) {
-            val result = runtimeNotReadySubmission(draft)
-            val isFailure =
-                when (result) {
-                    is ManualEntrySubmissionResult.Expense -> result.result is ManualExpenseSubmissionResult.InfrastructureFailure
-                    is ManualEntrySubmissionResult.Income -> result.result is ManualIncomeSubmissionResult.InfrastructureFailure
-                    is ManualEntrySubmissionResult.Transfer -> result.result is ManualTransferSubmissionResult.InfrastructureFailure
-                    is ManualEntrySubmissionResult.Lend -> result.result is ManualLendSubmissionResult.InfrastructureFailure
-                    is ManualEntrySubmissionResult.Collect -> result.result is ManualCollectSubmissionResult.InfrastructureFailure
-                    is ManualEntrySubmissionResult.RefundReceipt -> result.result is ManualRefundReceiptSubmissionResult.InfrastructureFailure
-                }
-            assertTrue(isFailure, "draft ${draft.entryType} must map to its typed InfrastructureFailure")
-        }
     }
 
     // ---------------------------------------------------------------- generation discard (section 4.4)

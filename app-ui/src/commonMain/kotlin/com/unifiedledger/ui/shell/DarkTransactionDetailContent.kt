@@ -1,37 +1,39 @@
 package com.unifiedledger.ui.shell
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.unifiedledger.application.ENTRY_NOTE_MAX_CODE_POINTS
 import com.unifiedledger.application.RequestId
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.VoidReasonCode
+import com.unifiedledger.ui.LocalUiStylePreset
+import com.unifiedledger.ui.UiStylePreset
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import ui.feice.mochi.basic.MochiButtonStyle
 
 @Composable
 internal fun DarkDetailTopBar(
@@ -47,20 +49,22 @@ internal fun DarkDetailTopBar(
                 .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier =
-                Modifier
-                    .size(DETAIL_BACK_SIZE)
-                    .clip(CircleShape)
-                    .background(colors.surface2)
-                    .border(1.dp, colors.line2, CircleShape)
-                    .clickable(enabled = enabled, role = Role.Button, onClick = onDismiss),
-            contentAlignment = Alignment.Center,
-        ) {
+        QuietGlassIconButton(
+            onClick = onDismiss,
+            contentDescription = "关闭",
+            enabled = enabled,
+            size = DETAIL_BACK_SIZE,
+            fallbackStyle =
+                if (LocalUiStylePreset.current == UiStylePreset.NOTHING) {
+                    MochiButtonStyle.Outlined
+                } else {
+                    MochiButtonStyle.Tonal
+                },
+        ) { tint ->
             Icon(
                 imageVector = DarkShellIcons.Close,
-                contentDescription = "关闭",
-                tint = if (enabled) colors.ink else colors.faint,
+                contentDescription = null,
+                tint = tint,
                 modifier = Modifier.size(18.dp),
             )
         }
@@ -68,8 +72,8 @@ internal fun DarkDetailTopBar(
         Text(
             text = "交易详情",
             color = colors.ink,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.SemiBold,
+            style = DarkLedgerTheme.textStyles.titleLarge,
+            modifier = Modifier.weight(1f),
         )
     }
 }
@@ -84,7 +88,8 @@ internal fun DarkDetailContent(
     routeReplacementActionVisible: Boolean,
     actionsEnabled: Boolean,
     onStartRefund: () -> Unit,
-    onEditAnnotations: () -> Unit,
+    onEditTags: () -> Unit,
+    onEditMerchant: () -> Unit,
     onOpenRouteReplacement: () -> Unit,
     voidExpanded: Boolean,
     onToggleVoid: () -> Unit,
@@ -120,80 +125,171 @@ internal fun DarkDetailContent(
     confirmEdit: () -> Unit,
     recheckEdit: () -> Unit,
     onRefreshEditDetail: () -> Unit,
+    inlineState: DarkDetailInlineState,
+    amountEditable: Boolean,
+    noteEditable: Boolean,
+    categoryEditable: Boolean,
+    onStartInlineEdit: (DarkInlineField) -> Unit,
+    onInlineDraftChange: (String) -> Unit,
+    onConfirmInlineEdit: () -> Unit,
+    onCancelInlineEdit: () -> Unit,
+    onOpenCategoryPicker: () -> Unit,
 ) {
+    val scrollState = rememberScrollState()
+    val inlineField = inlineState.activeField
+    val amountEditing = inlineField == DarkInlineField.AMOUNT
+    val noteEditing = inlineField == DarkInlineField.NOTE
+    val inlineBusy = editSubmitting || editBlockedByVoid
+    val amountCurrency =
+        detail.editOrigin?.currency ?: detail.legs
+            .firstOrNull()
+            ?.amount
+            ?.currency
+    val amountSaveEnabled =
+        !inlineBusy &&
+            editCategoryId != null &&
+            editFundingAccountId != null &&
+            darkInlineAmountValid(inlineState.draftText, amountCurrency)
+    val noteSaveEnabled =
+        !inlineBusy && darkCodePointCount(inlineState.draftText) <= ENTRY_NOTE_MAX_CODE_POINTS
+    val onInlineFieldClick: (DarkInlineField) -> Unit = { field ->
+        when (darkDetailInlineRoute(field)) {
+            DarkInlineEditRoute.INLINE_EDITOR -> onStartInlineEdit(field)
+            DarkInlineEditRoute.MERCHANT_PICKER -> onEditMerchant()
+            DarkInlineEditRoute.CATEGORY_PICKER -> onOpenCategoryPicker()
+        }
+    }
+    val statusBarTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
+    val topInset = statusBarTop + DETAIL_TOP_BAR_HEIGHT.dp
+    val edgeAlpha = { (scrollState.value / QuietGlassDefaults.scrollEdgeRampPx).coerceIn(0f, 1f) }
     Column(
         modifier =
             Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
+                .quietScrollEdge(enabled = true, top = topInset, alpha = edgeAlpha)
                 .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
+                .padding(top = topInset, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        DarkDetailAmountCard(detail = detail)
-        DarkDetailInfoCard(detail = detail)
-        if (annotation != null) {
-            DarkDetailAnnotationCard(annotation = annotation, catalog = annotationCatalog)
-        }
-        if (refundActionVisible || annotationActionVisible || routeReplacementActionVisible) {
-            DarkDetailActionsSection(
-                refundVisible = refundActionVisible,
-                annotationVisible = annotationActionVisible,
-                routeReplacementVisible = routeReplacementActionVisible,
-                enabled = actionsEnabled,
-                onStartRefund = onStartRefund,
-                onEditAnnotations = onEditAnnotations,
-                onOpenRouteReplacement = onOpenRouteReplacement,
-            )
-        }
-        if (detail.versionHistory.isNotEmpty() || detail.versionHistoryError != null) {
-            DarkVersionHistoryCard(detail = detail)
-        }
-        val editOrigin = detail.editOrigin
-        if (detail.canEdit && editOrigin != null) {
-            DarkEditSection(
-                expanded = editExpanded,
-                onToggle = onToggleEdit,
-                origin = editOrigin,
-                amount = editAmount,
-                onAmountChange = onEditAmountChange,
-                note = editNote,
-                onNoteChange = onEditNoteChange,
-                categoryId = editCategoryId,
-                onSelectCategory = onSelectEditCategory,
-                categoryOptions = detail.editCategoryOptions,
-                fundingAccountId = editFundingAccountId,
-                onSelectFundingAccount = onSelectEditFundingAccount,
-                accountOptions = detail.editAccountOptions,
-                submitting = editSubmitting,
-                rechecking = editRechecking,
+        DarkDetailAmountCard(
+            detail = detail,
+            amountEditable = amountEditable && !inlineState.isEditing,
+            categoryEditable = categoryEditable && !inlineState.isEditing,
+            amountEditing = amountEditing,
+            amountDraft = inlineState.draftText,
+            amountSaveEnabled = amountSaveEnabled,
+            amountBusy = inlineBusy,
+            onAmountDraftChange = onInlineDraftChange,
+            onEditAmount = { onInlineFieldClick(DarkInlineField.AMOUNT) },
+            onSaveAmount = onConfirmInlineEdit,
+            onCancelAmount = onCancelInlineEdit,
+            onEditCategory = { onInlineFieldClick(DarkInlineField.CATEGORY) },
+        )
+        DarkDetailInfoCard(
+            detail = detail,
+            noteEditable = noteEditable && !inlineState.isEditing,
+            noteEditing = noteEditing,
+            noteDraft = inlineState.draftText,
+            noteSaveEnabled = noteSaveEnabled,
+            noteBusy = inlineBusy,
+            onNoteDraftChange = onInlineDraftChange,
+            onEditNote = { onInlineFieldClick(DarkInlineField.NOTE) },
+            onSaveNote = onConfirmInlineEdit,
+            onCancelNote = onCancelInlineEdit,
+        )
+        if (editMessage != null || editStale || editUnknown) {
+            DarkDetailInlineFeedback(
                 message = editMessage,
                 stale = editStale,
                 unknown = editUnknown,
                 unknownRecheckable = editUnknownRecheckable,
-                blockedByVoid = editBlockedByVoid,
-                confirmEdit = confirmEdit,
-                recheckEdit = recheckEdit,
+                rechecking = editRechecking,
+                onRecheck = recheckEdit,
                 onRefreshDetail = onRefreshEditDetail,
             )
         }
-        if (detail.canVoid) {
-            DarkVoidSection(
-                expanded = voidExpanded,
-                onToggle = onToggleVoid,
-                selectedReason = selectedReason,
-                onSelectReason = onSelectReason,
-                note = note,
-                onNoteChange = onNoteChange,
-                submitting = submitting,
-                rechecking = rechecking,
-                message = voidMessage,
-                unknown = unknownRequestId != null,
-                unknownRecheckable = unknownRecheckable,
-                blockedByEdit = voidBlockedByEdit,
-                confirmVoid = confirmVoid,
-                recheckVoid = recheckVoid,
+        if (annotation != null) {
+            DarkDetailAnnotationCard(
+                annotation = annotation,
+                catalog = annotationCatalog,
+                editable = annotationActionVisible && actionsEnabled && !inlineState.isEditing,
+                onEditTags = onEditTags,
+                onEditMerchant = onEditMerchant,
             )
+        }
+        if (refundActionVisible) {
+            DarkPrimaryButton(
+                text = "记录退款",
+                enabled = actionsEnabled,
+                onClick = onStartRefund,
+            )
+        }
+        val editOrigin = detail.editOrigin
+        val hasVersionHistory = detail.versionHistory.isNotEmpty() || detail.versionHistoryError != null
+        val hasEdit = detail.canEdit && editOrigin != null
+        val moreVisible = routeReplacementActionVisible || hasVersionHistory || hasEdit || detail.canVoid
+        if (moreVisible) {
+            var moreExpanded by rememberSaveable(detail.transactionId) { mutableStateOf(false) }
+            DarkDetailMoreSection(
+                expanded = moreExpanded || editExpanded || voidExpanded,
+                onToggle = { moreExpanded = !moreExpanded },
+            ) {
+                if (routeReplacementActionVisible) {
+                    DarkDetailRouteReplacementRow(
+                        enabled = actionsEnabled,
+                        onClick = onOpenRouteReplacement,
+                    )
+                }
+                if (hasVersionHistory) {
+                    DarkVersionHistoryCard(detail = detail)
+                }
+                if (detail.canEdit && editOrigin != null) {
+                    DarkEditSection(
+                        expanded = editExpanded,
+                        onToggle = onToggleEdit,
+                        origin = editOrigin,
+                        amount = editAmount,
+                        onAmountChange = onEditAmountChange,
+                        note = editNote,
+                        onNoteChange = onEditNoteChange,
+                        categoryId = editCategoryId,
+                        onSelectCategory = onSelectEditCategory,
+                        categoryOptions = detail.editCategoryOptions,
+                        fundingAccountId = editFundingAccountId,
+                        onSelectFundingAccount = onSelectEditFundingAccount,
+                        accountOptions = detail.editAccountOptions,
+                        submitting = editSubmitting,
+                        rechecking = editRechecking,
+                        message = editMessage,
+                        stale = editStale,
+                        unknown = editUnknown,
+                        unknownRecheckable = editUnknownRecheckable,
+                        blockedByVoid = editBlockedByVoid,
+                        confirmEdit = confirmEdit,
+                        recheckEdit = recheckEdit,
+                        onRefreshDetail = onRefreshEditDetail,
+                    )
+                }
+                if (detail.canVoid) {
+                    DarkVoidSection(
+                        expanded = voidExpanded,
+                        onToggle = onToggleVoid,
+                        selectedReason = selectedReason,
+                        onSelectReason = onSelectReason,
+                        note = note,
+                        onNoteChange = onNoteChange,
+                        submitting = submitting,
+                        rechecking = rechecking,
+                        message = voidMessage,
+                        unknown = unknownRequestId != null,
+                        unknownRecheckable = unknownRecheckable,
+                        blockedByEdit = voidBlockedByEdit,
+                        confirmVoid = confirmVoid,
+                        recheckVoid = recheckVoid,
+                    )
+                }
+            }
         }
     }
 }

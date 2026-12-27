@@ -21,26 +21,25 @@ import java.util.ArrayDeque
 private const val DRAWER_ROW_TIMEOUT_MS = 30_000L
 
 /**
- * D-349: the product's review-list page size, `IMPORT_REVIEW_PAGE_SIZE = 50L` (P503App.kt:5966). One
+ * D-349: the product's review-list page size, `IMPORT_REVIEW_PAGE_SIZE = 50L`. One
  * 「加载更多明细」 click loads this many rows, so it is also the traversal prefix's page size:
  * D-352 loads `targetRows / this - 1` pages before the walk and proves the prefix once at the end.
  */
 internal const val IMPORT_REVIEW_PAGE_ROWS = 50
 
 /**
- * D-349/D-376: the HIG preview list's next-page affordance
- * (`HigImportPreviewScreen.kt`: `HIG_IMPORT_PREVIEW_LOAD_MORE = "加载更多明细"`). It renders only
+ * D-349/D-376: the preview list's next-page affordance (`加载更多明细`). It renders only
  * while the read cursor is non-null (`view.nextAfterCandidateId`), and its visible text is this
  * exact label, so the walk clicks the row itself.
  */
 private const val LOAD_MORE_AFFORDANCE = "加载更多明细"
 
-/** D-376: the HIG preview page title (`higImportPreviewTitle`): 「共 N 笔明细」. */
+/** D-376: the preview page title shape: 「共 N 笔明细」. */
 private val IMPORT_PREVIEW_TITLE_REGEX = Regex("^共 (\\d+) 笔明细$")
 
 /**
  * D-349: one page load's wait. A page is one keyset read of [IMPORT_REVIEW_PAGE_ROWS] rows through
- * the production read path (P503App.kt:2646 → `queryPage`), which the D-348 index made a
+ * the production read path (`queryPage`), which the D-348 index made a
  * milliseconds-scale read; 60s is a load-composition ceiling, not a read-cost estimate.
  */
 private const val PAGE_LOAD_TIMEOUT_MS = 60_000L
@@ -1248,8 +1247,7 @@ internal class AndroidScaleUi(
      *
      * D-349 — the walk covers a bounded contiguous PREFIX, because the maximum
      * profile's list is paged: [IMPORT_REVIEW_PAGE_ROWS] rows per page, the next
-     * page behind the 「加载更多明细」 footer (`HigImportPreviewScreen.kt`:
-     * `HIG_IMPORT_PREVIEW_LOAD_MORE`, `onLoadMore = requestMoreImportReview`, P503App.kt:2646). A scroll-only walk
+     * page behind the 「加载更多明细」 footer (`onLoadMore` load-more path). A scroll-only walk
      * therefore parks at the end of page one; run 44111466778 collected exactly 50
      * rows, parked, and failed the old `sawAnchor` gate, whose unique-session row
      * sits at rank 61,000. Measured on that run: 1.01s per scan at 0.78 rows per
@@ -1625,8 +1623,7 @@ internal class AndroidScaleUi(
      * D-349: loads the review list's next page — one click on the
      * 「加载更多明细」 affordance plus a bounded wait for the list to grow —
      * and returns with the viewport parked at the bottom of the list. The
-     * click runs the product's own load-more path (`P503App.kt:2646` →
-     * `queryPage(cursor)` → `AppendImportReviewPage`, which appends the page to
+     * click runs the product's own load-more path (`queryPage(cursor)` appends the page to
      * the rows already rendered), so it is ONE keyset read that writes nothing:
      * the traversal stage's state-silence invariant holds, and the stage's tail
      * re-reads the oracle and asserts equality, which proves it.

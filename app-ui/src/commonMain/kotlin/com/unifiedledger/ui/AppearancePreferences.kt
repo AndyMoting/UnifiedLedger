@@ -3,6 +3,7 @@ package com.unifiedledger.ui
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -18,6 +19,31 @@ enum class AppearanceMode {
 }
 
 /**
+ * Legacy Quiet Ledger interface style tokens. The product now ships one unified Midnight Glass
+ * theme, so every member resolves to [IOS]; the remaining members stay so existing platform wiring
+ * and unrelated modules keep compiling without churn.
+ */
+enum class UiStylePreset {
+    IOS,
+    DEFAULT,
+    NOTHING,
+    ;
+
+    companion object {
+        /** Maps any stored token to the single unified theme ([IOS]), including legacy ones. */
+        fun fromStored(stored: String?): UiStylePreset = parseUiStylePreset(stored)
+    }
+}
+
+/** Parses a stored legacy style token safely; every value resolves to the unified [UiStylePreset.IOS]. */
+@Suppress("UNUSED_PARAMETER")
+fun parseUiStylePreset(stored: String? = null): UiStylePreset = UiStylePreset.IOS
+
+/** Resolves any legacy preset value to the single unified Midnight Glass theme. */
+@Suppress("UNUSED_PARAMETER")
+fun resolveUnifiedTheme(preset: UiStylePreset? = null): UiStylePreset = UiStylePreset.IOS
+
+/**
  * The settings port of spec §3.6 (D-374 item 11): appearance and amount masking, read and written
  * through one interface so the composition root owns the only copy of the state.
  *
@@ -25,6 +51,9 @@ enum class AppearanceMode {
  *
  * Amount masking is display-only by contract: nothing here may ever change a stored amount, an export,
  * a log line or the semantics tree.
+ *
+ * Wave 2 Lane 2A adds the interface style preset through default methods so existing fakes and
+ * platform wiring stay source-compatible and fail closed to [UiStylePreset.IOS].
  */
 interface AppearancePreferences {
     fun appearance(): AppearanceMode
@@ -34,6 +63,22 @@ interface AppearancePreferences {
     fun amountMasked(): Boolean
 
     fun setAmountMasked(masked: Boolean)
+
+    fun stylePreset(): UiStylePreset = UiStylePreset.IOS
+
+    fun setStylePreset(preset: UiStylePreset) {}
+
+    /**
+     * Wave 3 Lane 3A: the per-account wallet card face, stored as an opaque encoded string keyed by
+     * the account id. `null` means no explicit choice, so the deck falls back to keyword/kind
+     * auto-matching. Default methods keep existing platform wiring and fakes source-compatible.
+     */
+    fun accountCardFace(accountId: String): String? = null
+
+    fun setAccountCardFace(
+        accountId: String,
+        encoded: String?,
+    ) {}
 }
 
 /**
@@ -43,11 +88,14 @@ interface AppearancePreferences {
 class InMemoryAppearancePreferences(
     appearance: AppearanceMode = AppearanceMode.FollowSystem,
     amountMasked: Boolean = false,
+    stylePreset: UiStylePreset = UiStylePreset.IOS,
 ) : AppearancePreferences {
     // Snapshot state, not plain fields (D-374 决定 11): a settings surface reads these through the port
     // inside composition, so a setter must invalidate the reader.
     private var appearanceMode: AppearanceMode by mutableStateOf(appearance)
     private var masked: Boolean by mutableStateOf(amountMasked)
+    private var stylePresetValue: UiStylePreset by mutableStateOf(resolveUnifiedTheme(stylePreset))
+    private val cardFaces = mutableStateMapOf<String, String>()
 
     override fun appearance(): AppearanceMode = appearanceMode
 
@@ -60,6 +108,25 @@ class InMemoryAppearancePreferences(
     override fun setAmountMasked(masked: Boolean) {
         this.masked = masked
     }
+
+    override fun stylePreset(): UiStylePreset = resolveUnifiedTheme(stylePresetValue)
+
+    override fun setStylePreset(preset: UiStylePreset) {
+        stylePresetValue = resolveUnifiedTheme(preset)
+    }
+
+    override fun accountCardFace(accountId: String): String? = cardFaces[accountId]
+
+    override fun setAccountCardFace(
+        accountId: String,
+        encoded: String?,
+    ) {
+        if (encoded == null) {
+            cardFaces.remove(accountId)
+        } else {
+            cardFaces[accountId] = encoded
+        }
+    }
 }
 
 /**
@@ -71,6 +138,12 @@ val LocalAppearancePreferences = staticCompositionLocalOf<AppearancePreferences>
 
 /** The resolved appearance mode in force: the Ready-before startup screen and the main surface share it. */
 val LocalAppearanceMode = staticCompositionLocalOf { AppearanceMode.FollowSystem }
+
+/**
+ * The Quiet Ledger 2.0 style preset in force. The theme bridge provides the resolved preset so any
+ * shell composable can read the active style without reaching back into the preference port.
+ */
+val LocalUiStylePreset = staticCompositionLocalOf { UiStylePreset.IOS }
 
 /**
  * Whether the resolved appearance is dark (spec §3.6): an explicit choice overrides the platform fact,

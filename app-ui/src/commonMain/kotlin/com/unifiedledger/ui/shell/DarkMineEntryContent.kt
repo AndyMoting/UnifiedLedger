@@ -90,7 +90,7 @@ internal fun DarkMineContent(
     LazyColumn(
         modifier = Modifier.fillMaxSize().fillMaxWidth(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item(key = "dark-import-card") {
             DarkImportCard(

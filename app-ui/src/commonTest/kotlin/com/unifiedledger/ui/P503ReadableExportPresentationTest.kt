@@ -13,10 +13,10 @@ import kotlin.test.assertTrue
  * P8-05 批 b (D-331 spec sections 4 批 b / V-7): the pure presentation decisions of the
  * readable-export surface. Every frozen copy obligation is pinned verbatim: U4's purpose note
  * (the surface's FIRST line), D-E11's page-level-consistency declaration, D-E9's counting
- * progress row, D-E10's empty-ledger 已导出 0 笔 success banner, §6.8 F-3's remnant hint on every
- * artifact-carrying outcome (the successes too — R8's 横幅明示 obligation), and the entry gate's
- * three-state wiring discipline. The D-E7 discipline is asserted structurally: no produced text
- * carries a file name, path, id or URI.
+ * progress row, D-E10's empty-ledger 已导出 0 笔 success banner (with no incomplete-file remnant
+ * hint), §6.8 F-3's remnant hint on failure and cancellation outcomes that may leave partial files,
+ * and the entry gate's three-state wiring discipline. The D-E7 discipline is asserted structurally:
+ * no produced text carries a file name, path, id or URI.
  */
 class P503ReadableExportPresentationTest {
     // ---- entry gate ----
@@ -85,16 +85,19 @@ class P503ReadableExportPresentationTest {
     fun theEmptyLedgerSuccessIsTheHonestZeroBanner() {
         // D-E10: the empty ledger is a legal export — the honest 已导出 0 笔, never a failure.
         val text = readableExportOutcomeText(ReadableLedgerExportResult.Succeeded(exportedRows = 0L, totalRows = 0, suggestedFileName = "unifiedledger-export-20261115.xlsx"))
-        assertNotNull(text)
-        assertTrue(text.contains("已导出 0 笔"), text)
+        assertEquals("已导出 0 笔。", text)
+        assertFalse(text.orEmpty().contains(READABLE_EXPORT_REMNANT_HINT), text)
     }
 
     @Test
-    fun everySuccessCarriesTheRemnantHintAsTheRegisteredSharedBoundaryNotice() {
-        // §6.8 R8: EVERY outcome that streamed rows through the sink 横幅明示 the F-3 remnant
-        // boundary — the successes too; only RUNTIME_NOT_READY honestly does not.
-        val text = assertNotNull(readableExportOutcomeText(ReadableLedgerExportResult.Succeeded(exportedRows = 12L, totalRows = 12, suggestedFileName = "unifiedledger-export-20261115.xlsx")))
-        assertTrue(text.contains(READABLE_EXPORT_REMNANT_HINT), text)
+    fun successOutcomeNeverCarriesTheRemnantHint() {
+        val zeroText = assertNotNull(readableExportOutcomeText(ReadableLedgerExportResult.Succeeded(exportedRows = 0L, totalRows = 0, suggestedFileName = "unifiedledger-export-20261115.xlsx")))
+        assertEquals("已导出 0 笔。", zeroText)
+        assertFalse(zeroText.contains(READABLE_EXPORT_REMNANT_HINT), zeroText)
+
+        val rowsText = assertNotNull(readableExportOutcomeText(ReadableLedgerExportResult.Succeeded(exportedRows = 802L, totalRows = 802, suggestedFileName = "unifiedledger-export-20261115.xlsx")))
+        assertEquals("已导出 802 笔。", rowsText)
+        assertFalse(rowsText.contains(READABLE_EXPORT_REMNANT_HINT), rowsText)
     }
 
     @Test
@@ -113,7 +116,7 @@ class P503ReadableExportPresentationTest {
     }
 
     @Test
-    fun runtimeNotReadyIsTheOnlyOutcomeWithoutTheRemnantHint() {
+    fun runtimeNotReadyIsTheOnlyFailureWithoutTheRemnantHint() {
         // The lease refusal precedes every read and every target open — there is no artifact.
         val notReady = assertNotNull(readableExportOutcomeText(ReadableLedgerExportResult.Failed(ReadableLedgerExportFailure.RUNTIME_NOT_READY)))
         assertFalse(notReady.contains(READABLE_EXPORT_REMNANT_HINT), notReady)

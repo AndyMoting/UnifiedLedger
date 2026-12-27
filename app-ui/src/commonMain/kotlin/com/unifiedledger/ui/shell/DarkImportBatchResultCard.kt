@@ -1,7 +1,6 @@
 package com.unifiedledger.ui.shell
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,7 +15,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.ui.ImportBatchItemOutcome
 import com.unifiedledger.ui.importBatchOutcomeReasonText
-import com.unifiedledger.ui.importCandidateReadableTitle
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.datetime.YearMonth
 
@@ -30,14 +28,13 @@ internal fun DarkImportBatchResultCard(
     onOpenLedgerMonth: (YearMonth) -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(DarkLedgerTheme.style.cardCornerRadius)
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .clip(shape)
-                .background(colors.surface)
-                .border(1.dp, colors.line2, shape)
+                .background(colors.surface2)
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -67,7 +64,7 @@ internal fun DarkImportBatchResultCard(
                 val title =
                     entry.item.candidateId.let { id ->
                         controller.pendingItems.firstOrNull { it.candidateId == id }?.let { item ->
-                            item.summaryText?.takeIf { it.isNotBlank() } ?: importCandidateReadableTitle(item.row)
+                            item.summaryText?.takeIf { it.isNotBlank() } ?: item.candidateKindLabel
                         } ?: "一笔明细"
                     }
                 Text(

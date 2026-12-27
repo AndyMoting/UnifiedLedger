@@ -1,104 +1,76 @@
 package com.unifiedledger.ui.shell
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import ui.feice.mochi.basic.MochiEmptyState
 
-private val DARK_INSIGHTS_STRIP_WIDTH = 5.dp
+private const val DARK_INSIGHTS_EMPTY_PERIOD_TEXT = "该期间暂无普通收支记录。"
+private const val DARK_INSIGHTS_NO_RECORDS_TEXT = "还没有可统计的账目记录，暂无法展示金额与日均。"
 
+/** Quiet Ledger 2.0 insights card backed by the preset-aware Mochi surface. */
 @Composable
-internal fun DarkInsightsStripedCard(
-    barColor: Color,
+internal fun DarkInsightsCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(18.dp)
-    Column(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(colors.surface)
-                .drawBehind {
-                    drawRect(
-                        color = barColor,
-                        size = Size(DARK_INSIGHTS_STRIP_WIDTH.toPx(), size.height),
-                    )
-                }.border(1.dp, colors.line2, shape)
-                .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    QuietTonalCard(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
         content = content,
     )
 }
 
 @Composable
-internal fun DarkInsightsMessageCard(
-    text: String,
-    barColor: Color,
-) {
+internal fun DarkInsightsMessageCard(text: String) {
     val colors = DarkLedgerTheme.colors
-    DarkInsightsStripedCard(barColor = barColor) {
-        Text(
-            text = text,
-            color = colors.ink2,
-            fontSize = 14.sp,
-        )
+    DarkInsightsCard {
+        if (text == DARK_INSIGHTS_EMPTY_PERIOD_TEXT || text == DARK_INSIGHTS_NO_RECORDS_TEXT) {
+            MochiEmptyState(
+                title = text,
+                icon = {
+                    Icon(
+                        imageVector = DarkShellIcons.Insights,
+                        contentDescription = null,
+                        tint = colors.faint,
+                        modifier = Modifier.size(28.dp),
+                    )
+                },
+            )
+        } else {
+            Text(
+                text = text,
+                color = colors.ink2,
+                fontSize = 14.sp,
+            )
+        }
     }
 }
 
 @Composable
 internal fun DarkInsightsFailedCard(
     message: String,
-    barColor: Color,
     onRetry: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
-    DarkInsightsStripedCard(barColor = barColor) {
+    DarkInsightsCard {
         Text(
             text = message,
             color = colors.ink2,
             fontSize = 14.sp,
         )
-        val shape = RoundedCornerShape(14.dp)
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .height(44.dp)
-                    .clip(shape)
-                    .background(colors.surface2)
-                    .border(1.dp, colors.line2, shape)
-                    .clickable(role = Role.Button, onClickLabel = "重试", onClick = onRetry),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = "重试",
-                color = colors.accentText,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-            )
-        }
+        QuietSurfaceButton(
+            text = "重试",
+            onClick = onRetry,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }

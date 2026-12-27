@@ -31,7 +31,6 @@ import com.unifiedledger.application.ImportRouteKind
 import com.unifiedledger.application.ImportRouteProjection
 import com.unifiedledger.application.LedgerClock
 import com.unifiedledger.application.LedgerCurrentStateReadPort
-import com.unifiedledger.application.ManageableAccountView
 import com.unifiedledger.application.ManualExpenseCommitRecord
 import com.unifiedledger.application.ManualExpenseRequestIdSource
 import com.unifiedledger.application.ManualIncomeCommitRecord
@@ -43,7 +42,6 @@ import com.unifiedledger.application.RequestId
 import com.unifiedledger.application.ResolveManualExpenseCommitStatus
 import com.unifiedledger.application.SummarizeLedgerActivity
 import com.unifiedledger.domain.AccountId
-import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.DomainResult
@@ -51,12 +49,9 @@ import com.unifiedledger.domain.DomainViolation
 import com.unifiedledger.domain.LedgerCatalog
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.TransactionId
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -530,105 +525,6 @@ class P503ImportDraftPersistenceTest {
                 ),
             )
         assertEquals("", blankRestored.confirmedAtText)
-    }
-
-    @Test
-    fun legacyMixedPrecisionMismatchRefusesDraftSaveAndPreservesPriorDraft() {
-        val mixed = row(candidateKind = "mixed_payment").copy(currencyPrecision = 2)
-        val form =
-            ImportDecisionDraft(
-                categoryId = CategoryId("category-food"),
-                assetAccountId = AccountId("asset-payment"),
-                creditLiabilityAccountId = AccountId("liability-1"),
-                assetLegAmountText = "4.05",
-                creditLegAmountText = "5.95",
-            )
-        val snapshot =
-            CatalogSnapshotView(
-                catalogVersion = 1L,
-                manageableAccounts =
-                    listOf(
-                        ManageableAccountView(AccountId("asset-payment"), "现金", AccountKind.ASSET, CurrencyUnit("CNY", 1), true, null),
-                        ManageableAccountView(AccountId("liability-1"), "信用卡", AccountKind.LIABILITY, CurrencyUnit("CNY", 1), true, null),
-                    ),
-                categories = emptyList(),
-            )
-        val snapshotPlan =
-            legacyImportDraftSavePlan(
-                snapshot = snapshot,
-                catalog = null,
-                row = mixed,
-                form = form,
-                parseAmount = parseAmount,
-                currency = CurrencyUnit("CNY", 2),
-            )
-        assertTrue(snapshotPlan is ImportLegacyDraftSavePlan.Invalid)
-        assertEquals(
-            IMPORT_DRAFT_MIXED_LEG_PRECISION_ERROR_MESSAGE,
-            (snapshotPlan as ImportLegacyDraftSavePlan.Invalid).message,
-        )
-
-        // The prior stored draft is never overwritten because no Ready input was produced.
-        val priorInput =
-            ImportDecisionDraftInput(
-                shape = ImportDecisionDraftShape.MIXED_PAYMENT,
-                categoryId = CategoryId("category-food"),
-                assetAccountId = AccountId("asset-payment"),
-                creditLiabilityAccountId = AccountId("liability-1"),
-                assetLegMinor = 405L,
-                creditLegMinor = 595L,
-                explicitConfirmedAt = "2026-12-17T04:00:00Z",
-            )
-        val priorDraft =
-            ImportDecisionDraft(
-                candidateId = mixed.candidateId,
-                input = priorInput,
-                revision = 7L,
-                updatedAt = "2026-12-17T04:00:00Z",
-            )
-        val port = RecordingImportDecisionDraftPort(mapOf(mixed.candidateId to priorDraft))
-        val facade = facadeWithRecordingDraftPort(port, snapshot)
-        val facadePlan =
-            legacyImportDraftSavePlan(
-                facade = facade,
-                row = mixed,
-                form = form,
-                parseAmount = parseAmount,
-                currency = cny,
-            )
-        assertTrue(facadePlan is ImportLegacyDraftSavePlan.Invalid)
-        assertEquals(
-            IMPORT_DRAFT_MIXED_LEG_PRECISION_ERROR_MESSAGE,
-            (facadePlan as ImportLegacyDraftSavePlan.Invalid).message,
-        )
-
-        // Drive the real inline save path (plan -> lease -> write port) against a recording port:
-        // the Invalid plan is refused before any write, so zero attempts are recorded and the
-        // previously stored draft content stays exactly as it was.
-        val owner =
-            LedgerRuntimeOwner<Any>(
-                openGeneration = { facade },
-                closeGraph = {},
-                facadeOf = { it as P503LedgerFacade },
-            )
-        owner.startup()
-        val outcome =
-            runBlocking {
-                saveHigInlineImportCategoryDraft(
-                    ledger = LedgerLeaseScope(owner),
-                    row = mixed,
-                    candidateId = mixed.candidateId,
-                    draft = form,
-                    expectedRevision = priorDraft.revision,
-                    importDraftSaveMutex = Mutex(),
-                )
-            }
-
-        val invalid = assertIs<ImportInlineDraftSaveResult.Invalid>(outcome)
-        assertEquals(IMPORT_DRAFT_MIXED_LEG_PRECISION_ERROR_MESSAGE, invalid.message)
-        assertTrue(port.saveAttempts.isEmpty())
-        assertEquals(priorDraft, port.stored[mixed.candidateId])
-        assertEquals(priorInput, port.stored.getValue(mixed.candidateId).input)
     }
 
     private fun row(

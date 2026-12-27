@@ -178,7 +178,7 @@ internal object P807Q2Flow2Facts {
 
     // ---------------------------------------------------------------- navigation copy
 
-    /** The dock tabs (`P503TabShell.kt:111-113`). */
+    /** The dark shell's dock tabs. */
     const val HOME_TAB = "首页"
     const val ACCOUNT_TAB = "账户"
 
@@ -188,7 +188,7 @@ internal object P807Q2Flow2Facts {
     /** The account-flow surface's own title (`P503AccountFlowScreen.kt:92`). */
     const val ACCOUNT_FLOW_TITLE = "账户流水"
 
-    /** The drawer's import row (`P503TabShell.kt:395`); the drawer itself opens from 打开菜单 (`:241`). */
+    /** The drawer's import row; the drawer itself opens from 打开菜单. */
     const val DRAWER_IMPORT_ROW = "导入账单"
 
     /** The import review list's pending section (`P503ImportReview.kt:623`). */
@@ -533,7 +533,7 @@ internal class P807Q2Flow2Ui(
         flow.awaitAppText(marker)
     }
 
-    /** The drawer's 导入账单 row; the review list loads on the landed surface (`P503App.kt:4152-4157`). */
+    /** The drawer's 导入账单 row; the review list loads on the landed surface. */
     fun openImportReview() {
         if (!flow.hasAppText(P807Q2Flow2Facts.REVIEW_PENDING_HEADER)) {
             flow.openDrawerRow(P807Q2Flow2Facts.DRAWER_IMPORT_ROW)
@@ -542,7 +542,7 @@ internal class P807Q2Flow2Ui(
         flow.awaitAppText(P807Q2Flow2Facts.REVIEW_CANDIDATE_AMOUNT)
     }
 
-    /** The dock's HOME tab (leaves the drawer-only import surface, `P503App.kt:5404-5409`). */
+    /** The dock's HOME tab (leaves the drawer-only import surface). */
     fun goHome() {
         flow.clickApp(P807Q2Flow2Facts.HOME_TAB)
         check(flow.awaitHomeCapsule()) { "the HOME tab must land on the overview with its search capsule" }

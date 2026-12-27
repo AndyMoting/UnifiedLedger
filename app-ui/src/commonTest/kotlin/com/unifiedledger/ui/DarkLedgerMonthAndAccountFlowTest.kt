@@ -49,6 +49,7 @@ import com.unifiedledger.ui.shell.darkEmptyMonthSuggestion
 import com.unifiedledger.ui.shell.darkMonthPickerLabel
 import com.unifiedledger.ui.shell.darkMonthPickerMonths
 import com.unifiedledger.ui.shell.darkMonthPickerSelect
+import com.unifiedledger.ui.shell.darkMonthPickerShowsDropdownAffordance
 import com.unifiedledger.ui.shell.darkOpenAssetAccountFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.YearMonth
@@ -255,8 +256,16 @@ class DarkLedgerMonthAndAccountFlowTest {
     fun darkMonthPickerListsNewestFirstAndSelectingReportsTheMonthThenCloses() {
         val selectable = listOf(YearMonth(2026, 10), YearMonth(2026, 11), YearMonth(2026, 12))
         assertEquals(listOf(YearMonth(2026, 12), YearMonth(2026, 11), YearMonth(2026, 10)), darkMonthPickerMonths(selectable))
-        assertEquals("2026年12月", darkMonthPickerLabel(YearMonth(2026, 12)))
-        assertEquals("2026年1月", darkMonthPickerLabel(YearMonth(2026, 1)))
+        val decLabel = darkMonthPickerLabel(YearMonth(2026, 12))
+        val janLabel = darkMonthPickerLabel(YearMonth(2026, 1))
+        assertEquals("2026年12月", decLabel)
+        assertEquals("2026年1月", janLabel)
+        assertFalse(decLabel.contains("▾"))
+        assertFalse(decLabel.contains("·"))
+        assertFalse(janLabel.contains("▾"))
+        assertFalse(janLabel.contains("·"))
+        assertTrue(darkMonthPickerShowsDropdownAffordance(canPickMonth = true))
+        assertFalse(darkMonthPickerShowsDropdownAffordance(canPickMonth = false))
 
         var selected: YearMonth? = null
         var dismissed = false
@@ -290,7 +299,12 @@ class DarkLedgerMonthAndAccountFlowTest {
         assertEquals("支出", item.kindLabel)
         assertEquals(-3_580L, item.minorUnits)
         assertEquals("-35.80 CNY", item.amountText)
-        assertEquals("无备注", darkAccountPostingItem(row.copy(note = "  ")).title)
+        assertEquals("工作午餐", darkAccountPostingItem(row.copy(categoryName = "餐饮")).title)
+        assertEquals("餐饮", darkAccountPostingItem(row.copy(note = "  ", categoryName = " 餐饮 ")).title)
+        assertEquals("餐饮", darkAccountPostingItem(row.copy(note = null, categoryName = "餐饮")).title)
+        assertEquals("支出", darkAccountPostingItem(row.copy(note = "  ", categoryName = null)).title)
+        assertEquals("转账", darkAccountPostingItem(row.copy(note = null, categoryName = "  ", kind = TransactionKind.ACCOUNT_TRANSFER)).title)
+        assertFalse(darkAccountPostingItem(row.copy(note = null, categoryName = null)).title == "无备注")
         assertEquals("共 2 条账户变动", darkAccountFlowCountText(2))
     }
 
@@ -533,7 +547,8 @@ class DarkLedgerMonthAndAccountFlowTest {
             assertEquals(2, next.data.totalCount)
             assertNull(next.data.nextCursor)
             val secondItem = next.data.items.single()
-            assertEquals("无备注", secondItem.title)
+            assertEquals("收入", secondItem.title)
+            assertFalse(secondItem.title == "无备注")
             assertEquals("收入", secondItem.kindLabel)
             assertEquals("120.00 CNY", secondItem.amountText)
         }

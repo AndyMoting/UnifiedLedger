@@ -50,7 +50,7 @@ internal fun DarkBackupRestoreEntryCard(
     onOpen: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(20.dp)
     val available = backupAvailable || restoreAvailable
     Column(
         modifier =
@@ -58,9 +58,8 @@ internal fun DarkBackupRestoreEntryCard(
                 .fillMaxWidth()
                 .clip(shape)
                 .background(colors.surface)
-                .border(1.dp, colors.line2, shape)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
             text = "备份与恢复",

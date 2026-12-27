@@ -5,20 +5,17 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import com.unifiedledger.ui.theme.glass.HigGlassLevel
 
 /**
  * The HIG adapter (spec §4–§7; D-374 决定 1): every role reads its spec cell for [dark], and the legacy
  * sixteen are mapped onto the HIG role with the same meaning so a reskinned screen keeps rendering
- * through the one token layer [LocalUiTokens] exposes. [level] carries the user's glass level into the
- * tokens.
+ * through the one token layer [LocalUiTokens] exposes.
  *
  * The amount colours are part of this decision, never of a state: 支出 uses the neutral `label`,
  * 收入 uses `positiveInk` (§4.2 金额配色). Nothing here reads or changes an amount.
  */
 fun higTokens(
     dark: Boolean,
-    level: HigGlassLevel = HigGlassLevel.Default,
 ): UiTokens {
     val label = themed(dark, Color(0xFF000000), Color(0xFFFFFFFF))
     val label2 = themed(dark, ink(0xFF3C3C43, 0.78f), ink(0xFFEBEBF5, 0.78f))
@@ -78,7 +75,6 @@ fun higTokens(
         badgeBg = themed(dark, Color(0xFFB3261E), Color(0xFFD32F2F)),
         categorySlots = slots,
         chartSeries = slots,
-        glassLevel = level,
         type = HigType.scale,
         dark = dark,
     )

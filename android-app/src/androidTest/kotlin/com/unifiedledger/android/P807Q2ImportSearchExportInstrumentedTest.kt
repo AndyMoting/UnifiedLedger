@@ -476,11 +476,11 @@ class P807Q2ImportSearchExportInstrumentedTest {
     }
 
     /**
-     * The exact signed amount text the HIG detail's per-leg row prints: the product's own
-     * `presentationAmountText` (带符号金额 + 空格 + 币种代码), not a re-implementation. The pre-HIG
+     * The exact signed amount text the transaction detail's per-leg row prints: the product's own
+     * `presentationAmountText` (带符号金额 + 空格 + 币种代码), not a re-implementation. The earlier
      * surface merged the account, the amount and the category into one line
-     * (`transactionDetailLegContentDescription`); HIG renders the account name and this amount as two
-     * separate nodes (§10.3), so the caller asserts them separately.
+     * (`transactionDetailLegContentDescription`); the dark shell renders the account name and this
+     * amount as two separate nodes (§10.3), so the caller asserts them separately.
      */
     private fun detailLegAmountText(leg: TransactionDetailLeg): String = presentationAmountText(leg.amount.minorUnits, leg.amount.currency)
 

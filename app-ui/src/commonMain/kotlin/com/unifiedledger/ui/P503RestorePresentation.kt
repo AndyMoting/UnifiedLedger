@@ -40,13 +40,6 @@ internal fun restorePreflightConfirmEnabled(
         !runningConfirm &&
         countUnicodeCodePoints(password) >= com.unifiedledger.application.backup.BACKUP_MIN_PASSWORD_CODE_POINTS
 
-/**
- * Whether the EXPLICIT replace confirmation may run (spec section 3: the confirmation must be
- * explicit, and the preview must be on screen when it is): the 7-field preview is bound, the opaque
- * token is bound, and no operation is running.
- */
-internal fun restoreSwitchConfirmEnabled(state: P503AppState.BackupRestore): Boolean = state.preview != null && state.token != null && !state.runningPreflight && !state.runningConfirm
-
 // ------------------------------------------------------------------ the 7-field preview (spec 5.5)
 
 /** The ruled preview field list, one line per field, in the spec's order. No secret, no path. */

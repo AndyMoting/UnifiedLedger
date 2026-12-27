@@ -1,27 +1,41 @@
 package com.unifiedledger.ui.shell
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.ImportFormatId
+import com.unifiedledger.domain.AccountId
+import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import ui.feice.mochi.basic.MochiChip
+import ui.feice.mochi.basic.MochiChipGroup
+import ui.feice.mochi.basic.MochiSurface
+import ui.feice.mochi.basic.MochiTextField
 
 @Composable
 internal fun DarkImportCard(
@@ -30,17 +44,11 @@ internal fun DarkImportCard(
     onLaunchPick: (ImportFormatId) -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(18.dp)
     var rejectedExpanded by rememberSaveable { mutableStateOf(false) }
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(colors.surface)
-                .border(1.dp, colors.line2, shape)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+    QuietTonalCard(
+        modifier = Modifier.fillMaxWidth(),
+        color = colors.surface,
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
     ) {
         Text(
             text = "账单导入",
@@ -60,11 +68,19 @@ internal fun DarkImportCard(
                 fontSize = 12.sp,
             )
         } else {
-            DarkFormatChipRow(
-                formats = controller.formats,
-                selectedFormatId = controller.selectedFormatId,
-                onSelect = controller::selectFormat,
-            )
+            MochiChipGroup(
+                modifier = Modifier.fillMaxWidth(),
+                wrap = true,
+            ) {
+                controller.formats.forEach { option ->
+                    MochiChip(
+                        label = option.label,
+                        selected = option.formatId == controller.selectedFormatId,
+                        enabled = option.available,
+                        onClick = { controller.selectFormat(option.formatId) },
+                    )
+                }
+            }
         }
         val selected = controller.selectedFormatId
         DarkPrimaryButton(
@@ -73,10 +89,8 @@ internal fun DarkImportCard(
             onClick = { selected?.let(onLaunchPick) },
         )
         if (controller.importing) {
-            LinearProgressIndicator(
-                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
-                color = colors.accent,
-                trackColor = colors.surface3,
+            DarkImportProgressCard(
+                progress = controller.importProgress ?: DarkImportProgress(DarkImportParseStage.READING_FILE),
             )
         }
         if (controller.templateDownloadAvailable) {
@@ -89,14 +103,14 @@ internal fun DarkImportCard(
         controller.templateDownloadMessage?.let { message ->
             Text(
                 text = message,
-                color = if (controller.templateDownloadIsError) colors.signal else colors.ink2,
+                color = if (controller.templateDownloadIsError) colors.signalText else colors.ink2,
                 fontSize = 12.sp,
             )
         }
         controller.importMessage?.let { message ->
             Text(
                 text = message,
-                color = colors.signal,
+                color = colors.signalText,
                 fontSize = 12.sp,
             )
         }
@@ -124,7 +138,6 @@ internal fun DarkUnknownRecoveryCard(
     onRecheckAllUnknown: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
-    val shape = RoundedCornerShape(18.dp)
     val unknownCount =
         if (controller.batchUnknownItem != null) {
             1
@@ -132,19 +145,14 @@ internal fun DarkUnknownRecoveryCard(
             (controller.unknownRequests.keys + controller.unknownRouteRequests.keys).toSet().size
         }
     val busy = controller.recheckingUnknown || controller.recheckBusyIds.isNotEmpty()
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(colors.surface)
-                .border(1.dp, colors.signal, shape)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    QuietTonalCard(
+        modifier = Modifier.fillMaxWidth(),
+        color = colors.surface,
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
     ) {
         Text(
             text = "有 $unknownCount 笔提交结果未确认，请先核对状态后再继续操作。",
-            color = colors.signal,
+            color = colors.signalText,
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
         )
@@ -153,5 +161,249 @@ internal fun DarkUnknownRecoveryCard(
             enabled = !busy,
             onClick = onRecheckAllUnknown,
         )
+    }
+}
+
+/** Inline `name + kind` create form shared by the account-link card and the unlinked-default card. */
+@Composable
+internal fun DarkInlineAccountCreateForm(
+    name: String,
+    kind: AccountKind,
+    busy: Boolean,
+    submitText: String,
+    errorMessage: String? = null,
+    onChangeName: (String) -> Unit,
+    onSelectKind: (AccountKind) -> Unit,
+    onSubmit: () -> Unit,
+) {
+    val colors = DarkLedgerTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        MochiTextField(
+            value = name,
+            onValueChange = onChangeName,
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = "账户名称，例如：微信零钱",
+            singleLine = true,
+            clearButton = true,
+        )
+        errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
+            Text(
+                text = message,
+                color = colors.signalText,
+                fontSize = 12.sp,
+            )
+        }
+        MochiChipGroup(
+            modifier = Modifier.fillMaxWidth(),
+            wrap = true,
+        ) {
+            MochiChip(
+                label = "资产",
+                selected = kind == AccountKind.ASSET,
+                enabled = !busy,
+                onClick = { onSelectKind(AccountKind.ASSET) },
+            )
+            MochiChip(
+                label = "负债",
+                selected = kind == AccountKind.LIABILITY,
+                enabled = !busy,
+                onClick = { onSelectKind(AccountKind.LIABILITY) },
+            )
+        }
+        DarkPrimaryButton(
+            text = if (busy) "正在创建…" else submitText,
+            enabled = !busy && name.isNotBlank(),
+            onClick = onSubmit,
+        )
+    }
+}
+
+/**
+ * One-line collapsed card shared by the linked-channel rows and the unlinked-default row: channel
+ * name + count on the left, green `→ 账户` pill and a subtle `更换` hint on the right. Tapping the
+ * row expands the account chips.
+ */
+@Composable
+internal fun DarkLinkedAccountCompactRow(
+    title: String,
+    accountLabel: String,
+    onClick: () -> Unit,
+) {
+    val colors = DarkLedgerTheme.colors
+    val shape = RoundedCornerShape(DarkLedgerTheme.style.cardCornerRadius)
+    MochiSurface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = shape,
+        color = colors.surface,
+        contentColor = colors.ink,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                color = colors.ink,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            DarkBadge(text = "→ $accountLabel", color = colors.green)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "更换",
+                color = colors.accentText,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun DarkUnlinkedDefaultAccountCard(
+    rowCount: Int,
+    createErrorMessage: String?,
+    onClearCreateError: () -> Unit,
+    createSuccessVersion: Int,
+    accounts: List<DarkImportAccountOption>,
+    selectedAccountId: AccountId?,
+    busy: Boolean,
+    onSelectAccount: (AccountId) -> Unit,
+    onCreateAccount: (String, AccountKind) -> Unit,
+) {
+    val colors = DarkLedgerTheme.colors
+    val selected = accounts.firstOrNull { it.accountId == selectedAccountId }
+    // Default-collapsed single row once a default account is chosen; expanded while unlinked.
+    var expanded by remember(selected == null) { mutableStateOf(selected == null) }
+    var creating by rememberSaveable { mutableStateOf(false) }
+    var createName by rememberSaveable { mutableStateOf("") }
+    var createKind by rememberSaveable { mutableStateOf(AccountKind.ASSET) }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var lastHandledSuccessVersion by remember { mutableStateOf(createSuccessVersion) }
+    LaunchedEffect(createSuccessVersion) {
+        if (createSuccessVersion > lastHandledSuccessVersion) {
+            lastHandledSuccessVersion = createSuccessVersion
+            creating = false
+            createName = ""
+            focusManager.clearFocus()
+            keyboardController?.hide()
+        }
+    }
+    if (selected != null && !expanded) {
+        DarkLinkedAccountCompactRow(
+            title = "未标明支付方式 · $rowCount 笔",
+            accountLabel = selected.label,
+            onClick = { expanded = true },
+        )
+        return
+    }
+    QuietTonalCard(
+        modifier = Modifier.fillMaxWidth(),
+        color = colors.surface,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Row(
+            modifier =
+                if (selected != null) {
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius))
+                        .clickable(enabled = !busy, role = Role.Button) { expanded = !expanded }
+                } else {
+                    Modifier.fillMaxWidth()
+                },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "未标明支付方式（$rowCount 笔）默认账户",
+                color = colors.ink,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            if (selected != null) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "收起",
+                    color = colors.accentText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+        Text(
+            text =
+                listOfNotNull(
+                    "这些记录没有标出支付方式，会默认记到下面这个资产账户，也可以换一个。",
+                    darkUnlinkedDefaultSelectedLabel(selectedAccountId, accounts),
+                ).joinToString("\n"),
+            color = colors.muted,
+            fontSize = 12.sp,
+        )
+        if (accounts.isEmpty()) {
+            Text(
+                text = "还没有可用的资产账户，请先关联或新建一个资产账户。",
+                color = colors.signalText,
+                fontSize = 12.sp,
+            )
+        } else {
+            MochiChipGroup(
+                modifier = Modifier.fillMaxWidth(),
+                wrap = true,
+            ) {
+                accounts.forEach { account ->
+                    MochiChip(
+                        label = account.label,
+                        selected = account.accountId == selectedAccountId,
+                        enabled = !busy,
+                        onClick = {
+                            onSelectAccount(account.accountId)
+                            expanded = false
+                        },
+                    )
+                }
+            }
+        }
+        Text(
+            text = if (creating) "收起新建表单" else "＋新建账户",
+            color = colors.accentText,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            modifier =
+                Modifier
+                    .clip(RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius))
+                    .clickable(enabled = !busy, role = Role.Button) {
+                        if (creating) onClearCreateError()
+                        creating = !creating
+                    }.padding(vertical = 4.dp),
+        )
+        if (creating) {
+            DarkInlineAccountCreateForm(
+                name = createName,
+                kind = createKind,
+                busy = busy,
+                submitText = "创建账户",
+                errorMessage = createErrorMessage,
+                onChangeName = {
+                    createName = it
+                    onClearCreateError()
+                },
+                onSelectKind = {
+                    createKind = it
+                    onClearCreateError()
+                },
+                onSubmit = {
+                    if (createName.isNotBlank()) {
+                        onCreateAccount(createName, createKind)
+                    }
+                },
+            )
+        }
     }
 }

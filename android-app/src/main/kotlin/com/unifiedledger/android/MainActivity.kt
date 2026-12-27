@@ -6,7 +6,6 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -72,7 +71,6 @@ import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.collect
 import java.security.SecureRandom
 
 class MainActivity : ComponentActivity() {
@@ -454,38 +452,6 @@ class MainActivity : ComponentActivity() {
         }
         StartupTrace.emit("entry.inboundIntake kind=${request::class.simpleName}")
         holder.externalNavigationChannel.deliver(request)
-    }
-}
-
-/**
- * D-S2-5/G6 (spec §3.4/§8.2; D-374 决定 8): the HIG predictive-back BRIDGE, implemented on the platform
- * side with the classpath's own `androidx.activity.compose.PredictiveBackHandler` — no new dependency and
- * no self-built left-edge gesture detector (§8.2).
- *
- * The shape [com.unifiedledger.ui.P503App] accepts is a REPORTER, not a puller: the progress is produced
- * by the system's gesture callback, so the shared UI cannot fetch it. Every sample is handed to
- * [onProgress] (the composition's one `HigBackProgress` holder, which the pushed surfaces read), a
- * completed gesture runs [onBack] (the host's back action, exactly what the plain `BackHandler` path
- * dispatches), and [onCancel] runs in `finally` — i.e. on a let-go-without-completing too — so a cancelled
- * gesture returns the parent view to its resting position instead of leaving it half-unwound.
- *
- * `enabled = false` installs no callback at all, which is the shell-root behaviour: the root screen never
- * intercepts the gesture, so the system closes the app exactly as it did before this slice.
- */
-@Composable
-internal fun higPredictiveBackBridge(
-    enabled: Boolean,
-    onBack: () -> Unit,
-    onProgress: (Float) -> Unit,
-    onCancel: () -> Unit,
-) {
-    PredictiveBackHandler(enabled = enabled) { progressEvents ->
-        try {
-            progressEvents.collect { event -> onProgress(event.progress) }
-            onBack()
-        } finally {
-            onCancel()
-        }
     }
 }
 

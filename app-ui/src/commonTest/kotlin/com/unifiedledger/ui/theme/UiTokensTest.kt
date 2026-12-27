@@ -4,7 +4,6 @@ import androidx.compose.material3.Typography
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.unifiedledger.ui.theme.glass.HigGlassLevel
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -93,11 +92,10 @@ class UiTokensTest {
     }
 
     @Test
-    fun theP8AdapterTagsTheAppearanceInstanceAndKeepsTheDefaultGlassLevel() {
+    fun theP8AdapterTagsTheAppearanceInstanceAndKeepsTheP8TypeScale() {
         assertFalse(p8Tokens(darkPalette).dark)
         assertTrue(p8Tokens(darkPalette, dark = true).dark)
         assertFalse(p8Tokens(lightPalette).dark)
-        assertEquals(HigGlassLevel.Default, p8Tokens(lightPalette).glassLevel)
         assertEquals(p8TypeScale, p8Tokens(lightPalette).type)
     }
 
@@ -242,9 +240,7 @@ class UiTokensTest {
     }
 
     @Test
-    fun theHigAdapterCarriesTheGlassLevelAndTheHigTypeScale() {
-        assertEquals(HigGlassLevel.Default, higTokens(dark = false).glassLevel)
-        assertEquals(HigGlassLevel.Solid, higTokens(dark = false, level = HigGlassLevel.Solid).glassLevel)
+    fun theHigAdapterCarriesTheHigTypeScaleAndRadii() {
         assertTrue(higTokens(dark = true).dark)
         assertFalse(higTokens(dark = false).dark)
         assertEquals(HigType.scale, higTokens(dark = false).type)
