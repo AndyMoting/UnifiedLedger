@@ -308,4 +308,38 @@ class P806AccountPostingsQuery(
             is P806SnapshotResult.Failed -> P806SnapshotResult.Failed(result.failure)
         }
     }
+
+    /**
+     * Whole-history bounded per-currency posting aggregate for one member account. It is an
+     * independent read with no cursor, so paging the posting list can never alter its result.
+     */
+    fun accountStats(accountId: AccountId): P806SnapshotResult<P806AccountStatsView> {
+        val request =
+            P806AccountStatsRequest(
+                ledgerId = ledgerId,
+                accountId = accountId,
+                expectedCatalogVersion = authority.catalogVersion,
+            )
+        val result =
+            try {
+                readPort.readAccountStatsSnapshot(request)
+            } catch (readFailure: Exception) {
+                return P806SnapshotResult.Failed(P806SnapshotFailure.Unavailable)
+            }
+        return when (result) {
+            is P806SnapshotResult.Success -> {
+                if (result.snapshot.catalogVersion != catalogVersion) {
+                    return P806SnapshotResult.Failed(P806SnapshotFailure.CatalogVersionMismatch)
+                }
+                P806SnapshotResult.Success(
+                    P806AccountStatsView(
+                        ledgerId = ledgerId,
+                        accountId = accountId,
+                        rows = result.snapshot.rows,
+                    ),
+                )
+            }
+            is P806SnapshotResult.Failed -> P806SnapshotResult.Failed(result.failure)
+        }
+    }
 }

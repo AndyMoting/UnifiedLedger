@@ -130,6 +130,8 @@ fun DarkLedgerShell(
             onToastMessageChange = { toastMessage = it },
             onShowEntrySheetChange = { showEntrySheet = it },
             onQuickEntryReadyChange = { quickEntryReady = it },
+            onEntrySheetInitialKindNameChange = { entrySheetInitialKindName = it },
+            onIncrementEntrySheetRequestKey = incrementEntrySheetRequestKey,
             onSelectedAccountChange = { selectedAccount = it },
             onClearAccountFlowBackHandler = { accountFlowNestedBackHandler = null },
             onClearInsightsBackHandler = { insightsNestedBackHandler = null },

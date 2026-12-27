@@ -20,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CounterpartyId
 import com.unifiedledger.domain.TransactionId
 import kotlinx.coroutines.launch
@@ -37,6 +38,7 @@ fun DarkQuickEntrySheet(
     onActivityChange: (DarkQuickEntryActivityState) -> Unit = {},
     prefillOriginalTransactionId: TransactionId? = null,
     prefillCounterpartyId: CounterpartyId? = null,
+    prefillAccountId: AccountId? = null,
     frozenSnapshotStore: DarkEntryFrozenSnapshotStore? = null,
     ledgerGenerationKey: String = "",
     onBusyChanged: ((Boolean) -> Unit)? = null,
@@ -48,12 +50,13 @@ fun DarkQuickEntrySheet(
         mutableStateOf<DarkEntryFrozenSnapshot?>(null)
     }
     val controller =
-        remember(gateway, prefillOriginalTransactionId, prefillCounterpartyId, frozenSnapshotStore, ledgerGenerationKey) {
+        remember(gateway, prefillOriginalTransactionId, prefillCounterpartyId, prefillAccountId, frozenSnapshotStore, ledgerGenerationKey) {
             gateway?.let {
                 DarkEntryController(
                     gateway = it,
                     prefillOriginalTransactionId = prefillOriginalTransactionId,
                     prefillCounterpartyId = prefillCounterpartyId,
+                    prefillAccountId = prefillAccountId,
                     initialFrozenSnapshot = savedFrozenSnapshot,
                     frozenSnapshotStore = frozenSnapshotStore,
                     onFrozenSnapshotChanged = { snapshot -> savedFrozenSnapshot = snapshot },

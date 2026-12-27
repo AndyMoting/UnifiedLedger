@@ -69,6 +69,8 @@ internal const val DARK_RESTORE_UNSUPPORTED_MESSAGE = "当前暂不支持恢复�
 internal const val DARK_ACCOUNT_FLOW_UNWIRED_MESSAGE = "当前暂不支持查看账户流水"
 internal const val DARK_ACCOUNT_FLOW_READ_FAILED_MESSAGE = "暂时读不到账户流水，请稍后再试"
 internal const val DARK_ACCOUNT_FLOW_EMPTY_MESSAGE = "该账户暂无流水记录"
+internal const val DARK_ACCOUNT_STATS_UNWIRED_MESSAGE = "当前暂不支持查看账户统计"
+internal const val DARK_ACCOUNT_STATS_READ_FAILED_MESSAGE = "暂时读不到账户统计，请稍后再试"
 internal const val DARK_RECYCLE_BIN_UNWIRED_MESSAGE = "当前暂不支持读取回收站"
 internal const val DARK_VOID_IDENTITY_CONFLICT_MESSAGE = "这条记录刚才有变动，刷新一下再试"
 internal const val DARK_VOID_UNKNOWN_COMMIT_MESSAGE = "提交结果未确认，请点「核对结果」确认，不要重复提交"
@@ -449,6 +451,30 @@ sealed interface DarkAccountFlowResult {
     data class Unavailable(
         val message: String,
     ) : DarkAccountFlowResult
+}
+
+/** One bounded whole-history account aggregate in exact signed minor units. */
+data class DarkAccountStatsItem(
+    val currency: CurrencyUnit,
+    val inflowMinorUnits: Long,
+    val outflowMinorUnits: Long,
+    val netMinorUnits: Long,
+    val postingCount: Int,
+)
+
+data class DarkAccountStatsData(
+    val accountId: AccountId,
+    val items: List<DarkAccountStatsItem> = emptyList(),
+)
+
+sealed interface DarkAccountStatsResult {
+    data class Loaded(
+        val data: DarkAccountStatsData,
+    ) : DarkAccountStatsResult
+
+    data class Unavailable(
+        val message: String,
+    ) : DarkAccountStatsResult
 }
 
 // ---------------------------------------------------------------- pure projections

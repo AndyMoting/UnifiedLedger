@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
+import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CounterpartyId
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.TransactionId
@@ -19,6 +20,7 @@ internal fun DarkLedgerShellOverlays(
     entryGenerationKey: String,
     entryPrefillOriginalTransactionId: TransactionId?,
     entryPrefillCounterpartyId: CounterpartyId?,
+    entryPrefillAccountId: AccountId?,
     dataVersion: Int,
     selectedAccount: DarkAssetAccountItem?,
     readGateway: DarkLedgerReadGateway?,
@@ -42,6 +44,7 @@ internal fun DarkLedgerShellOverlays(
     onEntrySaved: () -> Unit,
     onEntryActivityChange: (DarkQuickEntryActivityState) -> Unit,
     onDismissAccount: () -> Unit,
+    onStartAccountQuickEntry: (AccountId, DarkEntryKind) -> Unit,
     onAccountFlowBackHandlerChanged: ((() -> Boolean)?) -> Unit,
     onReconciliationBusyChanged: (Boolean) -> Unit,
     onCloseSearch: () -> Unit,
@@ -117,6 +120,8 @@ internal fun DarkLedgerShellOverlays(
                 confirmIdentityStore = reconciliationConfirmIdentityStore,
                 ledgerIdProvider = reconciliationLedgerIdProvider,
                 onBusyChanged = onReconciliationBusyChanged,
+                ledgerGenerationKey = entryGenerationKey.toIntOrNull() ?: 0,
+                onStartQuickEntry = { kind, accountId -> onStartAccountQuickEntry(accountId, kind) },
             )
         }
     }
@@ -192,6 +197,7 @@ internal fun DarkLedgerShellOverlays(
                 onActivityChange = onEntryActivityChange,
                 prefillOriginalTransactionId = entryPrefillOriginalTransactionId,
                 prefillCounterpartyId = entryPrefillCounterpartyId,
+                prefillAccountId = entryPrefillAccountId,
                 frozenSnapshotStore = entryFrozenSnapshotStore,
                 ledgerGenerationKey = entryGenerationKey,
                 onBusyChanged = onEntryBusyChanged,

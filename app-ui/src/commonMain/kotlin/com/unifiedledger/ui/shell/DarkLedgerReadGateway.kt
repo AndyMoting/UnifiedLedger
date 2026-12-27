@@ -67,6 +67,9 @@ interface DarkLedgerReadGateway {
         cursor: P806AccountCursor? = null,
     ): DarkAccountFlowResult = DarkAccountFlowResult.Unavailable(DARK_ACCOUNT_FLOW_UNWIRED_MESSAGE)
 
+    /** Reads one bounded whole-history account aggregate, independent of any posting page. */
+    suspend fun loadAccountStats(accountId: AccountId): DarkAccountStatsResult = DarkAccountStatsResult.Unavailable(DARK_ACCOUNT_STATS_UNWIRED_MESSAGE)
+
     /** Creates a manageable asset/liability account through the catalog command surface. */
     suspend fun createAccount(
         kind: AccountKind,

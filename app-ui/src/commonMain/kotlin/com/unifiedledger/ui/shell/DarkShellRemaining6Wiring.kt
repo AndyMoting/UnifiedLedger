@@ -3,6 +3,7 @@ package com.unifiedledger.ui.shell
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.TransactionId
 
@@ -15,6 +16,7 @@ internal data class DarkShellRemaining6Wiring(
     val dismissRouteReplacement: () -> Unit,
     val dismissAnnotationEdit: () -> Unit,
     val dismissAccountFlow: () -> Unit,
+    val openAccountQuickEntry: (AccountId, DarkEntryKind) -> Unit,
 )
 
 @Composable
@@ -37,6 +39,8 @@ internal fun rememberDarkShellRemaining6Wiring(
     onToastMessageChange: (String?) -> Unit,
     onShowEntrySheetChange: (Boolean) -> Unit,
     onQuickEntryReadyChange: (Boolean) -> Unit,
+    onEntrySheetInitialKindNameChange: (String) -> Unit,
+    onIncrementEntrySheetRequestKey: () -> Unit,
     onSelectedAccountChange: (DarkAssetAccountItem?) -> Unit,
     onClearAccountFlowBackHandler: () -> Unit,
     onClearInsightsBackHandler: () -> Unit,
@@ -129,6 +133,14 @@ internal fun rememberDarkShellRemaining6Wiring(
         onClearAccountFlowBackHandler()
         onSelectedAccountChange(null)
     }
+    val openAccountQuickEntry: (AccountId, DarkEntryKind) -> Unit = { accountId, kind ->
+        remaining6.prepareQuickEntry(originalTransactionId = null, counterpartyId = null, accountId = accountId.value)
+        onEntrySheetInitialKindNameChange(kind.name)
+        onIncrementEntrySheetRequestKey()
+        onQuickEntryReadyChange(false)
+        onShellBusyStateChange(darkResetQuickEntryBusy(currentBusyState.value))
+        onShowEntrySheetChange(true)
+    }
     DarkShellRemaining6Effects(
         ledgerGenerationKey = ledgerGenerationKey,
         routeReplacementController = routeReplacementController,
@@ -163,5 +175,6 @@ internal fun rememberDarkShellRemaining6Wiring(
         dismissRouteReplacement = dismissRouteReplacement,
         dismissAnnotationEdit = dismissAnnotationEdit,
         dismissAccountFlow = dismissAccountFlow,
+        openAccountQuickEntry = openAccountQuickEntry,
     )
 }

@@ -22,6 +22,7 @@ class DarkEntryController(
     private val evaluator: EntryExpressionEvaluator = EntryExpressionEvaluator(),
     val prefillOriginalTransactionId: TransactionId? = null,
     val prefillCounterpartyId: DomainCounterpartyId? = null,
+    val prefillAccountId: AccountId? = null,
     initialFrozenSnapshot: DarkEntryFrozenSnapshot? = null,
     private val frozenSnapshotStore: DarkEntryFrozenSnapshotStore? = null,
     private val onFrozenSnapshotChanged: (DarkEntryFrozenSnapshot?) -> Unit = {},
@@ -304,11 +305,17 @@ class DarkEntryController(
                         if (categoryId == null || accountId == null) {
                             return DarkEntrySubmitOutcome.Rejected("请选择分类和账户")
                         }
+                        if (!isSelectableAccount(currentOptions, kind, accountId)) {
+                            return DarkEntrySubmitOutcome.Rejected("请选择有效的账户")
+                        }
                         DarkEntrySubmitRequest.Expense(money, categoryId, accountId, note, tagIds, merchantId)
                     }
                     DarkEntryKind.INCOME -> {
                         if (categoryId == null || accountId == null) {
                             return DarkEntrySubmitOutcome.Rejected("请选择分类和账户")
+                        }
+                        if (!isSelectableAccount(currentOptions, kind, accountId)) {
+                            return DarkEntrySubmitOutcome.Rejected("请选择有效的账户")
                         }
                         DarkEntrySubmitRequest.Income(money, categoryId, accountId, note, tagIds, merchantId)
                     }
@@ -319,6 +326,12 @@ class DarkEntryController(
                         if (accountId == destinationAccountId) {
                             return DarkEntrySubmitOutcome.Rejected("转出和转入账户不能是同一个")
                         }
+                        if (!isSelectableAccount(currentOptions, kind, accountId)) {
+                            return DarkEntrySubmitOutcome.Rejected("请选择有效的转出账户")
+                        }
+                        if (!isSelectableAccount(currentOptions, kind, destinationAccountId)) {
+                            return DarkEntrySubmitOutcome.Rejected("请选择有效的转入账户")
+                        }
                         DarkEntrySubmitRequest.Transfer(money, accountId, destinationAccountId, note)
                     }
                     DarkEntryKind.REFUND -> {
@@ -328,7 +341,7 @@ class DarkEntryController(
                         val destination =
                             destinationAccountId ?: accountId
                                 ?: return DarkEntrySubmitOutcome.Rejected("请选择到账账户")
-                        if (!isSelectableAccount(currentOptions, destination)) {
+                        if (!isSelectableAccount(currentOptions, kind, destination)) {
                             return DarkEntrySubmitOutcome.Rejected("请选择本人名下的有效到账账户")
                         }
                         if (refundRemainingMinorUnits != null) {
@@ -348,7 +361,7 @@ class DarkEntryController(
                         val funding =
                             accountId
                                 ?: return DarkEntrySubmitOutcome.Rejected("请选择借出账户")
-                        if (!isSelectableAccount(currentOptions, funding)) {
+                        if (!isSelectableAccount(currentOptions, kind, funding)) {
                             return DarkEntrySubmitOutcome.Rejected("请选择本人名下的资产账户")
                         }
                         DarkEntrySubmitRequest.Lend(
@@ -368,7 +381,7 @@ class DarkEntryController(
                         val destination =
                             destinationAccountId ?: accountId
                                 ?: return DarkEntrySubmitOutcome.Rejected("请选择收回账户")
-                        if (!isSelectableAccount(currentOptions, destination)) {
+                        if (!isSelectableAccount(currentOptions, kind, destination)) {
                             return DarkEntrySubmitOutcome.Rejected("请选择本人名下的资产账户")
                         }
                         val interest =
@@ -684,10 +697,17 @@ class DarkEntryController(
 
     private fun isSelectableAccount(
         currentOptions: DarkEntryOptions,
+        kind: DarkEntryKind,
         accountId: AccountId,
     ): Boolean {
-        val pool = (currentOptions.accounts + currentOptions.lendingAccounts).distinctBy { it.accountId }
-        return pool.isEmpty() || pool.any { it.accountId == accountId }
+        val kindPool = darkQuickEntryAccounts(currentOptions, kind)
+        val pool =
+            if (kind == DarkEntryKind.EXPENSE || kind == DarkEntryKind.INCOME || kind == DarkEntryKind.TRANSFER) {
+                kindPool
+            } else {
+                (kindPool + currentOptions.lendingAccounts).distinctBy { it.accountId }
+            }
+        return pool.any { it.accountId == accountId }
     }
 
     private sealed interface InterestParse {

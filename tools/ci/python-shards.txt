@@ -63,3 +63,4 @@
 1	tests.python.test_android_presentation_sweep
 2	tests.python.test_source_rules
 2	tests.python.test_fast_check
+2	tests.python.test_wallet_deck_ui_regressions
