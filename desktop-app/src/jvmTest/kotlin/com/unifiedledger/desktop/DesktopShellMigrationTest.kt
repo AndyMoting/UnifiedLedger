@@ -56,18 +56,19 @@ class DesktopShellMigrationTest {
     }
 
     @Test
-    fun stylePresetPersistsAcrossInstancesForEveryPreset() {
+    fun stylePresetNormalizesToUnifiedThemeAcrossInstances() {
         for (preset in UiStylePreset.entries) {
             val store = InMemoryPreferences()
             val first = DesktopAppearancePreferences(store)
             first.setStylePreset(preset)
 
-            val second = DesktopAppearancePreferences(store)
-            assertEquals(preset, second.stylePreset())
+            assertEquals(UiStylePreset.IOS, first.stylePreset())
             assertEquals(
-                preset.name,
+                UiStylePreset.IOS.name,
                 store.get(DesktopAppearancePreferences.KEY_STYLE_PRESET, null),
             )
+            val second = DesktopAppearancePreferences(store)
+            assertEquals(UiStylePreset.IOS, second.stylePreset())
             assertEquals(AppearanceMode.FollowSystem, second.appearance())
         }
     }

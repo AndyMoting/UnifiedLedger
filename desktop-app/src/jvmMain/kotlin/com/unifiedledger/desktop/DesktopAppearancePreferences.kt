@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import com.unifiedledger.ui.AppearanceMode
 import com.unifiedledger.ui.AppearancePreferences
 import com.unifiedledger.ui.UiStylePreset
+import com.unifiedledger.ui.resolveUnifiedTheme
 import java.util.prefs.Preferences
 
 /**
@@ -63,11 +64,12 @@ class DesktopAppearancePreferences(
         persist { store.putBoolean(KEY_AMOUNT_MASKED, masked) }
     }
 
-    override fun stylePreset(): UiStylePreset = stylePresetValue
+    override fun stylePreset(): UiStylePreset = resolveUnifiedTheme(stylePresetValue)
 
     override fun setStylePreset(preset: UiStylePreset) {
-        stylePresetValue = preset
-        persist { store.put(KEY_STYLE_PRESET, preset.name) }
+        val unified = resolveUnifiedTheme(preset)
+        stylePresetValue = unified
+        persist { store.put(KEY_STYLE_PRESET, unified.name) }
     }
 
     override fun accountCardFace(accountId: String): String? = cardFaces[accountId]

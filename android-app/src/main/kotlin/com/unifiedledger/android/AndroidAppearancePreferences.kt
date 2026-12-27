@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import com.unifiedledger.ui.AppearanceMode
 import com.unifiedledger.ui.AppearancePreferences
 import com.unifiedledger.ui.UiStylePreset
+import com.unifiedledger.ui.resolveUnifiedTheme
 
 /**
  * The Android implementation of the settings port (D-374 决定 11): its OWN `SharedPreferences` file, so
@@ -56,11 +57,12 @@ class AndroidAppearancePreferences(
         store.edit().putBoolean(KEY_AMOUNT_MASKED, masked).apply()
     }
 
-    override fun stylePreset(): UiStylePreset = stylePresetValue
+    override fun stylePreset(): UiStylePreset = resolveUnifiedTheme(stylePresetValue)
 
     override fun setStylePreset(preset: UiStylePreset) {
-        stylePresetValue = preset
-        store.edit().putString(KEY_STYLE_PRESET, preset.name).apply()
+        val unified = resolveUnifiedTheme(preset)
+        stylePresetValue = unified
+        store.edit().putString(KEY_STYLE_PRESET, unified.name).apply()
     }
 
     override fun accountCardFace(accountId: String): String? = cardFaces[accountId]
