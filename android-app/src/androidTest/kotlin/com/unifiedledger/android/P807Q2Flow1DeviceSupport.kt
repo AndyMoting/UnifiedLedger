@@ -249,6 +249,14 @@ internal object P807Q2Flow1Facts {
     const val ACCOUNT_NEXT_BUTTON = "下一步"
     const val DEFAULT_PAYMENT_ACCOUNT_LABEL = "默认支付账户"
 
+    /**
+     * The account-link step's unlinked-default card (`DarkUnlinkedDefaultAccountCard`). A
+     * preselected asset account renders it collapsed as `未标明支付方式 · N 笔` with a `更换`
+     * hint; tapping that row expands the account chips.
+     */
+    const val UNLINKED_DEFAULT_CARD_PREFIX = "未标明支付方式"
+    const val UNLINKED_DEFAULT_CHANGE_LABEL = "更换"
+
     /** The dark three-step preview: only this session's rows, pre-filled and batch-confirmable. */
     const val PREVIEW_TITLE = "确认导入"
     const val PREVIEW_SUBTITLE_ONE = "当前显示 1 笔，已选 1 笔"
@@ -1260,12 +1268,30 @@ internal class P807Q2Flow1Ui(
             "neither the account-link step nor the preview appeared; surface=${surfaceTitle()} " +
                 summarizeDump(dumpUiSnapshot("proceedThroughAccountLink"))
         }
-        seekApp(P807Q2Flow1Facts.DEFAULT_PAYMENT_ACCOUNT_LABEL)
-        val chip = findAppNode { node -> textOf(node) == P807Q2Flow1Facts.DEFAULT_PAYMENT_ACCOUNT_LABEL }
-        if (chip != null) {
-            tap(chip)
+        // The unlinked-default card opens collapsed on the platform-preselected asset account
+        // (对账到账账户 for this seed), so its account chips only compose after the compact row
+        // is tapped. Expand it, then select the workbook's default payment account.
+        seekApp(P807Q2Flow1Facts.UNLINKED_DEFAULT_CARD_PREFIX)
+        if (ui.has(P807Q2Flow1Facts.UNLINKED_DEFAULT_CHANGE_LABEL)) {
+            val row =
+                checkNotNull(
+                    findAppNode { node -> textOf(node).startsWith(P807Q2Flow1Facts.UNLINKED_DEFAULT_CARD_PREFIX) },
+                ) {
+                    "the unlinked-default card row is absent; surface=${surfaceTitle()} " +
+                        summarizeDump(dumpUiSnapshot("proceedThroughAccountLink:card"))
+                }
+            tap(row)
             settle()
         }
+        seekApp(P807Q2Flow1Facts.DEFAULT_PAYMENT_ACCOUNT_LABEL)
+        val chip =
+            checkNotNull(findAppNode { node -> textOf(node) == P807Q2Flow1Facts.DEFAULT_PAYMENT_ACCOUNT_LABEL }) {
+                "the default payment account chip [${P807Q2Flow1Facts.DEFAULT_PAYMENT_ACCOUNT_LABEL}] is absent; " +
+                    "surface=${surfaceTitle()} " +
+                    summarizeDump(dumpUiSnapshot("proceedThroughAccountLink:chip"))
+            }
+        tap(chip)
+        settle()
         seekApp(P807Q2Flow1Facts.ACCOUNT_NEXT_BUTTON)
         clickApp(P807Q2Flow1Facts.ACCOUNT_NEXT_BUTTON)
         awaitAppText(P807Q2Flow1Facts.PREVIEW_TITLE)
