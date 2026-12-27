@@ -226,11 +226,12 @@ class LedgerLeaseDarkLedgerReadGateway(
         }
 
     override suspend fun loadAssets(): DarkAssetsResult =
-        darkLeasedOnIo(
+        darkLeasedCurrentGraphOnIo(
             leaseScope = leaseScope,
             notReady = { DarkAssetsResult.Unavailable(DARK_LEDGER_NOT_READY_MESSAGE) },
             failed = { DarkAssetsResult.Unavailable(DARK_ASSETS_READ_FAILED_MESSAGE) },
-        ) { facade ->
+            stale = { DarkAssetsResult.Unavailable(DARK_LEDGER_GENERATION_CHANGED_MESSAGE) },
+        ) { facade, _ ->
             loadAssetsInLease(facade)
         }
 
@@ -238,11 +239,12 @@ class LedgerLeaseDarkLedgerReadGateway(
         accountId: AccountId,
         cursor: P806AccountCursor?,
     ): DarkAccountFlowResult =
-        darkLeasedOnIo(
+        darkLeasedCurrentGraphOnIo(
             leaseScope = leaseScope,
             notReady = { DarkAccountFlowResult.Unavailable(DARK_LEDGER_NOT_READY_MESSAGE) },
             failed = { DarkAccountFlowResult.Unavailable(DARK_ACCOUNT_FLOW_READ_FAILED_MESSAGE) },
-        ) { facade ->
+            stale = { DarkAccountFlowResult.Unavailable(DARK_LEDGER_GENERATION_CHANGED_MESSAGE) },
+        ) { facade, _ ->
             loadAccountFlowInLease(facade, accountId, cursor)
         }
 

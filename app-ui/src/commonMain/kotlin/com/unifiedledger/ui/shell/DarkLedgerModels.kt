@@ -54,6 +54,7 @@ import kotlin.time.Instant
 
 internal const val DARK_LEDGER_READ_FAILED_MESSAGE = "账本暂时读取不到，请稍后再试"
 internal const val DARK_LEDGER_NOT_READY_MESSAGE = "账本还没准备好，请稍后再试"
+internal const val DARK_LEDGER_GENERATION_CHANGED_MESSAGE = "账本数据已更新，请重试"
 internal const val DARK_LEDGER_UNWIRED_MESSAGE = "当前暂不支持读取账本明细"
 internal const val DARK_DETAIL_NOT_FOUND_MESSAGE = "这笔记录不存在或已作废"
 internal const val DARK_DETAIL_INVALID_MESSAGE = "交易数据不一致，暂时无法查看"
