@@ -1238,8 +1238,9 @@ class P708RestoreRoundtripEquivalenceTest {
 
                 // Leg 1 — the manual-expense port replays the seeded request identity. The replay
                 // snapshot mirrors the hand-inserted `req-annotated` row value for value, including
-                // its seeded tag/merchant annotation in the canonical D-221 encoding the replay
-                // matcher compares; the creation callback below is the counter an equivalent
+                // its seeded tag/merchant annotation in the canonical D-221 encoding and its seeded
+                // original-amount side row in the canonical B13 encoding the replay matcher compares;
+                // the creation callback below is the counter an equivalent
                 // replay must never invoke.
                 var creationCallbackCount = 0
                 val replayedManualExpense =
@@ -1254,6 +1255,17 @@ class P708RestoreRoundtripEquivalenceTest {
                             note = "lunch",
                             tagIds = setOf(TagId("tag-a")),
                             merchantId = MerchantId("merchant-1"),
+                            originalAmountInfo =
+                                OriginalAmountInfo(
+                                    originalAmount = Money.ofMinor(1_000L, CurrencyUnit("USD", 2)),
+                                    sourceReportedSettlementAmount = Money.ofMinor(7_200L, CurrencyUnit("CNY", 2)),
+                                    channel = "channel-a",
+                                    quotedRate = ExactDecimalRate.parse("7.2"),
+                                    quotedRateDirection = "1 USD = 7.2 CNY",
+                                    source = OriginalAmountSource.USER_ENTERED,
+                                    note = "travel",
+                                    referenceId = "ref-a",
+                                ),
                         ),
                         // The write-path annotation instant never participates in replay (D-221 R-4).
                         Instant.parse("2026-03-05T03:00:00Z"),
