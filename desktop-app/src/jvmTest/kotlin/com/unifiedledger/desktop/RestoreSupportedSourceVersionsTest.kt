@@ -2,6 +2,7 @@ package com.unifiedledger.desktop
 
 import com.unifiedledger.data.currentSupportedSchemaVersion
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
@@ -30,7 +31,9 @@ class RestoreSupportedSourceVersionsTest {
             RESTORE_SUPPORTED_SOURCE_VERSIONS.all { it < current },
             "every whitelisted version precedes the current one; the current version passes without the set",
         )
-        // The concrete admission this batch owes: 44 is the version the v45 edge migrates.
+        assertEquals(46L, current, "the current schema version must be v46 after the 45.sqm edge")
+        // The concrete admission this batch owes: 45 is the version the v46 edge migrates.
+        assertTrue(45L in RESTORE_SUPPORTED_SOURCE_VERSIONS, "the v45 backup the v46 edge migrates stays admitted")
         assertTrue(44L in RESTORE_SUPPORTED_SOURCE_VERSIONS, "the v44 backup the v45 edge migrates stays admitted")
         assertTrue(43L in RESTORE_SUPPORTED_SOURCE_VERSIONS, "the v43 backup the v44 edge migrates stays admitted")
         assertTrue(42L in RESTORE_SUPPORTED_SOURCE_VERSIONS, "the v42 backup the v43 edge migrates stays admitted")

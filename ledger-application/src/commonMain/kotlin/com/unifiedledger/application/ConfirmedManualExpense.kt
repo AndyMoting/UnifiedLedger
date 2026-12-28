@@ -104,6 +104,10 @@ sealed interface ConfirmedManualExpenseResult {
     data class Rejected(
         val violation: DomainViolation,
     ) : ConfirmedManualExpenseResult
+
+    data class OccurrenceClaimConflict(
+        val claim: RecurringBillOccurrenceClaimRef,
+    ) : ConfirmedManualExpenseResult
 }
 
 /**
@@ -136,8 +140,17 @@ fun interface ConfirmedManualExpenseCommitPort {
         identity: ManualExpenseRequestIdentity,
         requestSnapshot: ManualExpenseRequestSnapshot,
         createdAt: Instant,
+        occurrenceClaim: RecurringBillOccurrenceClaimRef?,
         createFormalTransaction: () -> DomainResult<ConfirmedManualExpenseCommit>,
     ): ConfirmedManualExpenseResult
+
+    /** Non-SAM overload preserving the pre-recurring-bill call shape without a default SAM argument. */
+    fun commitOnce(
+        identity: ManualExpenseRequestIdentity,
+        requestSnapshot: ManualExpenseRequestSnapshot,
+        createdAt: Instant,
+        createFormalTransaction: () -> DomainResult<ConfirmedManualExpenseCommit>,
+    ): ConfirmedManualExpenseResult = commitOnce(identity, requestSnapshot, createdAt, null, createFormalTransaction)
 }
 
 class ExecuteConfirmedManualExpense(
@@ -145,7 +158,10 @@ class ExecuteConfirmedManualExpense(
     private val idSource: ConfirmedManualExpenseIdSource,
     private val createFormalTransaction: ConfirmedExpenseTransactionFactory,
 ) {
-    fun execute(request: ExplicitlyConfirmedManualExpense): ConfirmedManualExpenseResult {
+    fun execute(
+        request: ExplicitlyConfirmedManualExpense,
+        occurrenceClaim: RecurringBillOccurrenceClaimRef? = null,
+    ): ConfirmedManualExpenseResult {
         val identity =
             ManualExpenseRequestIdentity(
                 ledgerId = request.ledgerId,
@@ -168,6 +184,7 @@ class ExecuteConfirmedManualExpense(
             identity = identity,
             requestSnapshot = snapshot,
             createdAt = request.createdAt,
+            occurrenceClaim = occurrenceClaim,
         ) {
             createFormalTransaction.create(
                 request = snapshot,

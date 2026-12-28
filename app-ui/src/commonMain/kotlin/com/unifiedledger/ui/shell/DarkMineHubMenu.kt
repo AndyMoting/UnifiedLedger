@@ -38,6 +38,7 @@ internal enum class DarkMineHubPage(
     HUB("我的"),
     IMPORT("账单导入"),
     DATA("数据导出与备份恢复"),
+    RECURRING_BILLS("周期账单"),
     APPEARANCE("外观与主题"),
     ;
 
@@ -80,6 +81,7 @@ internal fun DarkMineHubScreen(
     onOpenImport: () -> Unit,
     onOpenBatches: () -> Unit,
     onOpenData: () -> Unit,
+    onOpenRecurringBills: () -> Unit = {},
     onOpenTagMerchant: () -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenRecycleBin: (() -> Unit)?,
@@ -136,6 +138,13 @@ internal fun DarkMineHubScreen(
                 leading = { HubIcon(DarkShellIcons.Database) },
                 chevron = true,
                 onClick = onOpenData,
+            )
+            MochiListRow(
+                title = "周期账单",
+                subtitle = "固定账单提醒、草稿与授权自动记账",
+                leading = { HubIcon(DarkShellIcons.Clock) },
+                chevron = true,
+                onClick = onOpenRecurringBills,
             )
         }
         MochiListSection(

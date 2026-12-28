@@ -86,7 +86,7 @@ class ManualTransferChainTest {
         val execute =
             ExecuteManualTransferSave(
                 ExecuteConfirmedManualTransfer(
-                    commitPort = { _, snapshot, _, _ ->
+                    commitPort = { _, snapshot, _, _, _ ->
                         received = ExplicitlyConfirmedManualTransfer(ledgerId, requestId, snapshot.sourceAccountId, snapshot.destinationAccountId, snapshot.destinationCredit, snapshot.fee, snapshot.feeCategoryId, snapshot.occurredAt, snapshot.note, emptySet(), null, snapshot.occurredAt, ExplicitManualSave)
                         ConfirmedManualTransferResult.Created(receipt)
                     },
@@ -120,7 +120,7 @@ class ManualTransferChainTest {
         val execute =
             ExecuteManualTransferSave(
                 ExecuteConfirmedManualTransfer(
-                    commitPort = { _, _, _, _ ->
+                    commitPort = { _, _, _, _, _ ->
                         calls++
                         ConfirmedManualTransferResult.Created(receipt)
                     },
@@ -153,7 +153,7 @@ class ManualTransferChainTest {
         val execute =
             ExecuteManualTransferSave(
                 ExecuteConfirmedManualTransfer(
-                    commitPort = { _, _, _, _ -> error("no commit") },
+                    commitPort = { _, _, _, _, _ -> error("no commit") },
                     idSource = { error("no ids") },
                     createFormalTransaction = { _, _ -> error("no factory") },
                 ),
@@ -171,7 +171,7 @@ class ManualTransferChainTest {
 
     @Test
     fun postHandoffFailureWithoutPersistedRecordStaysUnknownCommit() {
-        val tracker = CommitOnceInvocationTrackerTransfer { _, _, _, _ -> error("handoff before persistence") }
+        val tracker = CommitOnceInvocationTrackerTransfer { _, _, _, _, _ -> error("handoff before persistence") }
         val submission =
             ExecuteManualTransferSubmission(
                 ExecuteManualTransferSave(ExecuteConfirmedManualTransfer(tracker, { error("no ids") }, { _, _ -> error("no factory") })),

@@ -195,4 +195,6 @@ internal fun mapConfirmedLending(result: ConfirmedManualLendingResult): DarkEntr
             DarkEntrySubmitResult.Rejected("这笔账之前已经提交过，请到账本里确认")
         is ConfirmedManualLendingResult.Rejected ->
             DarkEntrySubmitResult.Rejected(domainViolationMessage(result.violation))
+        is ConfirmedManualLendingResult.OccurrenceClaimConflict ->
+            DarkEntrySubmitResult.Rejected("这一期周期账单已被其他记录占用或关联")
     }

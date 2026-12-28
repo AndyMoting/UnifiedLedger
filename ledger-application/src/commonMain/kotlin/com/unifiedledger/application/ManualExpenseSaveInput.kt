@@ -57,7 +57,10 @@ sealed interface ManualExpenseSaveResult {
 class ExecuteManualExpenseSave(
     private val executeConfirmed: ExecuteConfirmedManualExpense,
 ) {
-    fun execute(input: ManualExpenseSaveInput): ManualExpenseSaveResult {
+    fun execute(
+        input: ManualExpenseSaveInput,
+        occurrenceClaim: RecurringBillOccurrenceClaimRef? = null,
+    ): ManualExpenseSaveResult {
         val amount = input.amount
         val categoryId = input.categoryId
         val paymentAccountId = input.paymentAccountId
@@ -101,6 +104,6 @@ class ExecuteManualExpenseSave(
                 confirmation = input.confirmation,
                 originalAmountInfo = originalAmountInfo,
             )
-        return ManualExpenseSaveResult.Executed(executeConfirmed.execute(confirmed))
+        return ManualExpenseSaveResult.Executed(executeConfirmed.execute(confirmed, occurrenceClaim))
     }
 }

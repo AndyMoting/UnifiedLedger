@@ -72,6 +72,7 @@ import com.unifiedledger.ui.shell.LedgerLeaseDarkLedgerReadGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkLendingGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkReadableExportGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkReconciliationGateway
+import com.unifiedledger.ui.shell.LedgerLeaseDarkRecurringBillGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkTagMerchantGateway
 import com.unifiedledger.ui.shell.LocalAccountCardImageStore
 import com.unifiedledger.ui.shell.LocalCardTiltProvider
@@ -291,6 +292,13 @@ class MainActivity : ComponentActivity() {
                         remember(activeLedger) {
                             LedgerLeaseDarkLendingGateway(leaseScope = activeLedger)
                         }
+                    val recurringBillGateway =
+                        remember(activeLedger) {
+                            LedgerLeaseDarkRecurringBillGateway(
+                                leaseScope = activeLedger,
+                                onWriteSuccess = { holder?.invalidateAllWidgets() },
+                            )
+                        }
                     val reconciliationRandom = remember { SecureRandom() }
                     val reconciliationGateway =
                         remember(activeLedger, reconciliationRandom) {
@@ -334,6 +342,7 @@ class MainActivity : ComponentActivity() {
                         calendarGateway = calendarGateway,
                         reconciliationGateway = reconciliationGateway,
                         tagMerchantGateway = tagMerchantGateway,
+                        recurringBillGateway = recurringBillGateway,
                         lendingGateway = lendingGateway,
                         externalNavigationChannel = holder?.externalNavigationChannel,
                         inboundHostToken = this@MainActivity,

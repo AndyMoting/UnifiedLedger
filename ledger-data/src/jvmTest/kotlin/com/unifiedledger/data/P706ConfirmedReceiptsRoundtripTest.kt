@@ -37,6 +37,9 @@ import com.unifiedledger.domain.Posting
 import com.unifiedledger.domain.PostingId
 import com.unifiedledger.domain.PostingSet
 import com.unifiedledger.domain.PostingSetId
+import com.unifiedledger.domain.RecurringBillDate
+import com.unifiedledger.domain.RecurringBillOccurrenceKey
+import com.unifiedledger.domain.RecurringBillPlanId
 import com.unifiedledger.domain.Transaction
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
@@ -118,6 +121,28 @@ class P706ConfirmedReceiptsRoundtripTest {
         }
     }
 
+    @Test
+    fun aV46SnapshotCarriesRecurringBillOwnerRowsValueForValue() {
+        val dir = tempDir()
+        val source = File(dir, "source-recurring.db")
+        try {
+            seedCurrentLibrary(source.path)
+            val snapshot = File(dir, "snapshot-recurring")
+            JdbcSqliteDriver("jdbc:sqlite:${source.path}").use { sourceDriver ->
+                runSnapshotIntoOn(sourceDriver, snapshot.path)
+            }
+            JdbcSqliteDriver("jdbc:sqlite:${source.path}").use { sourceDriver ->
+                assertRecurringBillOwnersReadBack(sourceDriver)
+            }
+            JdbcSqliteDriver("jdbc:sqlite:${snapshot.path}").use { snapshotDriver ->
+                assertEquals(LedgerDatabase.Schema.version, authoritativeUserVersionOn(snapshotDriver))
+                assertRecurringBillOwnersReadBack(snapshotDriver)
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     // ------------------------------------------------------------------ seeding
 
     /**
@@ -135,7 +160,87 @@ class P706ConfirmedReceiptsRoundtripTest {
             seedIncomeReceipt(database, driver)
             seedTransferReceipt(database, driver)
             seedLendingReceipt(database, driver)
+            seedRecurringBillRows(driver)
         }
+    }
+
+    /**
+     * Seeds one row in each of the nine B-14 v46 recurring owner tables. The plan revision points
+     * at a minimal catalog account/category pair and the active link/claim/attempt point at the
+     * committed income transaction above, so every FK is real and the whole child graph crosses
+     * the VACUUM INTO snapshot roundtrip value-for-value.
+     */
+    private fun seedRecurringBillRows(driver: JdbcSqliteDriver) {
+        val planId = RecurringBillPlanId("plan-receipt-roundtrip")
+        val linkedKey =
+            RecurringBillOccurrenceKey(
+                ledgerId = LedgerId(ledgerId),
+                planId = planId,
+                scheduledDate = RecurringBillDate(2026, 3, 10),
+            ).value
+        val draftKey =
+            RecurringBillOccurrenceKey(
+                ledgerId = LedgerId(ledgerId),
+                planId = planId,
+                scheduledDate = RecurringBillDate(2026, 4, 10),
+            ).value
+        listOf(
+            "INSERT INTO catalog_account(ledger_id, account_id, name, kind, currency_code, currency_precision, " +
+                "owned_by_user, real_account, system_role, hidden, active) VALUES " +
+                "('$ledgerId', 'asset-recurring', '周期支付账户', 'ASSET', 'CNY', 2, 1, 1, NULL, 0, 1)",
+            "INSERT INTO catalog_category(ledger_id, category_id, kind, parent_id, posting_account_id, active) " +
+                "VALUES ('$ledgerId', 'cat-recurring', 'EXPENSE', NULL, NULL, 1)",
+            "INSERT INTO recurring_bill_plan(ledger_id, plan_id, name, current_revision, created_at, updated_at) " +
+                "VALUES ('$ledgerId', '${planId.value}', 'receipt roundtrip plan', 1, " +
+                "'2026-03-10T00:00:00Z', '2026-03-10T00:00:00Z')",
+            "INSERT INTO recurring_bill_plan_revision(ledger_id, plan_id, revision, cadence, anchor_date, " +
+                "amount_kind, fixed_amount_minor, currency_code, currency_precision, handling_mode, " +
+                "auto_post_authorized, paused, effective_from, effective_until, payment_account_id, category_id, " +
+                "note, created_at) VALUES ('$ledgerId', '${planId.value}', 1, 'MONTHLY', '2026-03-10', 'FIXED', " +
+                "6800, 'CNY', 2, 'REMIND_ONLY', 0, 0, '2026-03-10', NULL, 'asset-recurring', 'cat-recurring', " +
+                "'recurring receipt bill', '2026-03-10T00:00:00Z')",
+            "INSERT INTO recurring_bill_occurrence(ledger_id, plan_id, occurrence_key, scheduled_date, " +
+                "plan_revision, stage, auto_post_eligible, is_overdue_no_backfill, created_at, updated_at) VALUES " +
+                "('$ledgerId', '${planId.value}', '$linkedKey', '2026-03-10', 1, 'LINKED_CONFIRMED', 0, 0, " +
+                "'2026-03-10T00:00:00Z', '2026-03-10T00:05:00Z')",
+            "INSERT INTO recurring_bill_occurrence(ledger_id, plan_id, occurrence_key, scheduled_date, " +
+                "plan_revision, stage, auto_post_eligible, is_overdue_no_backfill, created_at, updated_at) VALUES " +
+                "('$ledgerId', '${planId.value}', '$draftKey', '2026-04-10', 1, 'DRAFT_READY', 0, 0, " +
+                "'2026-04-10T00:00:00Z', '2026-04-10T00:10:00Z')",
+            "INSERT INTO recurring_bill_occurrence_claim(ledger_id, plan_id, occurrence_key, claim_id, " +
+                "claimant_kind, request_id, claim_state, resulting_transaction_id, claimed_at, updated_at) VALUES " +
+                "('$ledgerId', '${planId.value}', '$linkedKey', 'claim-receipt-roundtrip', 'MANUAL', " +
+                "'recurring-claim-request-roundtrip', 'COMMITTED', 'tx-receipt-income', " +
+                "'2026-03-10T00:05:00Z', '2026-03-10T00:05:00Z')",
+            "INSERT INTO recurring_bill_match_candidate(ledger_id, candidate_id, plan_id, occurrence_key, " +
+                "transaction_id, import_candidate_id, evidence_kind, state, evidence_ref, created_at, decided_at) " +
+                "VALUES ('$ledgerId', 'candidate-receipt-accepted', '${planId.value}', '$linkedKey', " +
+                "'tx-receipt-income', NULL, 'EXACT_REFERENCE', 'ACCEPTED', 'tx-receipt-income', " +
+                "'2026-03-10T00:02:00Z', '2026-03-10T00:03:00Z')",
+            "INSERT INTO recurring_bill_match_candidate(ledger_id, candidate_id, plan_id, occurrence_key, " +
+                "transaction_id, import_candidate_id, evidence_kind, state, evidence_ref, created_at, decided_at) " +
+                "VALUES ('$ledgerId', 'candidate-receipt-pending', '${planId.value}', '$draftKey', NULL, NULL, " +
+                "'AMOUNT_ONLY', 'PENDING', NULL, '2026-04-10T00:01:00Z', NULL)",
+            "INSERT INTO recurring_bill_occurrence_link(ledger_id, link_id, plan_id, occurrence_key, " +
+                "transaction_id, link_state, link_source, match_candidate_id, linked_at, revoked_at) VALUES " +
+                "('$ledgerId', 'link-receipt-roundtrip', '${planId.value}', '$linkedKey', 'tx-receipt-income', " +
+                "'ACTIVE', 'MANUAL_CONFIRM', 'candidate-receipt-accepted', '2026-03-10T00:05:00Z', NULL)",
+            "INSERT INTO recurring_bill_reminder(ledger_id, reminder_id, plan_id, occurrence_key, reminded_at, " +
+                "acknowledged_at, created_at) VALUES ('$ledgerId', 'reminder-receipt-roundtrip', " +
+                "'${planId.value}', '$linkedKey', '2026-03-10T00:02:00Z', '2026-03-10T00:04:00Z', " +
+                "'2026-03-10T00:02:00Z')",
+            "INSERT INTO recurring_bill_draft(ledger_id, draft_id, plan_id, occurrence_key, request_id, " +
+                "amount_minor, currency_code, currency_precision, category_id, payment_account_id, occurred_at, " +
+                "note, draft_state, created_at, updated_at) VALUES ('$ledgerId', 'draft-receipt-roundtrip', " +
+                "'${planId.value}', '$draftKey', 'recurring-draft-request-roundtrip', 6800, 'CNY', 2, " +
+                "'cat-recurring', 'asset-recurring', '2026-04-09T16:00:00Z', 'recurring receipt bill', 'OPEN', " +
+                "'2026-04-10T00:00:00Z', '2026-04-10T00:10:00Z')",
+            "INSERT INTO recurring_bill_auto_post_attempt(ledger_id, attempt_id, plan_id, occurrence_key, " +
+                "request_id, plan_revision, state, transaction_id, created_at, updated_at) VALUES " +
+                "('$ledgerId', 'attempt-receipt-roundtrip', '${planId.value}', '$linkedKey', " +
+                "'recurring-auto-request-roundtrip', 1, 'COMMITTED', 'tx-receipt-income', " +
+                "'2026-03-10T00:00:00Z', '2026-03-10T00:05:00Z')",
+        ).forEach { sql -> driver.execute(null, sql, 0) }
     }
 
     /** D-221 R3 precedent: a deterministic write-path annotation audit instant per commit. */
@@ -363,6 +468,46 @@ class P706ConfirmedReceiptsRoundtripTest {
                 "$table must read back the seeded receipt values field by field",
             )
         }
+    }
+
+    private fun assertRecurringBillOwnersReadBack(driver: SqlDriver) {
+        val recurringTables =
+            mapOf(
+                "recurring_bill_plan" to 1L,
+                "recurring_bill_plan_revision" to 1L,
+                "recurring_bill_occurrence" to 2L,
+                "recurring_bill_occurrence_claim" to 1L,
+                "recurring_bill_match_candidate" to 2L,
+                "recurring_bill_occurrence_link" to 1L,
+                "recurring_bill_reminder" to 1L,
+                "recurring_bill_draft" to 1L,
+                "recurring_bill_auto_post_attempt" to 1L,
+            )
+        recurringTables.forEach { (table, expectedRows) ->
+            assertEquals(
+                expectedRows,
+                countOn(driver, "SELECT count(*) FROM $table WHERE ledger_id = '$ledgerId'"),
+                "$table must carry its seeded recurring owner row across the snapshot",
+            )
+        }
+        assertEquals(
+            listOf(ledgerId, "claim-receipt-roundtrip", "COMMITTED", "tx-receipt-income"),
+            singleRowOn(
+                driver,
+                4,
+                "SELECT ledger_id, claim_id, claim_state, resulting_transaction_id " +
+                    "FROM recurring_bill_occurrence_claim WHERE ledger_id = '$ledgerId' AND claim_id = 'claim-receipt-roundtrip'",
+            ),
+        )
+        assertEquals(
+            listOf(ledgerId, "link-receipt-roundtrip", "ACTIVE", "tx-receipt-income"),
+            singleRowOn(
+                driver,
+                4,
+                "SELECT ledger_id, link_id, link_state, transaction_id " +
+                    "FROM recurring_bill_occurrence_link WHERE ledger_id = '$ledgerId' AND link_id = 'link-receipt-roundtrip'",
+            ),
+        )
     }
 
     private fun authoritativeUserVersionOn(driver: SqlDriver): Long =

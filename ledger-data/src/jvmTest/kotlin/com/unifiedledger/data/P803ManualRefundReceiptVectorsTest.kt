@@ -493,8 +493,8 @@ class P803ManualRefundReceiptVectorsTest {
         P803DatabaseHarness.inMemory().use { harness ->
             seedRefundWorld(harness.driver)
             val failingAfterCommit =
-                ManualRefundReceiptCommitPort { request, fingerprint, mintIds ->
-                    harness.store.commitOnce(request, fingerprint, mintIds)
+                ManualRefundReceiptCommitPort { request, fingerprint, occurrenceClaim, mintIds ->
+                    harness.store.commitOnce(request, fingerprint, occurrenceClaim, mintIds)
                     error("simulated failure after the commit boundary")
                 }
             val useCase =
@@ -521,8 +521,8 @@ class P803ManualRefundReceiptVectorsTest {
         P803DatabaseHarness.inMemory().use { harness ->
             seedRefundWorld(harness.driver)
             val failingAfterCommit =
-                ManualRefundReceiptCommitPort { request, fingerprint, mintIds ->
-                    harness.store.commitOnce(request, fingerprint, mintIds)
+                ManualRefundReceiptCommitPort { request, fingerprint, occurrenceClaim, mintIds ->
+                    harness.store.commitOnce(request, fingerprint, occurrenceClaim, mintIds)
                     error("simulated uncertain commit")
                 }
             val failingRead =

@@ -53,10 +53,13 @@ class SqlDelightConfirmedManualLendingCommitPort private constructor(
     private val catalogReader: SqlDelightTagMerchantCatalogStore =
         SqlDelightTagMerchantCatalogStore.forPlatformConfiguredDatabase(database)
 
+    private val recurringBillStore = SqlDelightRecurringBillStore(database)
+
     override fun commitOnce(
         identity: ManualLendingRequestIdentity,
         requestSnapshot: ManualLendingRequestSnapshot,
         createdAt: Instant,
+        occurrenceClaim: com.unifiedledger.application.RecurringBillOccurrenceClaimRef?,
         createFormalTransaction: () -> DomainResult<ConfirmedManualLendingCommit>,
     ): ConfirmedManualLendingResult {
         require(identity.ledgerId == requestSnapshot.ledgerId) {
@@ -88,9 +91,23 @@ class SqlDelightConfirmedManualLendingCommitPort private constructor(
             if (!claimed) {
                 return@transactionWithResult resolveExisting(identity, requestSnapshot)
             }
+            if (occurrenceClaim != null) {
+                val occurrenceClaimed =
+                    recurringBillStore.claimOccurrenceForCommit(
+                        claimRef = occurrenceClaim,
+                        ledgerId = identity.ledgerId,
+                        requestId = identity.requestId.value,
+                        claimedAt = createdAt,
+                    )
+                if (!occurrenceClaimed) {
+                    database.ledgerQueries.deleteManualLendingRequest(identity.ledgerId.value, identity.requestId.value)
+                    return@transactionWithResult ConfirmedManualLendingResult.OccurrenceClaimConflict(occurrenceClaim)
+                }
+            }
 
             when (val creation = createFormalTransaction()) {
                 is DomainResult.Failure -> {
+                    if (occurrenceClaim != null) recurringBillStore.releaseOccurrenceClaim(occurrenceClaim)
                     database.ledgerQueries.deleteManualLendingRequest(identity.ledgerId.value, identity.requestId.value)
                     ConfirmedManualLendingResult.Rejected(creation.violation)
                 }
@@ -109,6 +126,15 @@ class SqlDelightConfirmedManualLendingCommitPort private constructor(
                         commit.confirmationId.value,
                         commit.transaction.transaction.id.value,
                     )
+                    if (occurrenceClaim != null) {
+                        check(
+                            recurringBillStore.settleOccurrenceForCommit(
+                                occurrenceClaim,
+                                commit.transaction.transaction.id,
+                                createdAt,
+                            ),
+                        ) { "Recurring bill occurrence settle failed after a successful claim" }
+                    }
                     ConfirmedManualLendingResult.Created(
                         ConfirmedLendingReceipt(
                             confirmationId = commit.confirmationId,

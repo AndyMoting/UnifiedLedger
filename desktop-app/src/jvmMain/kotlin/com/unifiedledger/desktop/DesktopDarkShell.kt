@@ -50,6 +50,7 @@ import com.unifiedledger.ui.shell.LedgerLeaseDarkLedgerReadGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkLendingGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkReadableExportGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkReconciliationGateway
+import com.unifiedledger.ui.shell.LedgerLeaseDarkRecurringBillGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkTagMerchantGateway
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import java.security.SecureRandom
@@ -65,6 +66,7 @@ internal class DesktopDarkShellGateways(
     val insightsGateway: LedgerLeaseDarkInsightsGateway,
     val calendarGateway: LedgerLeaseCalendarGateway,
     val tagMerchantGateway: LedgerLeaseDarkTagMerchantGateway,
+    val recurringBillGateway: LedgerLeaseDarkRecurringBillGateway,
     val lendingGateway: LedgerLeaseDarkLendingGateway,
     val reconciliationGateway: LedgerLeaseDarkReconciliationGateway,
 )
@@ -121,6 +123,11 @@ internal fun desktopDarkShellGateways(
         calendarGateway = LedgerLeaseCalendarGateway(leaseScope = leaseScope),
         tagMerchantGateway =
             LedgerLeaseDarkTagMerchantGateway(
+                leaseScope = leaseScope,
+                onWriteSuccess = onWriteSuccess,
+            ),
+        recurringBillGateway =
+            LedgerLeaseDarkRecurringBillGateway(
                 leaseScope = leaseScope,
                 onWriteSuccess = onWriteSuccess,
             ),
@@ -214,6 +221,7 @@ internal fun DesktopDarkLedgerShell(
         calendarGateway = gateways.calendarGateway,
         reconciliationGateway = gateways.reconciliationGateway,
         tagMerchantGateway = gateways.tagMerchantGateway,
+        recurringBillGateway = gateways.recurringBillGateway,
         lendingGateway = gateways.lendingGateway,
         backHandler = backHandler,
         appForeground = appForeground,

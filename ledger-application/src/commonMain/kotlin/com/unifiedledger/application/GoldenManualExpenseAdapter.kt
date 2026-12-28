@@ -400,6 +400,8 @@ fun projectRg01ManualExpenseResult(result: ManualExpenseSaveResult): Rg01Project
                     )
                 is ConfirmedManualExpenseResult.RequestIdentityConflict ->
                     Rg01ProjectionResult.Unsupported(result)
+                is ConfirmedManualExpenseResult.OccurrenceClaimConflict ->
+                    Rg01ProjectionResult.Unsupported(result)
                 is ConfirmedManualExpenseResult.Rejected ->
                     when (executed.violation) {
                         OrdinaryExpenseViolation.AmountMustBePositive ->

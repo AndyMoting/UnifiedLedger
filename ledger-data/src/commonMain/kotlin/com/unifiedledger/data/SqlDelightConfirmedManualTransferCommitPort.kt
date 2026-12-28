@@ -38,10 +38,13 @@ class SqlDelightConfirmedManualTransferCommitPort private constructor(
     private val catalogReader: SqlDelightTagMerchantCatalogStore =
         SqlDelightTagMerchantCatalogStore.forPlatformConfiguredDatabase(database)
 
+    private val recurringBillStore = SqlDelightRecurringBillStore(database)
+
     override fun commitOnce(
         identity: ManualTransferRequestIdentity,
         requestSnapshot: ManualTransferRequestSnapshot,
         createdAt: Instant,
+        occurrenceClaim: com.unifiedledger.application.RecurringBillOccurrenceClaimRef?,
         createFormalTransaction: () -> DomainResult<ConfirmedManualTransferCommit>,
     ): ConfirmedManualTransferResult {
         require(identity.ledgerId == requestSnapshot.ledgerId) {
@@ -69,9 +72,23 @@ class SqlDelightConfirmedManualTransferCommitPort private constructor(
             if (!claimed) {
                 return@transactionWithResult resolveExisting(identity, requestSnapshot)
             }
+            if (occurrenceClaim != null) {
+                val occurrenceClaimed =
+                    recurringBillStore.claimOccurrenceForCommit(
+                        claimRef = occurrenceClaim,
+                        ledgerId = identity.ledgerId,
+                        requestId = identity.requestId.value,
+                        claimedAt = createdAt,
+                    )
+                if (!occurrenceClaimed) {
+                    database.ledgerQueries.deleteManualTransferRequest(identity.ledgerId.value, identity.requestId.value)
+                    return@transactionWithResult ConfirmedManualTransferResult.OccurrenceClaimConflict(occurrenceClaim)
+                }
+            }
 
             when (val creation = createFormalTransaction()) {
                 is DomainResult.Failure -> {
+                    if (occurrenceClaim != null) recurringBillStore.releaseOccurrenceClaim(occurrenceClaim)
                     database.ledgerQueries.deleteManualTransferRequest(identity.ledgerId.value, identity.requestId.value)
                     ConfirmedManualTransferResult.Rejected(creation.violation)
                 }
@@ -88,6 +105,15 @@ class SqlDelightConfirmedManualTransferCommitPort private constructor(
                         creation.value.confirmationId.value,
                         creation.value.transaction.transaction.id.value,
                     )
+                    if (occurrenceClaim != null) {
+                        check(
+                            recurringBillStore.settleOccurrenceForCommit(
+                                occurrenceClaim,
+                                creation.value.transaction.transaction.id,
+                                createdAt,
+                            ),
+                        ) { "Recurring bill occurrence settle failed after a successful claim" }
+                    }
                     ConfirmedManualTransferResult.Created(
                         ConfirmedTransferReceipt(
                             confirmationId = creation.value.confirmationId,

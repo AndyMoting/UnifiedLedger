@@ -753,13 +753,13 @@ class B12QuickEntryTemplateAdapterTest {
                     templates = adapter,
                     confirmedExpense =
                         ExecuteConfirmedManualExpense(
-                            commitPort = ConfirmedManualExpenseCommitPort { _, _, _, _ -> error("terminal recheck must not dispatch") },
+                            commitPort = ConfirmedManualExpenseCommitPort { _, _, _, _, _ -> error("terminal recheck must not dispatch") },
                             idSource = ConfirmedManualExpenseIdSource { error("terminal recheck must not mint ids") },
                             createFormalTransaction = ConfirmedExpenseTransactionFactory { _, _ -> error("terminal recheck must not build") },
                         ),
                     confirmedIncome =
                         ExecuteConfirmedManualIncome(
-                            commitPort = ConfirmedManualIncomeCommitPort { _, _, _, _ -> error("income must not run") },
+                            commitPort = ConfirmedManualIncomeCommitPort { _, _, _, _, _ -> error("income must not run") },
                             idSource = ConfirmedManualIncomeIdSource { error("income ids must not run") },
                             createFormalTransaction = ConfirmedIncomeTransactionFactory { _, _ -> error("income factory must not run") },
                         ),
@@ -807,13 +807,13 @@ class B12QuickEntryTemplateAdapterTest {
                     templates = adapter,
                     confirmedExpense =
                         ExecuteConfirmedManualExpense(
-                            commitPort = ConfirmedManualExpenseCommitPort { _, _, _, _ -> error("terminal recovery must not dispatch") },
+                            commitPort = ConfirmedManualExpenseCommitPort { _, _, _, _, _ -> error("terminal recovery must not dispatch") },
                             idSource = ConfirmedManualExpenseIdSource { error("terminal recovery must not mint ids") },
                             createFormalTransaction = ConfirmedExpenseTransactionFactory { _, _ -> error("terminal recovery must not build") },
                         ),
                     confirmedIncome =
                         ExecuteConfirmedManualIncome(
-                            commitPort = ConfirmedManualIncomeCommitPort { _, _, _, _ -> error("income must not run") },
+                            commitPort = ConfirmedManualIncomeCommitPort { _, _, _, _, _ -> error("income must not run") },
                             idSource = ConfirmedManualIncomeIdSource { error("income ids must not run") },
                             createFormalTransaction = ConfirmedIncomeTransactionFactory { _, _ -> error("income factory must not run") },
                         ),
@@ -851,7 +851,7 @@ class B12QuickEntryTemplateAdapterTest {
                     confirmedExpense =
                         ExecuteConfirmedManualExpense(
                             commitPort =
-                                ConfirmedManualExpenseCommitPort { _, _, _, _ ->
+                                ConfirmedManualExpenseCommitPort { _, _, _, _, _ ->
                                     ConfirmedManualExpenseResult.Created(
                                         ConfirmedExpenseReceipt(
                                             ConfirmationId("confirmation-late-commit"),
@@ -864,7 +864,7 @@ class B12QuickEntryTemplateAdapterTest {
                         ),
                     confirmedIncome =
                         ExecuteConfirmedManualIncome(
-                            commitPort = ConfirmedManualIncomeCommitPort { _, _, _, _ -> error("income must not run") },
+                            commitPort = ConfirmedManualIncomeCommitPort { _, _, _, _, _ -> error("income must not run") },
                             idSource = ConfirmedManualIncomeIdSource { error("income ids must not run") },
                             createFormalTransaction = ConfirmedIncomeTransactionFactory { _, _ -> error("income factory must not run") },
                         ),
@@ -896,13 +896,13 @@ class B12QuickEntryTemplateAdapterTest {
                     templates = racingTemplatePort(adapter),
                     confirmedExpense =
                         ExecuteConfirmedManualExpense(
-                            commitPort = ConfirmedManualExpenseCommitPort { _, _, _, _ -> throw IllegalStateException("simulated lost response") },
+                            commitPort = ConfirmedManualExpenseCommitPort { _, _, _, _, _ -> throw IllegalStateException("simulated lost response") },
                             idSource = ConfirmedManualExpenseIdSource { error("late unknown race must not mint ids") },
                             createFormalTransaction = ConfirmedExpenseTransactionFactory { _, _ -> error("late unknown race must not build") },
                         ),
                     confirmedIncome =
                         ExecuteConfirmedManualIncome(
-                            commitPort = ConfirmedManualIncomeCommitPort { _, _, _, _ -> error("income must not run") },
+                            commitPort = ConfirmedManualIncomeCommitPort { _, _, _, _, _ -> error("income must not run") },
                             idSource = ConfirmedManualIncomeIdSource { error("income ids must not run") },
                             createFormalTransaction = ConfirmedIncomeTransactionFactory { _, _ -> error("income factory must not run") },
                         ),
@@ -970,13 +970,13 @@ class B12QuickEntryTemplateAdapterTest {
                     templates = racingTemplatePort(adapter),
                     confirmedExpense =
                         ExecuteConfirmedManualExpense(
-                            commitPort = ConfirmedManualExpenseCommitPort { _, _, _, _ -> error("recheck must not commit") },
+                            commitPort = ConfirmedManualExpenseCommitPort { _, _, _, _, _ -> error("recheck must not commit") },
                             idSource = ConfirmedManualExpenseIdSource { error("recheck must not mint ids") },
                             createFormalTransaction = ConfirmedExpenseTransactionFactory { _, _ -> error("recheck must not build") },
                         ),
                     confirmedIncome =
                         ExecuteConfirmedManualIncome(
-                            commitPort = ConfirmedManualIncomeCommitPort { _, _, _, _ -> error("income must not run") },
+                            commitPort = ConfirmedManualIncomeCommitPort { _, _, _, _, _ -> error("income must not run") },
                             idSource = ConfirmedManualIncomeIdSource { error("income ids must not run") },
                             createFormalTransaction = ConfirmedIncomeTransactionFactory { _, _ -> error("income factory must not run") },
                         ),
@@ -1021,7 +1021,7 @@ class B12QuickEntryTemplateAdapterTest {
                     confirmedExpense =
                         ExecuteConfirmedManualExpense(
                             commitPort =
-                                ConfirmedManualExpenseCommitPort { identity, snapshot, _, _ ->
+                                ConfirmedManualExpenseCommitPort { identity, snapshot, _, _, _ ->
                                     commitCalls += 1
                                     assertEquals("request-recover", identity.requestId.value)
                                     assertEquals(3_580L, snapshot.amount.minorUnits)
@@ -1035,7 +1035,7 @@ class B12QuickEntryTemplateAdapterTest {
                         ),
                     confirmedIncome =
                         ExecuteConfirmedManualIncome(
-                            commitPort = ConfirmedManualIncomeCommitPort { _, _, _, _ -> error("income must not run") },
+                            commitPort = ConfirmedManualIncomeCommitPort { _, _, _, _, _ -> error("income must not run") },
                             idSource = ConfirmedManualIncomeIdSource { error("income ids must not run") },
                             createFormalTransaction = ConfirmedIncomeTransactionFactory { _, _ -> error("income factory must not run") },
                         ),
@@ -1093,7 +1093,7 @@ class B12QuickEntryTemplateAdapterTest {
                     templates = adapter,
                     confirmedExpense =
                         ExecuteConfirmedManualExpense(
-                            commitPort = ConfirmedManualExpenseCommitPort { _, _, _, _ -> error("stale revision must not dispatch") },
+                            commitPort = ConfirmedManualExpenseCommitPort { _, _, _, _, _ -> error("stale revision must not dispatch") },
                             idSource =
                                 ConfirmedManualExpenseIdSource {
                                     intentMints += 1
@@ -1103,7 +1103,7 @@ class B12QuickEntryTemplateAdapterTest {
                         ),
                     confirmedIncome =
                         ExecuteConfirmedManualIncome(
-                            commitPort = ConfirmedManualIncomeCommitPort { _, _, _, _ -> error("income must not run") },
+                            commitPort = ConfirmedManualIncomeCommitPort { _, _, _, _, _ -> error("income must not run") },
                             idSource = ConfirmedManualIncomeIdSource { error("income ids must not run") },
                             createFormalTransaction = ConfirmedIncomeTransactionFactory { _, _ -> error("income factory must not run") },
                         ),
@@ -1153,8 +1153,8 @@ class B12QuickEntryTemplateAdapterTest {
                 val realCommitPort = SqlDelightConfirmedManualExpenseCommitPort(database, driver)
                 var failAfterCommit = true
                 val flakyCommitPort =
-                    ConfirmedManualExpenseCommitPort { identity, snapshot, createdAt, create ->
-                        val result = realCommitPort.commitOnce(identity, snapshot, createdAt, create)
+                    ConfirmedManualExpenseCommitPort { identity, snapshot, createdAt, _, create ->
+                        val result = realCommitPort.commitOnce(identity, snapshot, createdAt, null, create)
                         if (failAfterCommit) {
                             failAfterCommit = false
                             throw IllegalStateException("simulated lost response after commit")
@@ -1205,7 +1205,7 @@ class B12QuickEntryTemplateAdapterTest {
                     )
                 val unusedIncome =
                     ExecuteConfirmedManualIncome(
-                        commitPort = ConfirmedManualIncomeCommitPort { _, _, _, _ -> error("income must not run") },
+                        commitPort = ConfirmedManualIncomeCommitPort { _, _, _, _, _ -> error("income must not run") },
                         idSource = ConfirmedManualIncomeIdSource { error("income ids must not run") },
                         createFormalTransaction = ConfirmedIncomeTransactionFactory { _, _ -> error("income factory must not run") },
                     )
@@ -1250,7 +1250,7 @@ class B12QuickEntryTemplateAdapterTest {
                 val readAdapter = SqlDelightLedgerCurrentStateReadAdapter(database)
                 val unusedIncome =
                     ExecuteConfirmedManualIncome(
-                        commitPort = ConfirmedManualIncomeCommitPort { _, _, _, _ -> error("income must not run") },
+                        commitPort = ConfirmedManualIncomeCommitPort { _, _, _, _, _ -> error("income must not run") },
                         idSource = ConfirmedManualIncomeIdSource { error("income ids must not run") },
                         createFormalTransaction = ConfirmedIncomeTransactionFactory { _, _ -> error("income factory must not run") },
                     )
@@ -1259,7 +1259,7 @@ class B12QuickEntryTemplateAdapterTest {
                         templates = adapter,
                         confirmedExpense =
                             ExecuteConfirmedManualExpense(
-                                commitPort = ConfirmedManualExpenseCommitPort { _, _, _, _ -> error("recheck must not commit") },
+                                commitPort = ConfirmedManualExpenseCommitPort { _, _, _, _, _ -> error("recheck must not commit") },
                                 idSource = ConfirmedManualExpenseIdSource { error("recheck must not mint ids") },
                                 createFormalTransaction = ConfirmedExpenseTransactionFactory { _, _ -> error("recheck must not build transactions") },
                             ),
@@ -1324,8 +1324,8 @@ class B12QuickEntryTemplateAdapterTest {
                 val realCommitPort = SqlDelightConfirmedManualIncomeCommitPort(database, driver)
                 var failAfterCommit = true
                 val flakyCommitPort =
-                    ConfirmedManualIncomeCommitPort { identity, snapshot, createdAt, create ->
-                        val result = realCommitPort.commitOnce(identity, snapshot, createdAt, create)
+                    ConfirmedManualIncomeCommitPort { identity, snapshot, createdAt, _, create ->
+                        val result = realCommitPort.commitOnce(identity, snapshot, createdAt, null, create)
                         if (failAfterCommit) {
                             failAfterCommit = false
                             throw IllegalStateException("simulated lost response after commit")
@@ -1376,7 +1376,7 @@ class B12QuickEntryTemplateAdapterTest {
                     )
                 val unusedExpense =
                     ExecuteConfirmedManualExpense(
-                        commitPort = ConfirmedManualExpenseCommitPort { _, _, _, _ -> error("expense must not run") },
+                        commitPort = ConfirmedManualExpenseCommitPort { _, _, _, _, _ -> error("expense must not run") },
                         idSource = ConfirmedManualExpenseIdSource { error("expense ids must not run") },
                         createFormalTransaction = ConfirmedExpenseTransactionFactory { _, _ -> error("expense factory must not run") },
                     )
@@ -1421,7 +1421,7 @@ class B12QuickEntryTemplateAdapterTest {
                 val readAdapter = SqlDelightLedgerCurrentStateReadAdapter(database)
                 val unusedExpense =
                     ExecuteConfirmedManualExpense(
-                        commitPort = ConfirmedManualExpenseCommitPort { _, _, _, _ -> error("expense must not run") },
+                        commitPort = ConfirmedManualExpenseCommitPort { _, _, _, _, _ -> error("expense must not run") },
                         idSource = ConfirmedManualExpenseIdSource { error("expense ids must not run") },
                         createFormalTransaction = ConfirmedExpenseTransactionFactory { _, _ -> error("expense factory must not run") },
                     )
@@ -1431,7 +1431,7 @@ class B12QuickEntryTemplateAdapterTest {
                         confirmedExpense = unusedExpense,
                         confirmedIncome =
                             ExecuteConfirmedManualIncome(
-                                commitPort = ConfirmedManualIncomeCommitPort { _, _, _, _ -> error("recheck must not commit") },
+                                commitPort = ConfirmedManualIncomeCommitPort { _, _, _, _, _ -> error("recheck must not commit") },
                                 idSource = ConfirmedManualIncomeIdSource { error("recheck must not mint ids") },
                                 createFormalTransaction = ConfirmedIncomeTransactionFactory { _, _ -> error("recheck must not build transactions") },
                             ),
@@ -2082,7 +2082,7 @@ class B12QuickEntryTemplateAdapterTest {
                     confirmedExpense =
                         ExecuteConfirmedManualExpense(
                             commitPort =
-                                ConfirmedManualExpenseCommitPort { _, _, _, _ ->
+                                ConfirmedManualExpenseCommitPort { _, _, _, _, _ ->
                                     throw IllegalStateException("simulated exception followed by rollback")
                                 },
                             idSource = ConfirmedManualExpenseIdSource { error("stranded dispatch must not mint ids") },
@@ -2483,7 +2483,7 @@ class B12QuickEntryTemplateAdapterTest {
     private fun forbidExpense(onCall: () -> Unit = {}): ExecuteConfirmedManualExpense =
         ExecuteConfirmedManualExpense(
             commitPort =
-                ConfirmedManualExpenseCommitPort { _, _, _, _ ->
+                ConfirmedManualExpenseCommitPort { _, _, _, _, _ ->
                     onCall()
                     error("expense must not commit")
                 },
@@ -2494,7 +2494,7 @@ class B12QuickEntryTemplateAdapterTest {
     private fun forbidIncome(onCall: () -> Unit = {}): ExecuteConfirmedManualIncome =
         ExecuteConfirmedManualIncome(
             commitPort =
-                ConfirmedManualIncomeCommitPort { _, _, _, _ ->
+                ConfirmedManualIncomeCommitPort { _, _, _, _, _ ->
                     onCall()
                     error("income must not commit")
                 },
@@ -2514,10 +2514,10 @@ class B12QuickEntryTemplateAdapterTest {
         val realPort = SqlDelightConfirmedManualExpenseCommitPort(database, driver)
         return ExecuteConfirmedManualExpense(
             commitPort =
-                ConfirmedManualExpenseCommitPort { identity, snapshot, createdAt, create ->
+                ConfirmedManualExpenseCommitPort { identity, snapshot, createdAt, _, create ->
                     onCommitInvocation()
                     beforeCommit()
-                    realPort.commitOnce(identity, snapshot, createdAt, create)
+                    realPort.commitOnce(identity, snapshot, createdAt, null, create)
                 },
             idSource =
                 ConfirmedManualExpenseIdSource {
@@ -2574,10 +2574,10 @@ class B12QuickEntryTemplateAdapterTest {
         val realPort = SqlDelightConfirmedManualIncomeCommitPort(database, driver)
         return ExecuteConfirmedManualIncome(
             commitPort =
-                ConfirmedManualIncomeCommitPort { identity, snapshot, createdAt, create ->
+                ConfirmedManualIncomeCommitPort { identity, snapshot, createdAt, _, create ->
                     onCommitInvocation()
                     beforeCommit()
-                    realPort.commitOnce(identity, snapshot, createdAt, create)
+                    realPort.commitOnce(identity, snapshot, createdAt, null, create)
                 },
             idSource =
                 ConfirmedManualIncomeIdSource {

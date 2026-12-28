@@ -76,6 +76,10 @@ sealed interface ManualRefundReceiptCommitResult {
         val code: ManualRefundRejectionCode,
     ) : ManualRefundReceiptCommitResult
 
+    data class OccurrenceClaimConflict(
+        val claim: RecurringBillOccurrenceClaimRef,
+    ) : ManualRefundReceiptCommitResult
+
     /**
      * The attempt failed and its relationship row does not answer it, so no refund is known to be
      * committed. A row may still exist when the replay read failed too: this is not a proof of
@@ -108,8 +112,16 @@ fun interface ManualRefundReceiptCommitPort {
     fun commitOnce(
         request: ManualRefundReceiptRequest,
         requestFingerprint: String,
+        occurrenceClaim: RecurringBillOccurrenceClaimRef?,
         mintIds: () -> ManualRefundReceiptIds,
     ): ManualRefundReceiptCommitResult
+
+    /** Non-SAM overload preserving the pre-recurring-bill call shape without a default SAM argument. */
+    fun commitOnce(
+        request: ManualRefundReceiptRequest,
+        requestFingerprint: String,
+        mintIds: () -> ManualRefundReceiptIds,
+    ): ManualRefundReceiptCommitResult = commitOnce(request, requestFingerprint, null, mintIds)
 }
 
 /** One persisted relationship row, read by the unknown-commit resolution path. */
@@ -188,6 +200,10 @@ sealed interface ManualRefundReceiptSubmissionResult {
         val code: ManualRefundRejectionCode,
     ) : ManualRefundReceiptSubmissionResult
 
+    data class OccurrenceClaimConflict(
+        val claim: RecurringBillOccurrenceClaimRef,
+    ) : ManualRefundReceiptSubmissionResult
+
     /**
      * The commit may have happened but the authoritative read-back failed (or found nothing):
      * the write is never retried and the caller must reuse the same request id on a user retry.
@@ -214,16 +230,24 @@ class SubmitManualRefundReceipt(
     private val idSource: ManualRefundReceiptIdSource,
     private val resolver: ResolveManualRefundReceiptCommitStatus,
 ) {
-    fun submit(request: ManualRefundReceiptRequest): ManualRefundReceiptSubmissionResult {
+    fun submit(
+        request: ManualRefundReceiptRequest,
+        occurrenceClaim: RecurringBillOccurrenceClaimRef? = null,
+    ): ManualRefundReceiptSubmissionResult {
         val fingerprint = manualRefundRequestFingerprint(request)
         return try {
-            when (val outcome = commitPort.commitOnce(request, fingerprint) { idSource.next() }) {
+            when (
+                val outcome =
+                    commitPort.commitOnce(request, fingerprint, occurrenceClaim) { idSource.next() }
+            ) {
                 is ManualRefundReceiptCommitResult.Created ->
                     ManualRefundReceiptSubmissionResult.Created(outcome.receipt)
                 is ManualRefundReceiptCommitResult.Replayed ->
                     ManualRefundReceiptSubmissionResult.Replayed(outcome.receipt)
                 is ManualRefundReceiptCommitResult.Rejected ->
                     ManualRefundReceiptSubmissionResult.Rejected(outcome.code)
+                is ManualRefundReceiptCommitResult.OccurrenceClaimConflict ->
+                    ManualRefundReceiptSubmissionResult.OccurrenceClaimConflict(outcome.claim)
                 ManualRefundReceiptCommitResult.Unavailable ->
                     // Spec section 2.6: the store reports that its relationship row does not
                     // answer the attempt AND that its own re-read failed, which its KDoc calls

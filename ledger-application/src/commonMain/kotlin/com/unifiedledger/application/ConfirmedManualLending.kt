@@ -134,6 +134,10 @@ sealed interface ConfirmedManualLendingResult {
     data class Rejected(
         val violation: DomainViolation,
     ) : ConfirmedManualLendingResult
+
+    data class OccurrenceClaimConflict(
+        val claim: RecurringBillOccurrenceClaimRef,
+    ) : ConfirmedManualLendingResult
 }
 
 /**
@@ -148,8 +152,17 @@ fun interface ConfirmedManualLendingCommitPort {
         identity: ManualLendingRequestIdentity,
         requestSnapshot: ManualLendingRequestSnapshot,
         createdAt: Instant,
+        occurrenceClaim: RecurringBillOccurrenceClaimRef?,
         createFormalTransaction: () -> DomainResult<ConfirmedManualLendingCommit>,
     ): ConfirmedManualLendingResult
+
+    /** Non-SAM overload preserving the pre-recurring-bill call shape without a default SAM argument. */
+    fun commitOnce(
+        identity: ManualLendingRequestIdentity,
+        requestSnapshot: ManualLendingRequestSnapshot,
+        createdAt: Instant,
+        createFormalTransaction: () -> DomainResult<ConfirmedManualLendingCommit>,
+    ): ConfirmedManualLendingResult = commitOnce(identity, requestSnapshot, createdAt, null, createFormalTransaction)
 }
 
 class ExecuteConfirmedManualLending(
@@ -157,10 +170,13 @@ class ExecuteConfirmedManualLending(
     private val idSource: ConfirmedManualLendingIdSource,
     private val createFormalTransaction: ConfirmedLendingTransactionFactory,
 ) {
-    fun execute(request: ExplicitlyConfirmedManualLending): ConfirmedManualLendingResult {
+    fun execute(
+        request: ExplicitlyConfirmedManualLending,
+        occurrenceClaim: RecurringBillOccurrenceClaimRef? = null,
+    ): ConfirmedManualLendingResult {
         val identity = ManualLendingRequestIdentity(request.ledgerId, request.requestId)
         val snapshot = request.toSnapshot()
-        return commitPort.commitOnce(identity, snapshot, request.createdAt) {
+        return commitPort.commitOnce(identity, snapshot, request.createdAt, occurrenceClaim) {
             createFormalTransaction.create(snapshot, idSource.next())
         }
     }

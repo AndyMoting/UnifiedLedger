@@ -16,7 +16,7 @@ class ConfirmedManualIncomeTest {
         var calls = 0
         val confirmed =
             ExecuteConfirmedManualIncome(
-                ConfirmedManualIncomeCommitPort { _, _, _, _ ->
+                ConfirmedManualIncomeCommitPort { _, _, _, _, _ ->
                     calls++
                     error("must not commit")
                 },
@@ -35,7 +35,7 @@ class ConfirmedManualIncomeTest {
         var calls = 0
         var first: ManualIncomeRequestSnapshot? = null
         val port =
-            ConfirmedManualIncomeCommitPort { identity, snapshot, _, callback ->
+            ConfirmedManualIncomeCommitPort { identity, snapshot, _, _, callback ->
                 if (first == null) {
                     first = snapshot
                     calls++

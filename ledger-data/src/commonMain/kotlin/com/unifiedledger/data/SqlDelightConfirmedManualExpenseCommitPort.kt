@@ -30,10 +30,13 @@ class SqlDelightConfirmedManualExpenseCommitPort private constructor(
     private val catalogReader: SqlDelightTagMerchantCatalogStore =
         SqlDelightTagMerchantCatalogStore.forPlatformConfiguredDatabase(database)
 
+    private val recurringBillStore = SqlDelightRecurringBillStore(database)
+
     override fun commitOnce(
         identity: ManualExpenseRequestIdentity,
         requestSnapshot: ManualExpenseRequestSnapshot,
         createdAt: Instant,
+        occurrenceClaim: com.unifiedledger.application.RecurringBillOccurrenceClaimRef?,
         createFormalTransaction: () -> DomainResult<ConfirmedManualExpenseCommit>,
     ): ConfirmedManualExpenseResult {
         require(identity.ledgerId == requestSnapshot.ledgerId) {
@@ -62,9 +65,26 @@ class SqlDelightConfirmedManualExpenseCommitPort private constructor(
             if (!claimed) {
                 return@transactionWithResult resolveExisting(identity, requestSnapshot)
             }
+            if (occurrenceClaim != null) {
+                val occurrenceClaimed =
+                    recurringBillStore.claimOccurrenceForCommit(
+                        claimRef = occurrenceClaim,
+                        ledgerId = identity.ledgerId,
+                        requestId = identity.requestId.value,
+                        claimedAt = createdAt,
+                    )
+                if (!occurrenceClaimed) {
+                    database.ledgerQueries.deleteManualExpenseRequest(
+                        ledger_id = identity.ledgerId.value,
+                        request_id = identity.requestId.value,
+                    )
+                    return@transactionWithResult ConfirmedManualExpenseResult.OccurrenceClaimConflict(occurrenceClaim)
+                }
+            }
 
             when (val creation = createFormalTransaction()) {
                 is DomainResult.Failure -> {
+                    if (occurrenceClaim != null) recurringBillStore.releaseOccurrenceClaim(occurrenceClaim)
                     database.ledgerQueries.deleteManualExpenseRequest(
                         ledger_id = identity.ledgerId.value,
                         request_id = identity.requestId.value,
@@ -79,6 +99,15 @@ class SqlDelightConfirmedManualExpenseCommitPort private constructor(
                     persistFormalTransaction(creation.value.transaction)
                     appendAnnotation(identity, requestSnapshot, creation.value, createdAt)
                     persistReceipt(identity, creation.value)
+                    if (occurrenceClaim != null) {
+                        check(
+                            recurringBillStore.settleOccurrenceForCommit(
+                                occurrenceClaim,
+                                creation.value.transaction.transaction.id,
+                                createdAt,
+                            ),
+                        ) { "Recurring bill occurrence settle failed after a successful claim" }
+                    }
                     ConfirmedManualExpenseResult.Created(
                         ConfirmedExpenseReceipt(
                             confirmationId = creation.value.confirmationId,

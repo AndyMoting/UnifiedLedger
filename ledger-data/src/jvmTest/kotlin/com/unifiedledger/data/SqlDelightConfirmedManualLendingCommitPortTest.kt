@@ -292,7 +292,7 @@ private class LendingHarness : AutoCloseable {
         identity: ManualLendingRequestIdentity,
         snapshot: ManualLendingRequestSnapshot,
         create: () -> DomainResult<ConfirmedManualLendingCommit>,
-    ): ConfirmedManualLendingResult = port.commitOnce(identity, snapshot, ANNOTATION_CREATED_AT, create)
+    ): ConfirmedManualLendingResult = port.commitOnce(identity, snapshot, ANNOTATION_CREATED_AT, null, create)
 
     fun lendSnapshot(
         counterpartyId: CounterpartyId,

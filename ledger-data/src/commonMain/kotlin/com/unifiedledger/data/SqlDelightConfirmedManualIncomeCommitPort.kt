@@ -37,10 +37,13 @@ class SqlDelightConfirmedManualIncomeCommitPort private constructor(
     private val catalogReader: SqlDelightTagMerchantCatalogStore =
         SqlDelightTagMerchantCatalogStore.forPlatformConfiguredDatabase(database)
 
+    private val recurringBillStore = SqlDelightRecurringBillStore(database)
+
     override fun commitOnce(
         identity: ManualIncomeRequestIdentity,
         requestSnapshot: ManualIncomeRequestSnapshot,
         createdAt: Instant,
+        occurrenceClaim: com.unifiedledger.application.RecurringBillOccurrenceClaimRef?,
         createFormalTransaction: () -> DomainResult<ConfirmedManualIncomeCommit>,
     ): ConfirmedManualIncomeResult {
         require(identity.ledgerId == requestSnapshot.ledgerId) {
@@ -66,9 +69,23 @@ class SqlDelightConfirmedManualIncomeCommitPort private constructor(
             if (database.ledgerQueries.lastStatementChangedRowCount().executeAsOne() != 1L) {
                 return@transactionWithResult resolveExisting(identity, requestSnapshot)
             }
+            if (occurrenceClaim != null) {
+                val occurrenceClaimed =
+                    recurringBillStore.claimOccurrenceForCommit(
+                        claimRef = occurrenceClaim,
+                        ledgerId = identity.ledgerId,
+                        requestId = identity.requestId.value,
+                        claimedAt = createdAt,
+                    )
+                if (!occurrenceClaimed) {
+                    database.ledgerQueries.deleteManualIncomeRequest(identity.ledgerId.value, identity.requestId.value)
+                    return@transactionWithResult ConfirmedManualIncomeResult.OccurrenceClaimConflict(occurrenceClaim)
+                }
+            }
 
             when (val created = createFormalTransaction()) {
                 is DomainResult.Failure -> {
+                    if (occurrenceClaim != null) recurringBillStore.releaseOccurrenceClaim(occurrenceClaim)
                     database.ledgerQueries.deleteManualIncomeRequest(identity.ledgerId.value, identity.requestId.value)
                     ConfirmedManualIncomeResult.Rejected(created.violation)
                 }
@@ -80,6 +97,15 @@ class SqlDelightConfirmedManualIncomeCommitPort private constructor(
                     persistFormalTransaction(created.value.transaction)
                     appendAnnotation(identity, requestSnapshot, created.value, createdAt)
                     database.ledgerQueries.insertConfirmedIncomeReceipt(identity.ledgerId.value, identity.requestId.value, created.value.confirmationId.value, created.value.transaction.transaction.id.value)
+                    if (occurrenceClaim != null) {
+                        check(
+                            recurringBillStore.settleOccurrenceForCommit(
+                                occurrenceClaim,
+                                created.value.transaction.transaction.id,
+                                createdAt,
+                            ),
+                        ) { "Recurring bill occurrence settle failed after a successful claim" }
+                    }
                     ConfirmedManualIncomeResult.Created(ConfirmedIncomeReceipt(created.value.confirmationId, created.value.transaction.transaction.id))
                 }
             }

@@ -60,11 +60,32 @@ class P708TagMerchantV33ToV34MigrationTest {
             "transaction_annotation_command_receipt_guard_delete",
         )
 
+    /** B12 quick-entry template owners added after v34, absent from the simulated v33 surface. */
+    private val postV34QuickEntryTables =
+        listOf(
+            "quick_entry_one_tap_intent",
+            "quick_entry_template",
+        )
+
     /** B13 original-amount owners added after v34, absent from the simulated v33 surface. */
     private val postV34OriginalAmountTables =
         listOf(
             "transaction_annotation_original_amount",
             "manual_create_request_original_amount",
+        )
+
+    /** B14 recurring-bill owners added after v34, absent from the simulated v33 surface; child-before-parent. */
+    private val postV34RecurringBillTables =
+        listOf(
+            "recurring_bill_occurrence_link",
+            "recurring_bill_auto_post_attempt",
+            "recurring_bill_draft",
+            "recurring_bill_reminder",
+            "recurring_bill_match_candidate",
+            "recurring_bill_occurrence_claim",
+            "recurring_bill_occurrence",
+            "recurring_bill_plan_revision",
+            "recurring_bill_plan",
         )
 
     /** The eleven new tables, in child-before-parent drop order. */
@@ -85,7 +106,7 @@ class P708TagMerchantV33ToV34MigrationTest {
 
     @Test
     fun versionThirtyEightIsCurrent() {
-        assertEquals(45L, LedgerDatabase.Schema.version)
+        assertEquals(46L, LedgerDatabase.Schema.version)
     }
 
     @Test
@@ -301,6 +322,8 @@ class P708TagMerchantV33ToV34MigrationTest {
         JdbcSqliteDriver(url, migrationProperties()).use { driver ->
             LedgerDatabase.Schema.create(driver)
             driver.execute(null, "PRAGMA foreign_keys = OFF", 0)
+            postV34RecurringBillTables.forEach { table -> driver.execute(null, "DROP TABLE $table", 0) }
+            postV34QuickEntryTables.forEach { table -> driver.execute(null, "DROP TABLE $table", 0) }
             postV34OriginalAmountTables.forEach { table -> driver.execute(null, "DROP TABLE $table", 0) }
             newTables.forEach { table -> driver.execute(null, "DROP TABLE $table", 0) }
             driver.execute(null, "PRAGMA user_version = 33", 0)

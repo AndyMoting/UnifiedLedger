@@ -13,11 +13,11 @@ import kotlin.test.assertTrue
 
 class B12QuickEntryTemplatesMigrationV43ToV44Test : MigrationTestSupport() {
     @Test
-    fun freshSchemaIsVersion44WithBothQuickEntryTables() {
+    fun freshSchemaIsVersion46WithBothQuickEntryTables() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         try {
             LedgerDatabase.Schema.create(driver)
-            assertEquals(45L, LedgerDatabase.Schema.version)
+            assertEquals(46L, LedgerDatabase.Schema.version)
             assertEquals(
                 listOf(
                     "ledger_id",
@@ -227,23 +227,46 @@ class B12QuickEntryTemplatesMigrationV43ToV44Test : MigrationTestSupport() {
 
     /**
      * Projects the CURRENT fresh schema back to the v44 surface this test verifies. The fresh
-     * database is created at [LedgerDatabase.Schema.version] (already v45 once B13 lands), while
+     * database is created at [LedgerDatabase.Schema.version] (v46 once B13 and B14 land), while
      * the migration leg stops at the v43 -> v44 edge, so the post-v44 B13 owners (the two tables
-     * and the two guard triggers from `44.sqm`) are removed before the object-for-object
+     * and the two guard triggers from 44.sqm) plus the post-v44 B14 recurring-bill owners (the
+     * nine tables and nine indexes from 45.sqm) are removed before the object-for-object
      * comparison. Everything v44 and earlier still compares exactly.
      */
     private fun SchemaMetadata.projectToV44(): SchemaMetadata {
-        val postV44Names =
+        val postV44TableNames =
             setOf(
                 "transaction_annotation_original_amount",
-                "transaction_annotation_original_amount_guard_update",
-                "transaction_annotation_original_amount_guard_delete",
                 "manual_create_request_original_amount",
+                "recurring_bill_plan",
+                "recurring_bill_plan_revision",
+                "recurring_bill_occurrence",
+                "recurring_bill_occurrence_claim",
+                "recurring_bill_match_candidate",
+                "recurring_bill_occurrence_link",
+                "recurring_bill_reminder",
+                "recurring_bill_draft",
+                "recurring_bill_auto_post_attempt",
             )
+        val postV44ObjectNames =
+            postV44TableNames +
+                setOf(
+                    "transaction_annotation_original_amount_guard_update",
+                    "transaction_annotation_original_amount_guard_delete",
+                    "recurring_bill_plan_revision_effective_idx",
+                    "recurring_bill_occurrence_due_idx",
+                    "recurring_bill_occurrence_plan_idx",
+                    "recurring_bill_match_candidate_accepted_unique",
+                    "recurring_bill_occurrence_link_active_occurrence_unique",
+                    "recurring_bill_occurrence_link_active_transaction_unique",
+                    "recurring_bill_reminder_occurrence_idx",
+                    "recurring_bill_draft_open_unique",
+                    "recurring_bill_auto_post_attempt_unresolved_unique",
+                )
         return copy(
-            objects = objects.filterNot { row -> row.split('|').getOrNull(1) in postV44Names },
-            foreignKeys = foreignKeys.filterNot { row -> row.substringBefore('|') in postV44Names },
-            indexes = indexes.filterNot { row -> row.substringBefore('|') in postV44Names },
+            objects = objects.filterNot { row -> row.split('|').getOrNull(1) in postV44ObjectNames },
+            foreignKeys = foreignKeys.filterNot { row -> row.substringBefore('|') in postV44TableNames },
+            indexes = indexes.filterNot { row -> row.substringBefore('|') in postV44TableNames },
         )
     }
 }

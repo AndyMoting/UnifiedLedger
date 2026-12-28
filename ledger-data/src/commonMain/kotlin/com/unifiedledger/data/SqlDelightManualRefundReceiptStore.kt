@@ -54,13 +54,16 @@ class SqlDelightManualRefundReceiptStore(
 
     private val effectiveRefunds: SqlDelightEffectiveRefunds = SqlDelightEffectiveRefunds(database)
 
+    private val recurringBillStore = SqlDelightRecurringBillStore(database)
+
     override fun commitOnce(
         request: ManualRefundReceiptRequest,
         requestFingerprint: String,
+        occurrenceClaim: com.unifiedledger.application.RecurringBillOccurrenceClaimRef?,
         mintIds: () -> ManualRefundReceiptIds,
     ): ManualRefundReceiptCommitResult =
         try {
-            database.transactionWithResult { commit(request, requestFingerprint, mintIds) }
+            database.transactionWithResult { commit(request, requestFingerprint, mintIds, occurrenceClaim) }
         } catch (failure: Exception) {
             // The failure may have surfaced after the commit landed, so the row decides: a
             // matching fingerprint is the replay, anything else remains the typed unavailable.
@@ -106,6 +109,7 @@ class SqlDelightManualRefundReceiptStore(
         request: ManualRefundReceiptRequest,
         requestFingerprint: String,
         mintIds: () -> ManualRefundReceiptIds,
+        occurrenceClaim: com.unifiedledger.application.RecurringBillOccurrenceClaimRef?,
     ): ManualRefundReceiptCommitResult {
         val ledger = request.ledgerId.value
         val existing =
@@ -125,7 +129,31 @@ class SqlDelightManualRefundReceiptStore(
                 ManualRefundReceiptCommitResult.Rejected(ManualRefundRejectionCode.REFUND_REQUEST_CONFLICT)
             }
         }
+        if (occurrenceClaim != null) {
+            val claimed =
+                recurringBillStore.claimOccurrenceForCommit(
+                    claimRef = occurrenceClaim,
+                    ledgerId = request.ledgerId,
+                    requestId = request.requestId.value,
+                    claimedAt = request.confirmedAt,
+                )
+            if (!claimed) return ManualRefundReceiptCommitResult.OccurrenceClaimConflict(occurrenceClaim)
+        }
+        val outcome = commitClaimedNewRequest(request, requestFingerprint, mintIds, occurrenceClaim)
+        if (occurrenceClaim != null && outcome !is ManualRefundReceiptCommitResult.Created) {
+            recurringBillStore.releaseOccurrenceClaim(occurrenceClaim)
+        }
+        return outcome
+    }
 
+    private fun commitClaimedNewRequest(
+        request: ManualRefundReceiptRequest,
+        requestFingerprint: String,
+        mintIds: () -> ManualRefundReceiptIds,
+        occurrenceClaim: com.unifiedledger.application.RecurringBillOccurrenceClaimRef?,
+    ): ManualRefundReceiptCommitResult {
+        val ledger = request.ledgerId.value
+        val currency = request.amount.currency
         // A non-positive amount is the same user-correctable amount rejection as the structural
         // cap: the frozen closed set has no separate code and no vector exercises it.
         if (request.amount.minorUnits <= 0L) {
@@ -156,7 +184,6 @@ class SqlDelightManualRefundReceiptStore(
                     )
                 }.executeAsOneOrNull()
                 ?: return reject(ManualRefundRejectionCode.ORIGINAL_NOT_REFUNDABLE)
-        val currency = request.amount.currency
         if (
             currency.code != original.currencyCode ||
             currency.precision.toLong() != original.currencyPrecision
@@ -271,6 +298,15 @@ class SqlDelightManualRefundReceiptStore(
             created_at = request.confirmedAt.toString(),
             confirmation_marker = EXPLICIT_MANUAL_CONFIRM_MARKER,
         )
+        if (occurrenceClaim != null) {
+            check(
+                recurringBillStore.settleOccurrenceForCommit(
+                    occurrenceClaim,
+                    ids.transactionId,
+                    request.confirmedAt,
+                ),
+            ) { "Recurring bill occurrence settle failed after a successful refund claim" }
+        }
         return ManualRefundReceiptCommitResult.Created(
             ManualRefundReceiptRecord(
                 relationshipId = ids.relationshipId,

@@ -40,6 +40,9 @@ import com.unifiedledger.application.ImportRouteDecisionShape
 import com.unifiedledger.application.ImportRouteKind
 import com.unifiedledger.application.ImportSourceId
 import com.unifiedledger.application.ImportStatusHistoryId
+import com.unifiedledger.application.RecurringBillOccurrenceClaimOutcome
+import com.unifiedledger.application.RecurringBillOccurrenceClaimRef
+import com.unifiedledger.application.RecurringBillOccurrenceLinkSource
 import com.unifiedledger.application.SPINE_NO_CHANGE_REASON_CODE
 import com.unifiedledger.application.SpineDiagnostics
 import com.unifiedledger.application.buildImportDisplayNote
@@ -49,6 +52,8 @@ import com.unifiedledger.application.importRouteDirectionMismatch
 import com.unifiedledger.application.importRouteFactsValid
 import com.unifiedledger.application.importRouteFundingNotAuthorized
 import com.unifiedledger.application.importRouteSettlementProven
+import com.unifiedledger.application.recurringBillImportClaimId
+import com.unifiedledger.application.recurringBillLinkId
 import com.unifiedledger.application.validateImportFormalBindingAgainstCatalog
 import com.unifiedledger.data.db.LedgerDatabase
 import com.unifiedledger.domain.DomainResult
@@ -68,6 +73,8 @@ internal enum class ImportSpineFailurePoint {
     CONFIRM_AFTER_STATUS_HISTORY,
     CONFIRM_AFTER_CONFIRMATION,
     CONFIRM_AFTER_RECEIPT,
+    CONFIRM_AFTER_RECURRING_BILL_CLAIM,
+    CONFIRM_AFTER_RECURRING_BILL_SETTLE,
     REVIEW_AFTER_SNAPSHOT,
 }
 
@@ -521,826 +528,1045 @@ class SqlDelightImportSpineStore private constructor(
                 if (database.ledgerQueries.lastStatementChangedRowCount().executeAsOne() != 1L) {
                     return@transactionWithResult resolveConfirm(identity, snapshot)
                 }
-                if (snapshot.decision != ImportCandidateDecision.CONFIRM || snapshot.confirmDecisionFields == null) {
-                    abortImportSpine(
-                        ImportCandidateDecisionResult.Rejected(
-                            SpineDiagnostics.referenceIntegrityViolation(snapshot.candidateId),
-                        ),
+                val pendingRecurringClaim = claimImportRecurringBillOccurrence(identity, snapshot)
+                failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_RECURRING_BILL_CLAIM)
+                val routeContext = validateImportConfirmRoute(identity, snapshot, catalog)
+                val prepared =
+                    validateImportConfirmFactsAndBuildInput(
+                        identity = identity,
+                        snapshot = snapshot,
+                        catalog = catalog,
+                        routeContext = routeContext,
                     )
-                }
-                val state =
-                    database.ledgerQueries
-                        .selectImportCandidateCurrentStatus(
-                            identity.ledgerId.value,
-                            snapshot.candidateId.value,
-                        ).executeAsOneOrNull()
-                        ?: abortImportSpine(
-                            ImportCandidateDecisionResult.Rejected(
-                                SpineDiagnostics.candidateNotFound(snapshot.candidateId),
-                            ),
-                        )
-                // D-372: a stored route revision is the authoritative decision for this candidate,
-                // including the legacy `incomplete` state it repairs. Without a route the frozen
-                // gates below stay exactly as they were.
-                val route =
-                    database.ledgerQueries
-                        .selectImportLatestRouteRevision(
-                            identity.ledgerId.value,
-                            snapshot.candidateId.value,
-                        ).executeAsOneOrNull()
-                when (state.status) {
-                    "incomplete" ->
-                        if (route == null) {
-                            abortImportSpine(
-                                ImportCandidateDecisionResult.Rejected(
-                                    SpineDiagnostics.candidateIncomplete(snapshot.candidateId),
-                                ),
-                            )
-                        }
-                    "pending_confirmation" -> Unit
-                    else ->
-                        abortImportSpine(
-                            ImportCandidateDecisionResult.Rejected(
-                                SpineDiagnostics.candidateNotPending(snapshot.candidateId),
-                            ),
-                        )
-                }
-                // The caller authorized one specific revision; a newer stored route means it
-                // authorized a decision that is no longer current. A route the caller did not name
-                // is equally unverifiable, so a null sequence with a route present fails closed
-                // instead of skipping the check. The comparison is symmetric: an absent route means
-                // the only correct sequence is 0, the legacy single-route shape both the snapshot
-                // and the replay equivalence already read a null as, so a caller that names a
-                // non-zero sequence without a route cannot be accepted and then conflict against
-                // the 0 that was stored.
-                val requestedSequence = snapshot.routeSequence ?: 0
-                if (requestedSequence != (route?.sequence?.toInt() ?: 0)) {
-                    abortImportSpine(
-                        ImportCandidateDecisionResult.Rejected(
-                            SpineDiagnostics.routeSequenceStale(snapshot.candidateId),
-                        ),
-                    )
-                }
-                // Kind gate: check candidate_kind against decision fields
-                val candidateKind = state.candidate_kind
-                val decisionFields = snapshot.confirmDecisionFields!!
-                // With a route the candidate kind no longer decides the shape: the route does, and
-                // the request must carry exactly that shape.
-                if (route != null) {
-                    val routeKind = ImportRouteKind.fromStorage(route.route_kind)
-                    val shape =
-                        routeKind?.let {
-                            importRouteDecisionShape(
-                                it,
-                                route.category_id,
-                                route.funding_account_id,
-                                route.from_account_id,
-                                route.to_account_id,
-                                route.original_transaction_id,
-                            )
-                        } ?: abortImportSpine(
-                            ImportCandidateDecisionResult.Rejected(
-                                SpineDiagnostics.routeNotAuthorized(snapshot.candidateId),
-                            ),
-                        )
-                    val matchesRoute =
-                        when (shape) {
-                            is ImportRouteDecisionShape.Ordinary ->
-                                decisionFields is ImportConfirmDecisionFields.OrdinaryFlow &&
-                                    decisionFields.categoryId.value == shape.categoryId.value &&
-                                    decisionFields.fundingAccountId.value == shape.fundingAccountId.value
-                            is ImportRouteDecisionShape.Transfer ->
-                                decisionFields is ImportConfirmDecisionFields.TransferFlow &&
-                                    decisionFields.fromAccountId.value == shape.fromAccountId.value &&
-                                    decisionFields.toAccountId.value == shape.toAccountId.value
-                            // D-372 batch 3 C1: the caller carries the destination account; the
-                            // inherited category is verified against the derived original later.
-                            is ImportRouteDecisionShape.Refund ->
-                                decisionFields is ImportConfirmDecisionFields.OrdinaryFlow &&
-                                    decisionFields.fundingAccountId.value == shape.destinationAccountId.value
-                        }
-                    if (!matchesRoute) {
-                        abortImportSpine(
-                            ImportCandidateDecisionResult.Rejected(
-                                SpineDiagnostics.decisionKindMismatch(snapshot.candidateId),
-                            ),
-                        )
-                    }
-                }
-                // P4-06 slice 1 (D-107 section 3.3): the credit kinds gate on candidate kind
-                // + profile variant. The slice-1 mixed_payment structural defense is lifted
-                // by D-108 and replaced by the positive gate in the kind when below.
-                if (route == null && candidateKind == "credit_expense") {
-                    val profile =
-                        database.ledgerQueries
-                            .selectImportCandidatePaymentProfile(
-                                identity.ledgerId.value,
-                                snapshot.candidateId.value,
-                            ).executeAsOneOrNull()
-                    val fieldsMatch =
-                        when (profile?.variant) {
-                            "credit_expense_direct" -> decisionFields is ImportConfirmDecisionFields.CreditExpenseFlow
-                            "credit_expense_refund" -> decisionFields is ImportConfirmDecisionFields.CreditExpenseRefundFlow
-                            else -> false
-                        }
-                    if (!fieldsMatch) {
-                        abortImportSpine(
-                            ImportCandidateDecisionResult.Rejected(
-                                SpineDiagnostics.decisionKindMismatch(snapshot.candidateId),
-                            ),
-                        )
-                    }
-                }
-                when {
-                    route == null && candidateKind == "transfer_flow_missing_leg" ->
-                        abortImportSpine(
-                            ImportCandidateDecisionResult.Rejected(
-                                SpineDiagnostics.transferNotConfirmable(snapshot.candidateId),
-                            ),
-                        )
-                    route == null && candidateKind == "ordinary_flow" && decisionFields !is ImportConfirmDecisionFields.OrdinaryFlow ->
-                        abortImportSpine(
-                            ImportCandidateDecisionResult.Rejected(
-                                SpineDiagnostics.decisionKindMismatch(snapshot.candidateId),
-                            ),
-                        )
-                    route == null && candidateKind == "transfer_flow" && decisionFields !is ImportConfirmDecisionFields.TransferFlow ->
-                        abortImportSpine(
-                            ImportCandidateDecisionResult.Rejected(
-                                SpineDiagnostics.decisionKindMismatch(snapshot.candidateId),
-                            ),
-                        )
-                    route == null && candidateKind == "credit_repayment" && decisionFields !is ImportConfirmDecisionFields.CreditRepaymentFlow ->
-                        abortImportSpine(
-                            ImportCandidateDecisionResult.Rejected(
-                                SpineDiagnostics.decisionKindMismatch(snapshot.candidateId),
-                            ),
-                        )
-                    route == null && candidateKind == "mixed_payment" && decisionFields !is ImportConfirmDecisionFields.MixedPaymentFlow ->
-                        abortImportSpine(
-                            ImportCandidateDecisionResult.Rejected(
-                                SpineDiagnostics.decisionKindMismatch(snapshot.candidateId),
-                            ),
-                        )
-                }
-                val source =
-                    database.ledgerQueries
-                        .selectImportSourceForCandidate(
-                            identity.ledgerId.value,
-                            snapshot.candidateId.value,
-                        ).executeAsOneOrNull()
-                        ?: abortImportSpine(
-                            ImportCandidateDecisionResult.Rejected(
-                                SpineDiagnostics.referenceIntegrityViolation(snapshot.candidateId),
-                            ),
-                        )
-                // D-372 batch 2c: the credit and mixed funding shapes (and a no-funds source) are not
-                // expressible by a route, so no stored revision may authorize them — including a
-                // seeded revision that never passed the append gate. Refused before any id is
-                // allocated, so the attempt has zero formal effect and zero formal IDs.
-                if (route != null &&
-                    (
-                        candidateKind in IMPORT_ROUTE_NOT_AUTHORIZED_CANDIDATE_KINDS ||
-                            importRouteFundingNotAuthorized(source.funding_state)
-                    )
-                ) {
-                    abortImportSpine(
-                        ImportCandidateDecisionResult.Rejected(
-                            SpineDiagnostics.routeNotAuthorized(snapshot.candidateId),
-                        ),
-                    )
-                }
-                if (snapshot.expectedContentHash != source.content_hash) {
-                    abortImportSpine(
-                        ImportCandidateDecisionResult.Rejected(
-                            SpineDiagnostics.staleFingerprint(snapshot.candidateId),
-                        ),
-                    )
-                }
-                // D-372 batch 3 bidirectional refund gate, repeated on the confirm path (a seeded
-                // revision never passed the append gate). Only a parser-proven generic refund
-                // income source may use a refund route, and only via its own fixed funding-rule
-                // provenance; the credit-refund variant and a legacy raw `refund_settled` row are
-                // never unlocked by the token alone.
-                if (importRefundRouteGateViolated(
-                        route?.route_kind?.let { ImportRouteKind.fromStorage(it) },
-                        candidateKind,
-                        source.status_token,
-                        source.funding_rule_id,
-                    )
-                ) {
-                    abortImportSpine(
-                        ImportCandidateDecisionResult.Rejected(
-                            SpineDiagnostics.routeNotAuthorized(snapshot.candidateId),
-                        ),
-                    )
-                }
-                // D-372 item 2: the ledger effect follows the row's actual direction. The store's
-                // append gate already refuses a contradicting kind, but a route row can also be
-                // seeded without passing through it, so the confirm gate repeats the comparison;
-                // a kind that asserts nothing (a transfer) and the null token are handled by the
-                // predicate itself.
-                if (importRouteDirectionMismatch(route?.route_kind?.let { ImportRouteKind.fromStorage(it) }, source.direction_token)) {
-                    abortImportSpine(
-                        ImportCandidateDecisionResult.Rejected(
-                            SpineDiagnostics.routeDirectionMismatch(snapshot.candidateId),
-                        ),
-                    )
-                }
-                // P4-07 is a narrow formalization gate: only the subject source's latest
-                // CONFIRMED_DUPLICATE review blocks confirmation. No formal IDs or factory
-                // callback may be consumed on this path.
-                if (database.ledgerQueries
-                        .hasConfirmedDuplicateForSource(
-                            identity.ledgerId.value,
-                            source.source_id,
-                        ).executeAsOne()
-                ) {
-                    abortImportSpine(
-                        ImportCandidateDecisionResult.Rejected(
-                            SpineDiagnostics.duplicateNotConfirmable(snapshot.candidateId),
-                        ),
-                    )
-                }
-                val evidenceForProjection =
-                    database.ledgerQueries
-                        .selectImportEvidenceForSource(
-                            identity.ledgerId.value,
-                            source.source_id,
-                        ).executeAsOneOrNull()
-                if (evidenceForProjection == null) {
-                    abortImportSpine(
-                        ImportCandidateDecisionResult.Rejected(
-                            SpineDiagnostics.referenceIntegrityViolation(snapshot.candidateId),
-                        ),
-                    )
-                }
-                val projectionEvidenceId = evidenceForProjection
-                // P8-01a spec section 2.7 double-booking guard (D-308 item 4): an evidence already
-                // used to reconcile an existing posting must never also create a formal transaction,
-                // so the confirmation is refused in the same precondition chain as the duplicate
-                // gate — before any id is allocated, before the factory runs, and before any
-                // candidate status row is appended. The claim rolls back with it.
-                if (database.ledgerQueries
-                        .selectP408ActiveLinksForEvidence(
-                            identity.ledgerId.value,
-                            projectionEvidenceId,
-                        ).executeAsList()
-                        .isNotEmpty()
-                ) {
-                    abortImportSpine(
-                        ImportCandidateDecisionResult.Rejected(
-                            SpineDiagnostics.evidenceAlreadyReconciled(snapshot.candidateId),
-                        ),
-                    )
-                }
-                // P4-06 slice 2 (D-108 section 4.2): leg amounts are decision data; a null
-                // leg is insufficient decision data (not a candidate state) — reject with
-                // zero writes, the claim rolls back and stays retryable.
-                val mixedFields = decisionFields as? ImportConfirmDecisionFields.MixedPaymentFlow
-                if (mixedFields != null &&
-                    (mixedFields.assetLegMinor == null || mixedFields.creditLegMinor == null)
-                ) {
-                    abortImportSpine(
-                        ImportCandidateDecisionResult.Rejected(
-                            SpineDiagnostics.candidateIncomplete(snapshot.candidateId),
-                        ),
-                    )
-                }
-                // A mixed group has a required provenance timestamp. Reject incomplete
-                // decision data before allocating IDs or invoking the formal factory; the
-                // claim therefore rolls back and the candidate remains retryable.
-                val mixedConfirmedAt =
-                    if (mixedFields != null) {
-                        snapshot.explicitConfirmedAt ?: abortImportSpine(
-                            ImportCandidateDecisionResult.Rejected(
-                                SpineDiagnostics.candidateIncomplete(snapshot.candidateId),
-                            ),
-                        )
-                    } else {
-                        null
-                    }
-                // The schema permits `valid_incomplete` sources with NULL facts; a route can then
-                // make such a candidate confirmable without the facts a formal transaction needs.
-                // That is insufficient decision data, not a reference fault, so it rejects typed
-                // before any id is allocated and outside the factory try/catch. The claim rolls
-                // back and the request id stays reusable.
-                val amountMinor = source.amount_minor
-                val currencyCode = source.currency_code
-                val currencyPrecision = source.currency_precision
-                val occurredAt = source.occurred_at
-                val directionToken = source.direction_token
-                if (amountMinor == null ||
-                    currencyCode == null ||
-                    currencyPrecision == null ||
-                    occurredAt == null ||
-                    directionToken == null
-                ) {
-                    abortImportSpine(
-                        ImportCandidateDecisionResult.Rejected(
-                            SpineDiagnostics.candidateIncomplete(snapshot.candidateId),
-                        ),
-                    )
-                }
-                // D-372 batch 2c: a routed confirmation reuses the append gate's fact rules on
-                // the RAW Long precision (a direct INSERT with 4294967298 would otherwise truncate
-                // to 2), positive amount, valid currency/time and actual in/out direction. Kept
-                // AFTER the legacy missing-facts diagnostic so a NULL-fact seed keeps
-                // SPINE_CANDIDATE_INCOMPLETE, and before any ID is allocated.
-                if (route != null &&
-                    !importRouteFactsValid(
-                        amountMinor = source.amount_minor,
-                        currencyCode = source.currency_code,
-                        currencyPrecision = source.currency_precision,
-                        occurredAt = source.occurred_at,
-                        directionToken = source.direction_token,
-                    )
-                ) {
-                    abortImportSpine(
-                        ImportCandidateDecisionResult.Rejected(
-                            SpineDiagnostics.routeShapeInvalid(snapshot.candidateId),
-                        ),
-                    )
-                }
-                // D-372 batch 3: a routed confirmation needs settlement evidence. A generic
-                // refund source proves it through its refund route; every other row through a
-                // positive provider status token. Kept AFTER the legacy missing-facts diagnostic
-                // so a hand-seeded route on a NULL-fact source keeps its existing
-                // SPINE_CANDIDATE_INCOMPLETE answer.
-                if (route != null &&
-                    !importRouteSettlementProven(
-                        route.route_kind?.let { ImportRouteKind.fromStorage(it) },
-                        candidateKind,
-                        source.status_token,
-                        source.funding_rule_id,
-                    )
-                ) {
-                    abortImportSpine(
-                        ImportCandidateDecisionResult.Rejected(
-                            SpineDiagnostics.routeNotAuthorized(snapshot.candidateId),
-                        ),
-                    )
-                }
-                // D-372 batch 3 C1: BOTH refund routes are re-validated at confirmation through
-                // the SAME transaction-bound business preview the append gate used. A linked route
-                // must still be Linked on the same original/category (the capacity total, the
-                // original's shape and the exact precision are re-derived here); a fallback route
-                // must still be Unlinked — if a unique relation appeared or the relation read
-                // failed after the append, the fallback is refused instead of formalizing an
-                // unproven income. Everything runs before any ID allocation, so a rejection has
-                // zero formal effect and the claim rolls back.
-                val routeKind = route?.route_kind?.let { ImportRouteKind.fromStorage(it) }
-                var authorizedOriginal: com.unifiedledger.domain.TransactionId? = null
-                if (routeKind == ImportRouteKind.REFUND_RECEIPT || routeKind == ImportRouteKind.REFUND_FALLBACK_INCOME) {
-                    val preview = refundRouting.readForCandidate(identity.ledgerId, snapshot.candidateId)
-                    when (routeKind) {
-                        ImportRouteKind.REFUND_RECEIPT -> {
-                            val linked = preview as? ImportRefundRouting.Linked
-                            val ordinaryFields = decisionFields as? ImportConfirmDecisionFields.OrdinaryFlow
-                            if (linked == null ||
-                                route?.original_transaction_id != linked.originalTransactionId ||
-                                ordinaryFields == null ||
-                                ordinaryFields.categoryId.value != linked.categoryId
-                            ) {
-                                abortImportSpine(
-                                    ImportCandidateDecisionResult.Rejected(
-                                        SpineDiagnostics.routeNotAuthorized(snapshot.candidateId),
-                                    ),
-                                )
-                            }
-                            val destination = ordinaryFields.fundingAccountId
-                            val expectedCurrency =
-                                refundRouting.linkedRefundDestinationCurrency(identity.ledgerId, linked.originalTransactionId, destination.value)
-                            val refundAccount = catalog.accounts.firstOrNull { it.ledgerId == identity.ledgerId && it.id == destination }
-                            if (expectedCurrency == null || refundAccount == null || refundAccount.currency != expectedCurrency || !refundAccount.active) {
-                                abortImportSpine(ImportCandidateDecisionResult.Rejected(SpineDiagnostics.routeNotAuthorized(snapshot.candidateId)))
-                            }
-                            authorizedOriginal = TransactionId(linked.originalTransactionId)
-                        }
-                        ImportRouteKind.REFUND_FALLBACK_INCOME ->
-                            if (preview !is ImportRefundRouting.Unlinked) {
-                                abortImportSpine(
-                                    ImportCandidateDecisionResult.Rejected(
-                                        SpineDiagnostics.routeNotAuthorized(snapshot.candidateId),
-                                    ),
-                                )
-                            }
-                        else -> Unit
-                    }
-                }
-                // D-143 / D-372: ordinary import rows (routed or not) and the explicit refund
-                // fallback may only use a currently active, owned, real ASSET. This runs after the
-                // existing evidence/fact/route/refund diagnostics and before any formal ID or
-                // factory callback; the shared decision reads the persisted catalog inside this
-                // claim transaction (the injected snapshot is never proof). The admission for an
-                // explicit route uses the route error; the no-route ordinary row uses the catalog
-                // reference-integrity error.
-                val ordinaryAccount = (decisionFields as? ImportConfirmDecisionFields.OrdinaryFlow)?.fundingAccountId
-                val admissionApplies =
-                    if (routeKind == null) {
-                        candidateKind == "ordinary_flow"
-                    } else {
-                        routeKind == ImportRouteKind.ORDINARY_EXPENSE ||
-                            routeKind == ImportRouteKind.ORDINARY_INCOME ||
-                            routeKind == ImportRouteKind.REFUND_FALLBACK_INCOME
-                    }
-                if (admissionApplies) {
-                    if (ordinaryAccount == null ||
-                        ordinaryAdmission.decide(
-                            identity.ledgerId,
-                            snapshot.candidateId,
-                            source.source_id,
-                            candidateKind,
-                            source.status_token,
-                            ordinaryAccount.value,
-                            fallback = routeKind == ImportRouteKind.REFUND_FALLBACK_INCOME,
-                        ) == SqlDelightImportOrdinaryAdmission.Decision.REJECTED
-                    ) {
-                        abortImportSpine(
-                            ImportCandidateDecisionResult.Rejected(
-                                if (routeKind == null) {
-                                    SpineDiagnostics.referenceIntegrityViolation(snapshot.candidateId)
-                                } else {
-                                    SpineDiagnostics.routeNotAuthorized(snapshot.candidateId)
-                                },
-                            ),
-                        )
-                    }
-                }
-                // D-372 batch 3 C1: the legacy credit-refund confirmation consumes the SAME
-                // effective total as the linked route. The original must be effective and carry
-                // exactly one positive expense-account leg on its current version; that leg's
-                // amount/currency/precision are the structural cap, and the source amount is
-                // normalized exactly to that precision (an exact scale difference is
-                // representable). Every failure is typed and leaves zero formal effect.
-                val creditRefundFields = decisionFields as? ImportConfirmDecisionFields.CreditExpenseRefundFlow
-                if (route == null && creditRefundFields != null) {
-                    val originalTransactionId = creditRefundFields.originalTransactionId.value
-                    val effective =
-                        database.ledgerQueries
-                            .transactionEffectiveState(identity.ledgerId.value, originalTransactionId)
-                            .executeAsOneOrNull()
-                    if (effective != 1L) {
-                        abortImportSpine(
-                            ImportCandidateDecisionResult.Rejected(
-                                SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
-                            ),
-                        )
-                    }
-                    val originalPostings =
-                        database.ledgerQueries
-                            .currentVersionPostingsForTransaction(identity.ledgerId.value, originalTransactionId)
-                            .executeAsList()
-                    val expenseLegs =
-                        originalPostings.filter { posting ->
-                            val amount = posting.amount_minor
-                            amount != null &&
-                                amount > 0L &&
-                                catalog.accounts.any { account ->
-                                    account.ledgerId == identity.ledgerId &&
-                                        account.id.value == posting.account_id &&
-                                        account.kind == com.unifiedledger.domain.AccountKind.EXPENSE
-                                }
-                        }
-                    val expenseLeg =
-                        expenseLegs.singleOrNull()
-                            ?: abortImportSpine(
-                                ImportCandidateDecisionResult.Rejected(
-                                    SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
-                                ),
-                            )
-                    val capCurrency =
-                        expenseLeg.currency_code
-                            ?: abortImportSpine(
-                                ImportCandidateDecisionResult.Rejected(
-                                    SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
-                                ),
-                            )
-                    val capPrecision =
-                        expenseLeg.currency_precision
-                            ?: abortImportSpine(
-                                ImportCandidateDecisionResult.Rejected(
-                                    SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
-                                ),
-                            )
-                    val capMinor =
-                        expenseLeg.amount_minor
-                            ?: abortImportSpine(
-                                ImportCandidateDecisionResult.Rejected(
-                                    SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
-                                ),
-                            )
-                    if (capCurrency != currencyCode || capPrecision !in 0L..18L || currencyPrecision !in 0L..18L) {
-                        abortImportSpine(
-                            ImportCandidateDecisionResult.Rejected(
-                                SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
-                            ),
-                        )
-                    }
-                    val capUnit =
-                        try {
-                            com.unifiedledger.domain.CurrencyUnit(capCurrency, capPrecision.toInt())
-                        } catch (_: IllegalArgumentException) {
-                            abortImportSpine(
-                                ImportCandidateDecisionResult.Rejected(
-                                    SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
-                                ),
-                            )
-                        }
-                    val normalized =
-                        com.unifiedledger.application.normalizeImportSourceMinorForCapacity(
-                            amountMinor,
-                            currencyPrecision.toInt(),
-                            capUnit,
-                        ) ?: abortImportSpine(
-                            ImportCandidateDecisionResult.Rejected(
-                                SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
-                            ),
-                        )
-                    val available =
-                        when (
-                            val capacity =
-                                effectiveRefunds.remainingCapacity(
-                                    identity.ledgerId,
-                                    com.unifiedledger.domain.TransactionId(originalTransactionId),
-                                    Money.ofMinor(capMinor, capUnit),
-                                )
-                        ) {
-                            is EffectiveRefundCapacityResult.Available -> capacity.remaining.minorUnits
-                            is EffectiveRefundCapacityResult.Exceeded ->
-                                abortImportSpine(
-                                    ImportCandidateDecisionResult.Rejected(
-                                        SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
-                                    ),
-                                )
-                            is EffectiveRefundCapacityResult.Rejected ->
-                                abortImportSpine(
-                                    ImportCandidateDecisionResult.Rejected(
-                                        SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
-                                    ),
-                                )
-                        }
-                    if (normalized <= 0L || normalized > available) {
-                        abortImportSpine(
-                            ImportCandidateDecisionResult.Rejected(
-                                SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
-                            ),
-                        )
-                    }
-                }
-                val resolved =
-                    ImportResolvedSourceFacts(
-                        amountMinor = amountMinor,
-                        currencyCode = currencyCode,
-                        currencyPrecision = currencyPrecision.toInt(),
-                        occurredAt = occurredAt,
-                        directionToken = directionToken,
-                        statusToken = source.status_token,
-                    )
-                val input =
-                    ImportCandidateFormalizationInput(
-                        ledgerId = identity.ledgerId,
-                        resolved = resolved,
-                        decisionFields = decisionFields,
-                        authorizedOriginalTransactionId = authorizedOriginal,
-                        displayNote =
-                            snapshot.displayNote ?: buildImportDisplayNote(
-                                ImportReadableFields(
-                                    counterpartyText = source.counterparty_text,
-                                    itemText = source.item_text,
-                                    remarkText = source.remark_text,
-                                ),
-                            ),
-                    )
-                val allocatedIds = allocateIds()
-                // Shape gate (spec 4.2 / T-54; D-108 section 4.2): allocated posting IDs
-                // must match the kind's frozen count (3 for mixed_payment, 2 otherwise);
-                // otherwise reject before the factory runs at all (factory zero-call).
-                // A route decides the shape, and both confirmable route shapes are two-posting
-                // shapes (ordinary expense/income and account transfer); a count that disagrees
-                // means the caller's ID source does not match the shape the route authorized, so
-                // the rejection names that shape mismatch rather than a reference fault.
-                val expectedPostingCount = if (mixedFields != null) 3 else 2
-                if (allocatedIds.formalIds.postingIds.size != expectedPostingCount) {
-                    abortImportSpine(
-                        ImportCandidateDecisionResult.Rejected(
-                            if (route != null) {
-                                SpineDiagnostics.decisionKindMismatch(snapshot.candidateId)
-                            } else {
-                                SpineDiagnostics.referenceIntegrityViolation(snapshot.candidateId)
-                            },
-                        ),
-                    )
-                }
-                val formalization =
-                    try {
-                        createFormalTransaction(input, allocatedIds)
-                    } catch (_: RuntimeException) {
-                        abortImportSpine(
-                            ImportCandidateDecisionResult.Rejected(
-                                SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
-                            ),
-                        )
-                    }
-                val created =
-                    when (val result = formalization) {
-                        is DomainResult.Success -> result.value
-                        is DomainResult.Failure ->
-                            abortImportSpine(
-                                ImportCandidateDecisionResult.Rejected(
-                                    SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
-                                ),
-                            )
-                    }
-                when (val validation = validateImportFormalBindingAgainstCatalog(input, allocatedIds, created, catalog)) {
-                    is DomainResult.Success -> Unit
-                    // Binding failure reuses SPINE_REFERENCE_INTEGRITY_VIOLATION (spec 4.2):
-                    // the returned graph is not bound to the same immutable input/allocated IDs.
-                    is DomainResult.Failure ->
-                        abortImportSpine(
-                            ImportCandidateDecisionResult.Rejected(
-                                SpineDiagnostics.referenceIntegrityViolation(snapshot.candidateId),
-                            ),
-                        )
-                }
-                materializeEvidenceProjectionWithinConfirm(
+                completeImportConfirm(
                     identity = identity,
-                    evidenceId = projectionEvidenceId,
-                    resolved = resolved,
-                    decisionFields = decisionFields,
-                    postings = created.transaction.currentPostings(),
-                    candidateId = snapshot.candidateId,
-                    materializedAt = snapshot.explicitConfirmedAt ?: resolved.occurredAt,
-                )
-                failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_PROJECTION_MATERIALIZE)
-                persistFormal(created.transaction)
-                failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_PERSIST_FORMAL)
-                // P4-06 slice 2 (D-108 section 4.3): legs first, then the head row — the
-                // head INSERT fires the completeness trigger; group_id derives from the
-                // transaction id (no new id source, no Clock, no randomness).
-                if (mixedFields != null) {
-                    // The source row remains raw, but the formal expense posting is already
-                    // expressed in the target account precision. Persist that normalized
-                    // total alongside legs, which are frozen as target minor units by D-108.
-                    val normalizedTotalMinor =
-                        created.transaction.postingSets
-                            .singleOrNull()
-                            ?.postings
-                            ?.firstOrNull()
-                            ?.amount
-                            ?.minorUnits
-                            ?: abortImportSpine(
-                                ImportCandidateDecisionResult.Rejected(
-                                    SpineDiagnostics.referenceIntegrityViolation(snapshot.candidateId),
-                                ),
-                            )
-                    val groupId = "group-" + created.transaction.transaction.id.value
-                    database.ledgerQueries.insertMixedPaymentGroupLeg(
-                        ledger_id = identity.ledgerId.value,
-                        group_id = groupId,
-                        leg_index = 1L,
-                        leg_class = "asset",
-                        account_id = mixedFields.assetAccountId.value,
-                        amount_minor = mixedFields.assetLegMinor!!,
-                    )
-                    failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_MIXED_ASSET_LEG)
-                    database.ledgerQueries.insertMixedPaymentGroupLeg(
-                        ledger_id = identity.ledgerId.value,
-                        group_id = groupId,
-                        leg_index = 2L,
-                        leg_class = "liability",
-                        account_id = mixedFields.creditLiabilityAccountId.value,
-                        amount_minor = mixedFields.creditLegMinor!!,
-                    )
-                    failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_MIXED_CREDIT_LEG)
-                    database.ledgerQueries.insertMixedPaymentGroup(
-                        ledger_id = identity.ledgerId.value,
-                        group_id = groupId,
-                        candidate_id = snapshot.candidateId.value,
-                        transaction_id = created.transaction.transaction.id.value,
-                        request_id = identity.requestId.value,
-                        total_minor = normalizedTotalMinor,
-                        generated_at =
-                            mixedConfirmedAt ?: abortImportSpine(
-                                ImportCandidateDecisionResult.Rejected(
-                                    SpineDiagnostics.candidateIncomplete(snapshot.candidateId),
-                                ),
-                            ),
-                    )
-                    failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_MIXED_GROUP)
-                }
-                failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_FORMAL)
-                val categoryId: String? =
-                    when (decisionFields) {
-                        is ImportConfirmDecisionFields.OrdinaryFlow -> decisionFields.categoryId.value
-                        is ImportConfirmDecisionFields.CreditExpenseFlow -> decisionFields.categoryId.value
-                        is ImportConfirmDecisionFields.CreditExpenseRefundFlow -> decisionFields.categoryId.value
-                        is ImportConfirmDecisionFields.MixedPaymentFlow -> decisionFields.categoryId.value
-                        else -> null
-                    }
-                val fundingAccountId: String? = (decisionFields as? ImportConfirmDecisionFields.OrdinaryFlow)?.fundingAccountId?.value
-                val fromAccountId: String? = (decisionFields as? ImportConfirmDecisionFields.TransferFlow)?.fromAccountId?.value
-                val toAccountId: String? = (decisionFields as? ImportConfirmDecisionFields.TransferFlow)?.toAccountId?.value
-                // P4-06 slice 1 (D-107 section 3.3): the three credit decision shapes.
-                // The credit-liability account is shared by all three; the refund variant
-                // additionally snapshots the original transaction id (FK-enforced).
-                // P4-06 slice 2 (D-108 section 4.3): the mixed shape joins both whens and
-                // snapshots its two leg amounts (non-null: the leg gate ran first).
-                val creditLiabilityAccountId: String? =
-                    when (decisionFields) {
-                        is ImportConfirmDecisionFields.CreditExpenseFlow -> decisionFields.creditLiabilityAccountId.value
-                        is ImportConfirmDecisionFields.CreditExpenseRefundFlow -> decisionFields.creditLiabilityAccountId.value
-                        is ImportConfirmDecisionFields.CreditRepaymentFlow -> decisionFields.creditLiabilityAccountId.value
-                        is ImportConfirmDecisionFields.MixedPaymentFlow -> decisionFields.creditLiabilityAccountId.value
-                        else -> null
-                    }
-                val creditAssetAccountId: String? =
-                    (decisionFields as? ImportConfirmDecisionFields.CreditRepaymentFlow)?.assetAccountId?.value
-                        ?: (decisionFields as? ImportConfirmDecisionFields.MixedPaymentFlow)?.assetAccountId?.value
-                val originalTransactionId: String? =
-                    (decisionFields as? ImportConfirmDecisionFields.CreditExpenseRefundFlow)?.originalTransactionId?.value
-                val assetLegMinor: Long? = (decisionFields as? ImportConfirmDecisionFields.MixedPaymentFlow)?.assetLegMinor
-                val creditLegMinor: Long? = (decisionFields as? ImportConfirmDecisionFields.MixedPaymentFlow)?.creditLegMinor
-                database.ledgerQueries.insertImportDecisionSnapshot(
-                    ledger_id = identity.ledgerId.value,
-                    request_id = identity.requestId.value,
-                    decision = "confirm",
-                    candidate_id = snapshot.candidateId.value,
-                    expected_content_hash = snapshot.expectedContentHash,
-                    category_id = categoryId,
-                    funding_account_id = fundingAccountId,
-                    from_account_id = fromAccountId,
-                    to_account_id = toAccountId,
-                    credit_liability_account_id = creditLiabilityAccountId,
-                    asset_account_id = creditAssetAccountId,
-                    original_transaction_id = originalTransactionId,
-                    asset_leg_minor = assetLegMinor,
-                    credit_leg_minor = creditLegMinor,
-                    explicit_confirmed_at = snapshot.explicitConfirmedAt,
-                    // D-372: the authorizing revision, so a replay can tell which route decision
-                    // this confirmation came from. 0 keeps the legacy single-route shape, which is
-                    // exactly the no-route path (and a confirmation is only reachable with a route
-                    // for the legacy `incomplete` state).
-                    route_sequence = route?.sequence ?: 0L,
-                )
-                failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_DECISION_SNAPSHOT)
-                val sequence =
-                    database.ledgerQueries
-                        .selectImportCandidateLatestSequence(
-                            identity.ledgerId.value,
-                            snapshot.candidateId.value,
-                        ).executeAsOne() + 1L
-                database.ledgerQueries.insertImportStatusHistory(
-                    ledger_id = identity.ledgerId.value,
-                    candidate_id = snapshot.candidateId.value,
-                    sequence = sequence,
-                    status_id = created.statusHistoryId.value,
-                    status = "confirmed",
-                    request_id = identity.requestId.value,
-                    operation_class = "creation",
-                )
-                failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_STATUS_HISTORY)
-                database.ledgerQueries.insertImportConfirmation(
-                    ledger_id = identity.ledgerId.value,
-                    confirmation_id = created.confirmationId.value,
-                    request_id = identity.requestId.value,
-                    candidate_id = snapshot.candidateId.value,
-                    status_id = created.statusHistoryId.value,
-                    transaction_id = created.transaction.transaction.id.value,
-                    operation_class = "creation",
-                    confirmed_at = snapshot.explicitConfirmedAt,
-                )
-                failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_CONFIRMATION)
-                database.ledgerQueries.insertImportReceipt(
-                    ledger_id = identity.ledgerId.value,
-                    request_id = identity.requestId.value,
-                    outcome = "accepted",
-                    source_id = null,
-                    evidence_id = null,
-                    candidate_id = snapshot.candidateId.value,
-                    confirmation_id = created.confirmationId.value,
-                    transaction_id = created.transaction.transaction.id.value,
-                )
-                failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_RECEIPT)
-                ImportCandidateDecisionResult.Accepted(
-                    receipt =
-                        ImportReceipt(
-                            requestId = identity.requestId,
-                            sourceId = null,
-                            evidenceId = null,
-                            candidateId = snapshot.candidateId,
-                            confirmationId = created.confirmationId,
-                            transactionId = created.transaction.transaction.id,
-                        ),
-                    returnedIds =
-                        listOf(
-                            ImportReturnedId(ImportReturnedIdKind.CONFIRMATION, created.confirmationId.value),
-                            ImportReturnedId(ImportReturnedIdKind.TRANSACTION, created.transaction.transaction.id.value),
-                        ),
+                    snapshot = snapshot,
+                    prepared = prepared,
+                    pendingRecurringClaim = pendingRecurringClaim,
+                    allocateIds = allocateIds,
+                    catalog = catalog,
+                    createFormalTransaction = createFormalTransaction,
                 )
             }
         }
     }
+
+    private fun claimImportRecurringBillOccurrence(
+        identity: ImportRequestIdentity,
+        snapshot: ImportCandidateDecisionSnapshot,
+    ): PendingImportRecurringClaim? {
+        val recurringBillStore = SqlDelightRecurringBillStore(database)
+        val candidate =
+            recurringBillStore.loadAcceptedMatchCandidateForImport(identity.ledgerId, snapshot.candidateId.value)
+                ?: return null
+        val occurrence =
+            recurringBillStore.loadOccurrenceByKeyValue(candidate.ledgerId, candidate.planId, candidate.occurrenceKey)
+                ?: abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.recurringBillClaimConflict(snapshot.candidateId),
+                    ),
+                )
+        val claimId = recurringBillImportClaimId(identity.requestId)
+        val claimedAt = snapshot.explicitConfirmedAt ?: occurrence.createdAt.toString()
+        val outcome =
+            recurringBillStore.claimRecurringBillOccurrenceAt(
+                ledgerId = identity.ledgerId,
+                planId = candidate.planId,
+                occurrenceKey = occurrence.key,
+                claimantKind = com.unifiedledger.application.RecurringBillOccurrenceClaimantKind.IMPORT,
+                requestId = identity.requestId.value,
+                claimId = claimId,
+                claimedAt = claimedAt,
+                autoPostGuard = null,
+            )
+        if (outcome !is RecurringBillOccurrenceClaimOutcome.Claimed) {
+            abortImportSpine(
+                ImportCandidateDecisionResult.Rejected(
+                    SpineDiagnostics.recurringBillClaimConflict(snapshot.candidateId),
+                ),
+            )
+        }
+        val claimRef =
+            RecurringBillOccurrenceClaimRef(
+                planId = candidate.planId,
+                occurrenceKey = occurrence.key,
+                claimantKind = com.unifiedledger.application.RecurringBillOccurrenceClaimantKind.IMPORT,
+                claimId = claimId,
+                matchCandidateId = candidate.candidateId,
+            )
+        return PendingImportRecurringClaim(claimRef = claimRef, settledAt = claimedAt)
+    }
+
+    private fun validateImportConfirmRoute(
+        identity: ImportRequestIdentity,
+        snapshot: ImportCandidateDecisionSnapshot,
+        catalog: com.unifiedledger.domain.LedgerCatalog,
+    ): ImportConfirmRouteContext {
+        if (snapshot.decision != ImportCandidateDecision.CONFIRM || snapshot.confirmDecisionFields == null) {
+            abortImportSpine(
+                ImportCandidateDecisionResult.Rejected(
+                    SpineDiagnostics.referenceIntegrityViolation(snapshot.candidateId),
+                ),
+            )
+        }
+        val state =
+            database.ledgerQueries
+                .selectImportCandidateCurrentStatus(
+                    identity.ledgerId.value,
+                    snapshot.candidateId.value,
+                ).executeAsOneOrNull()
+                ?: abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.candidateNotFound(snapshot.candidateId),
+                    ),
+                )
+        // D-372: a stored route revision is the authoritative decision for this candidate,
+        // including the legacy `incomplete` state it repairs. Without a route the frozen
+        // gates below stay exactly as they were.
+        val route =
+            database.ledgerQueries
+                .selectImportLatestRouteRevision(
+                    identity.ledgerId.value,
+                    snapshot.candidateId.value,
+                ).executeAsOneOrNull()
+        when (state.status) {
+            "incomplete" ->
+                if (route == null) {
+                    abortImportSpine(
+                        ImportCandidateDecisionResult.Rejected(
+                            SpineDiagnostics.candidateIncomplete(snapshot.candidateId),
+                        ),
+                    )
+                }
+            "pending_confirmation" -> Unit
+            else ->
+                abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.candidateNotPending(snapshot.candidateId),
+                    ),
+                )
+        }
+        // The caller authorized one specific revision; a newer stored route means it
+        // authorized a decision that is no longer current. A route the caller did not name
+        // is equally unverifiable, so a null sequence with a route present fails closed
+        // instead of skipping the check. The comparison is symmetric: an absent route means
+        // the only correct sequence is 0, the legacy single-route shape both the snapshot
+        // and the replay equivalence already read a null as, so a caller that names a
+        // non-zero sequence without a route cannot be accepted and then conflict against
+        // the 0 that was stored.
+        val requestedSequence = snapshot.routeSequence ?: 0
+        if (requestedSequence != (route?.sequence?.toInt() ?: 0)) {
+            abortImportSpine(
+                ImportCandidateDecisionResult.Rejected(
+                    SpineDiagnostics.routeSequenceStale(snapshot.candidateId),
+                ),
+            )
+        }
+        // Kind gate: check candidate_kind against decision fields
+        val candidateKind = state.candidate_kind
+        val decisionFields = snapshot.confirmDecisionFields!!
+        // With a route the candidate kind no longer decides the shape: the route does, and
+        // the request must carry exactly that shape.
+        if (route != null) {
+            val routeKind = ImportRouteKind.fromStorage(route.route_kind)
+            val shape =
+                routeKind?.let {
+                    importRouteDecisionShape(
+                        it,
+                        route.category_id,
+                        route.funding_account_id,
+                        route.from_account_id,
+                        route.to_account_id,
+                        route.original_transaction_id,
+                    )
+                } ?: abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.routeNotAuthorized(snapshot.candidateId),
+                    ),
+                )
+            val matchesRoute =
+                when (shape) {
+                    is ImportRouteDecisionShape.Ordinary ->
+                        decisionFields is ImportConfirmDecisionFields.OrdinaryFlow &&
+                            decisionFields.categoryId.value == shape.categoryId.value &&
+                            decisionFields.fundingAccountId.value == shape.fundingAccountId.value
+                    is ImportRouteDecisionShape.Transfer ->
+                        decisionFields is ImportConfirmDecisionFields.TransferFlow &&
+                            decisionFields.fromAccountId.value == shape.fromAccountId.value &&
+                            decisionFields.toAccountId.value == shape.toAccountId.value
+                    // D-372 batch 3 C1: the caller carries the destination account; the
+                    // inherited category is verified against the derived original later.
+                    is ImportRouteDecisionShape.Refund ->
+                        decisionFields is ImportConfirmDecisionFields.OrdinaryFlow &&
+                            decisionFields.fundingAccountId.value == shape.destinationAccountId.value
+                }
+            if (!matchesRoute) {
+                abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.decisionKindMismatch(snapshot.candidateId),
+                    ),
+                )
+            }
+        }
+        // P4-06 slice 1 (D-107 section 3.3): the credit kinds gate on candidate kind
+        // + profile variant. The slice-1 mixed_payment structural defense is lifted
+        // by D-108 and replaced by the positive gate in the kind when below.
+        if (route == null && candidateKind == "credit_expense") {
+            val profile =
+                database.ledgerQueries
+                    .selectImportCandidatePaymentProfile(
+                        identity.ledgerId.value,
+                        snapshot.candidateId.value,
+                    ).executeAsOneOrNull()
+            val fieldsMatch =
+                when (profile?.variant) {
+                    "credit_expense_direct" -> decisionFields is ImportConfirmDecisionFields.CreditExpenseFlow
+                    "credit_expense_refund" -> decisionFields is ImportConfirmDecisionFields.CreditExpenseRefundFlow
+                    else -> false
+                }
+            if (!fieldsMatch) {
+                abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.decisionKindMismatch(snapshot.candidateId),
+                    ),
+                )
+            }
+        }
+        when {
+            route == null && candidateKind == "transfer_flow_missing_leg" ->
+                abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.transferNotConfirmable(snapshot.candidateId),
+                    ),
+                )
+            route == null && candidateKind == "ordinary_flow" && decisionFields !is ImportConfirmDecisionFields.OrdinaryFlow ->
+                abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.decisionKindMismatch(snapshot.candidateId),
+                    ),
+                )
+            route == null && candidateKind == "transfer_flow" && decisionFields !is ImportConfirmDecisionFields.TransferFlow ->
+                abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.decisionKindMismatch(snapshot.candidateId),
+                    ),
+                )
+            route == null && candidateKind == "credit_repayment" && decisionFields !is ImportConfirmDecisionFields.CreditRepaymentFlow ->
+                abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.decisionKindMismatch(snapshot.candidateId),
+                    ),
+                )
+            route == null && candidateKind == "mixed_payment" && decisionFields !is ImportConfirmDecisionFields.MixedPaymentFlow ->
+                abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.decisionKindMismatch(snapshot.candidateId),
+                    ),
+                )
+        }
+        val source =
+            database.ledgerQueries
+                .selectImportSourceForCandidate(
+                    identity.ledgerId.value,
+                    snapshot.candidateId.value,
+                ).executeAsOneOrNull()
+                ?: abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.referenceIntegrityViolation(snapshot.candidateId),
+                    ),
+                )
+        // D-372 batch 2c: the credit and mixed funding shapes (and a no-funds source) are not
+        // expressible by a route, so no stored revision may authorize them — including a
+        // seeded revision that never passed the append gate. Refused before any id is
+        // allocated, so the attempt has zero formal effect and zero formal IDs.
+        if (route != null &&
+            (
+                candidateKind in IMPORT_ROUTE_NOT_AUTHORIZED_CANDIDATE_KINDS ||
+                    importRouteFundingNotAuthorized(source.funding_state)
+            )
+        ) {
+            abortImportSpine(
+                ImportCandidateDecisionResult.Rejected(
+                    SpineDiagnostics.routeNotAuthorized(snapshot.candidateId),
+                ),
+            )
+        }
+        if (snapshot.expectedContentHash != source.content_hash) {
+            abortImportSpine(
+                ImportCandidateDecisionResult.Rejected(
+                    SpineDiagnostics.staleFingerprint(snapshot.candidateId),
+                ),
+            )
+        }
+        // D-372 batch 3 bidirectional refund gate, repeated on the confirm path (a seeded
+        // revision never passed the append gate). Only a parser-proven generic refund
+        // income source may use a refund route, and only via its own fixed funding-rule
+        // provenance; the credit-refund variant and a legacy raw `refund_settled` row are
+        // never unlocked by the token alone.
+        if (importRefundRouteGateViolated(
+                route?.route_kind?.let { ImportRouteKind.fromStorage(it) },
+                candidateKind,
+                source.status_token,
+                source.funding_rule_id,
+            )
+        ) {
+            abortImportSpine(
+                ImportCandidateDecisionResult.Rejected(
+                    SpineDiagnostics.routeNotAuthorized(snapshot.candidateId),
+                ),
+            )
+        }
+        // D-372 item 2: the ledger effect follows the row's actual direction. The store's
+        // append gate already refuses a contradicting kind, but a route row can also be
+        // seeded without passing through it, so the confirm gate repeats the comparison;
+        // a kind that asserts nothing (a transfer) and the null token are handled by the
+        // predicate itself.
+        if (importRouteDirectionMismatch(route?.route_kind?.let { ImportRouteKind.fromStorage(it) }, source.direction_token)) {
+            abortImportSpine(
+                ImportCandidateDecisionResult.Rejected(
+                    SpineDiagnostics.routeDirectionMismatch(snapshot.candidateId),
+                ),
+            )
+        }
+        // P4-07 is a narrow formalization gate: only the subject source's latest
+        // CONFIRMED_DUPLICATE review blocks confirmation. No formal IDs or factory
+        // callback may be consumed on this path.
+        if (database.ledgerQueries
+                .hasConfirmedDuplicateForSource(
+                    identity.ledgerId.value,
+                    source.source_id,
+                ).executeAsOne()
+        ) {
+            abortImportSpine(
+                ImportCandidateDecisionResult.Rejected(
+                    SpineDiagnostics.duplicateNotConfirmable(snapshot.candidateId),
+                ),
+            )
+        }
+        val evidenceForProjection =
+            database.ledgerQueries
+                .selectImportEvidenceForSource(
+                    identity.ledgerId.value,
+                    source.source_id,
+                ).executeAsOneOrNull()
+        if (evidenceForProjection == null) {
+            abortImportSpine(
+                ImportCandidateDecisionResult.Rejected(
+                    SpineDiagnostics.referenceIntegrityViolation(snapshot.candidateId),
+                ),
+            )
+        }
+        val projectionEvidenceId = evidenceForProjection
+        // P8-01a spec section 2.7 double-booking guard (D-308 item 4): an evidence already
+        // used to reconcile an existing posting must never also create a formal transaction,
+        // so the confirmation is refused in the same precondition chain as the duplicate
+        // gate — before any id is allocated, before the factory runs, and before any
+        // candidate status row is appended. The claim rolls back with it.
+        if (database.ledgerQueries
+                .selectP408ActiveLinksForEvidence(
+                    identity.ledgerId.value,
+                    projectionEvidenceId,
+                ).executeAsList()
+                .isNotEmpty()
+        ) {
+            abortImportSpine(
+                ImportCandidateDecisionResult.Rejected(
+                    SpineDiagnostics.evidenceAlreadyReconciled(snapshot.candidateId),
+                ),
+            )
+        }
+        // P4-06 slice 2 (D-108 section 4.2): leg amounts are decision data; a null
+        // leg is insufficient decision data (not a candidate state) — reject with
+        // zero writes, the claim rolls back and stays retryable.
+        val mixedFields = decisionFields as? ImportConfirmDecisionFields.MixedPaymentFlow
+        if (mixedFields != null &&
+            (mixedFields.assetLegMinor == null || mixedFields.creditLegMinor == null)
+        ) {
+            abortImportSpine(
+                ImportCandidateDecisionResult.Rejected(
+                    SpineDiagnostics.candidateIncomplete(snapshot.candidateId),
+                ),
+            )
+        }
+        // A mixed group has a required provenance timestamp. Reject incomplete
+        // decision data before allocating IDs or invoking the formal factory; the
+        // claim therefore rolls back and the candidate remains retryable.
+        val mixedConfirmedAt =
+            if (mixedFields != null) {
+                snapshot.explicitConfirmedAt ?: abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.candidateIncomplete(snapshot.candidateId),
+                    ),
+                )
+            } else {
+                null
+            }
+        // The schema permits `valid_incomplete` sources with NULL facts; a route can then
+        // make such a candidate confirmable without the facts a formal transaction needs.
+        // That is insufficient decision data, not a reference fault, so it rejects typed
+        // before any id is allocated and outside the factory try/catch. The claim rolls
+        // back and the request id stays reusable.
+        val amountMinor = source.amount_minor
+        val currencyCode = source.currency_code
+        val currencyPrecision = source.currency_precision
+        val occurredAt = source.occurred_at
+        val directionToken = source.direction_token
+        if (amountMinor == null ||
+            currencyCode == null ||
+            currencyPrecision == null ||
+            occurredAt == null ||
+            directionToken == null
+        ) {
+            abortImportSpine(
+                ImportCandidateDecisionResult.Rejected(
+                    SpineDiagnostics.candidateIncomplete(snapshot.candidateId),
+                ),
+            )
+        }
+        // D-372 batch 2c: a routed confirmation reuses the append gate's fact rules on
+        // the RAW Long precision (a direct INSERT with 4294967298 would otherwise truncate
+        // to 2), positive amount, valid currency/time and actual in/out direction. Kept
+        // AFTER the legacy missing-facts diagnostic so a NULL-fact seed keeps
+        // SPINE_CANDIDATE_INCOMPLETE, and before any ID is allocated.
+        if (route != null &&
+            !importRouteFactsValid(
+                amountMinor = source.amount_minor,
+                currencyCode = source.currency_code,
+                currencyPrecision = source.currency_precision,
+                occurredAt = source.occurred_at,
+                directionToken = source.direction_token,
+            )
+        ) {
+            abortImportSpine(
+                ImportCandidateDecisionResult.Rejected(
+                    SpineDiagnostics.routeShapeInvalid(snapshot.candidateId),
+                ),
+            )
+        }
+        // D-372 batch 3: a routed confirmation needs settlement evidence. A generic
+        // refund source proves it through its refund route; every other row through a
+        // positive provider status token. Kept AFTER the legacy missing-facts diagnostic
+        // so a hand-seeded route on a NULL-fact source keeps its existing
+        // SPINE_CANDIDATE_INCOMPLETE answer.
+        if (route != null &&
+            !importRouteSettlementProven(
+                route.route_kind?.let { ImportRouteKind.fromStorage(it) },
+                candidateKind,
+                source.status_token,
+                source.funding_rule_id,
+            )
+        ) {
+            abortImportSpine(
+                ImportCandidateDecisionResult.Rejected(
+                    SpineDiagnostics.routeNotAuthorized(snapshot.candidateId),
+                ),
+            )
+        }
+        // D-372 batch 3 C1: BOTH refund routes are re-validated at confirmation through
+        // the SAME transaction-bound business preview the append gate used. A linked route
+        // must still be Linked on the same original/category (the capacity total, the
+        // original's shape and the exact precision are re-derived here); a fallback route
+        // must still be Unlinked — if a unique relation appeared or the relation read
+        // failed after the append, the fallback is refused instead of formalizing an
+        // unproven income. Everything runs before any ID allocation, so a rejection has
+        // zero formal effect and the claim rolls back.
+        val routeKind = route?.route_kind?.let { ImportRouteKind.fromStorage(it) }
+        var authorizedOriginal: com.unifiedledger.domain.TransactionId? = null
+        if (routeKind == ImportRouteKind.REFUND_RECEIPT || routeKind == ImportRouteKind.REFUND_FALLBACK_INCOME) {
+            val preview = refundRouting.readForCandidate(identity.ledgerId, snapshot.candidateId)
+            when (routeKind) {
+                ImportRouteKind.REFUND_RECEIPT -> {
+                    val linked = preview as? ImportRefundRouting.Linked
+                    val ordinaryFields = decisionFields as? ImportConfirmDecisionFields.OrdinaryFlow
+                    if (linked == null ||
+                        route?.original_transaction_id != linked.originalTransactionId ||
+                        ordinaryFields == null ||
+                        ordinaryFields.categoryId.value != linked.categoryId
+                    ) {
+                        abortImportSpine(
+                            ImportCandidateDecisionResult.Rejected(
+                                SpineDiagnostics.routeNotAuthorized(snapshot.candidateId),
+                            ),
+                        )
+                    }
+                    val destination = ordinaryFields.fundingAccountId
+                    val expectedCurrency =
+                        refundRouting.linkedRefundDestinationCurrency(identity.ledgerId, linked.originalTransactionId, destination.value)
+                    val refundAccount = catalog.accounts.firstOrNull { it.ledgerId == identity.ledgerId && it.id == destination }
+                    if (expectedCurrency == null || refundAccount == null || refundAccount.currency != expectedCurrency || !refundAccount.active) {
+                        abortImportSpine(ImportCandidateDecisionResult.Rejected(SpineDiagnostics.routeNotAuthorized(snapshot.candidateId)))
+                    }
+                    authorizedOriginal = TransactionId(linked.originalTransactionId)
+                }
+                ImportRouteKind.REFUND_FALLBACK_INCOME ->
+                    if (preview !is ImportRefundRouting.Unlinked) {
+                        abortImportSpine(
+                            ImportCandidateDecisionResult.Rejected(
+                                SpineDiagnostics.routeNotAuthorized(snapshot.candidateId),
+                            ),
+                        )
+                    }
+                else -> Unit
+            }
+        }
+        return ImportConfirmRouteContext(
+            hasRoute = route != null,
+            routeSequence = route?.sequence ?: 0L,
+            routeKind = routeKind,
+            candidateKind = candidateKind,
+            decisionFields = decisionFields,
+            sourceId = source.source_id,
+            sourceContentHash = source.content_hash,
+            sourceStatusToken = source.status_token,
+            sourceFundingState = source.funding_state,
+            sourceFundingRuleId = source.funding_rule_id,
+            sourceAmountMinor = source.amount_minor,
+            sourceCurrencyCode = source.currency_code,
+            sourceCurrencyPrecision = source.currency_precision,
+            sourceOccurredAt = source.occurred_at,
+            sourceDirectionToken = source.direction_token,
+            sourceCounterpartyText = source.counterparty_text,
+            sourceItemText = source.item_text,
+            sourceRemarkText = source.remark_text,
+            mixedFields = mixedFields,
+            mixedConfirmedAt = mixedConfirmedAt,
+            projectionEvidenceId = projectionEvidenceId,
+            authorizedOriginal = authorizedOriginal,
+        )
+    }
+
+    private fun validateImportConfirmFactsAndBuildInput(
+        identity: ImportRequestIdentity,
+        snapshot: ImportCandidateDecisionSnapshot,
+        catalog: com.unifiedledger.domain.LedgerCatalog,
+        routeContext: ImportConfirmRouteContext,
+    ): PreparedImportConfirm {
+        val amountMinor =
+            routeContext.sourceAmountMinor
+                ?: abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.candidateIncomplete(snapshot.candidateId),
+                    ),
+                )
+        val currencyCode =
+            routeContext.sourceCurrencyCode
+                ?: abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.candidateIncomplete(snapshot.candidateId),
+                    ),
+                )
+        val currencyPrecision =
+            routeContext.sourceCurrencyPrecision
+                ?: abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.candidateIncomplete(snapshot.candidateId),
+                    ),
+                )
+        val occurredAt =
+            routeContext.sourceOccurredAt
+                ?: abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.candidateIncomplete(snapshot.candidateId),
+                    ),
+                )
+        val directionToken =
+            routeContext.sourceDirectionToken
+                ?: abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.candidateIncomplete(snapshot.candidateId),
+                    ),
+                )
+        // D-143 / D-372: ordinary import rows (routed or not) and the explicit refund
+        // fallback may only use a currently active, owned, real ASSET. This runs after the
+        // existing evidence/fact/route/refund diagnostics and before any formal ID or
+        // factory callback; the shared decision reads the persisted catalog inside this
+        // claim transaction (the injected snapshot is never proof). The admission for an
+        // explicit route uses the route error; the no-route ordinary row uses the catalog
+        // reference-integrity error.
+        val ordinaryAccount = (routeContext.decisionFields as? ImportConfirmDecisionFields.OrdinaryFlow)?.fundingAccountId
+        val admissionApplies =
+            if (routeContext.routeKind == null) {
+                routeContext.candidateKind == "ordinary_flow"
+            } else {
+                routeContext.routeKind == ImportRouteKind.ORDINARY_EXPENSE ||
+                    routeContext.routeKind == ImportRouteKind.ORDINARY_INCOME ||
+                    routeContext.routeKind == ImportRouteKind.REFUND_FALLBACK_INCOME
+            }
+        if (admissionApplies) {
+            if (ordinaryAccount == null ||
+                ordinaryAdmission.decide(
+                    identity.ledgerId,
+                    snapshot.candidateId,
+                    routeContext.sourceId,
+                    routeContext.candidateKind,
+                    routeContext.sourceStatusToken,
+                    ordinaryAccount.value,
+                    fallback = routeContext.routeKind == ImportRouteKind.REFUND_FALLBACK_INCOME,
+                ) == SqlDelightImportOrdinaryAdmission.Decision.REJECTED
+            ) {
+                abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        if (routeContext.routeKind == null) {
+                            SpineDiagnostics.referenceIntegrityViolation(snapshot.candidateId)
+                        } else {
+                            SpineDiagnostics.routeNotAuthorized(snapshot.candidateId)
+                        },
+                    ),
+                )
+            }
+        }
+        // D-372 batch 3 C1: the legacy credit-refund confirmation consumes the SAME
+        // effective total as the linked route. The original must be effective and carry
+        // exactly one positive expense-account leg on its current version; that leg's
+        // amount/currency/precision are the structural cap, and the source amount is
+        // normalized exactly to that precision (an exact scale difference is
+        // representable). Every failure is typed and leaves zero formal effect.
+        val creditRefundFields = routeContext.decisionFields as? ImportConfirmDecisionFields.CreditExpenseRefundFlow
+        if (!routeContext.hasRoute && creditRefundFields != null) {
+            val originalTransactionId = creditRefundFields.originalTransactionId.value
+            val effective =
+                database.ledgerQueries
+                    .transactionEffectiveState(identity.ledgerId.value, originalTransactionId)
+                    .executeAsOneOrNull()
+            if (effective != 1L) {
+                abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
+                    ),
+                )
+            }
+            val originalPostings =
+                database.ledgerQueries
+                    .currentVersionPostingsForTransaction(identity.ledgerId.value, originalTransactionId)
+                    .executeAsList()
+            val expenseLegs =
+                originalPostings.filter { posting ->
+                    val amount = posting.amount_minor
+                    amount != null &&
+                        amount > 0L &&
+                        catalog.accounts.any { account ->
+                            account.ledgerId == identity.ledgerId &&
+                                account.id.value == posting.account_id &&
+                                account.kind == com.unifiedledger.domain.AccountKind.EXPENSE
+                        }
+                }
+            val expenseLeg =
+                expenseLegs.singleOrNull()
+                    ?: abortImportSpine(
+                        ImportCandidateDecisionResult.Rejected(
+                            SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
+                        ),
+                    )
+            val capCurrency =
+                expenseLeg.currency_code
+                    ?: abortImportSpine(
+                        ImportCandidateDecisionResult.Rejected(
+                            SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
+                        ),
+                    )
+            val capPrecision =
+                expenseLeg.currency_precision
+                    ?: abortImportSpine(
+                        ImportCandidateDecisionResult.Rejected(
+                            SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
+                        ),
+                    )
+            val capMinor =
+                expenseLeg.amount_minor
+                    ?: abortImportSpine(
+                        ImportCandidateDecisionResult.Rejected(
+                            SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
+                        ),
+                    )
+            if (capCurrency != currencyCode || capPrecision !in 0L..18L || currencyPrecision !in 0L..18L) {
+                abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
+                    ),
+                )
+            }
+            val capUnit =
+                try {
+                    com.unifiedledger.domain.CurrencyUnit(capCurrency, capPrecision.toInt())
+                } catch (_: IllegalArgumentException) {
+                    abortImportSpine(
+                        ImportCandidateDecisionResult.Rejected(
+                            SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
+                        ),
+                    )
+                }
+            val normalized =
+                com.unifiedledger.application.normalizeImportSourceMinorForCapacity(
+                    amountMinor,
+                    currencyPrecision.toInt(),
+                    capUnit,
+                ) ?: abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
+                    ),
+                )
+            val available =
+                when (
+                    val capacity =
+                        effectiveRefunds.remainingCapacity(
+                            identity.ledgerId,
+                            com.unifiedledger.domain.TransactionId(originalTransactionId),
+                            Money.ofMinor(capMinor, capUnit),
+                        )
+                ) {
+                    is EffectiveRefundCapacityResult.Available -> capacity.remaining.minorUnits
+                    is EffectiveRefundCapacityResult.Exceeded ->
+                        abortImportSpine(
+                            ImportCandidateDecisionResult.Rejected(
+                                SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
+                            ),
+                        )
+                    is EffectiveRefundCapacityResult.Rejected ->
+                        abortImportSpine(
+                            ImportCandidateDecisionResult.Rejected(
+                                SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
+                            ),
+                        )
+                }
+            if (normalized <= 0L || normalized > available) {
+                abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
+                    ),
+                )
+            }
+        }
+        val resolved =
+            ImportResolvedSourceFacts(
+                amountMinor = amountMinor,
+                currencyCode = currencyCode,
+                currencyPrecision = currencyPrecision.toInt(),
+                occurredAt = occurredAt,
+                directionToken = directionToken,
+                statusToken = routeContext.sourceStatusToken,
+            )
+        val input =
+            ImportCandidateFormalizationInput(
+                ledgerId = identity.ledgerId,
+                resolved = resolved,
+                decisionFields = routeContext.decisionFields,
+                authorizedOriginalTransactionId = routeContext.authorizedOriginal,
+                displayNote =
+                    snapshot.displayNote ?: buildImportDisplayNote(
+                        ImportReadableFields(
+                            counterpartyText = routeContext.sourceCounterpartyText,
+                            itemText = routeContext.sourceItemText,
+                            remarkText = routeContext.sourceRemarkText,
+                        ),
+                    ),
+            )
+        return PreparedImportConfirm(
+            resolved = resolved,
+            input = input,
+            mixedFields = routeContext.mixedFields,
+            mixedConfirmedAt = routeContext.mixedConfirmedAt,
+            projectionEvidenceId = routeContext.projectionEvidenceId,
+            hasRoute = routeContext.hasRoute,
+            routeSequence = routeContext.routeSequence,
+            decisionFields = routeContext.decisionFields,
+        )
+    }
+
+    private fun completeImportConfirm(
+        identity: ImportRequestIdentity,
+        snapshot: ImportCandidateDecisionSnapshot,
+        prepared: PreparedImportConfirm,
+        pendingRecurringClaim: PendingImportRecurringClaim?,
+        allocateIds: () -> ImportCommitIds,
+        catalog: com.unifiedledger.domain.LedgerCatalog,
+        createFormalTransaction: (input: ImportCandidateFormalizationInput, ids: ImportCommitIds) -> DomainResult<ImportFormalCommit>,
+    ): ImportCandidateDecisionResult {
+        val allocatedIds = allocateIds()
+        // Shape gate (spec 4.2 / T-54; D-108 section 4.2): allocated posting IDs
+        // must match the kind's frozen count (3 for mixed_payment, 2 otherwise);
+        // otherwise reject before the factory runs at all (factory zero-call).
+        // A route decides the shape, and both confirmable route shapes are two-posting
+        // shapes (ordinary expense/income and account transfer); a count that disagrees
+        // means the caller's ID source does not match the shape the route authorized, so
+        // the rejection names that shape mismatch rather than a reference fault.
+        val expectedPostingCount = if (prepared.mixedFields != null) 3 else 2
+        if (allocatedIds.formalIds.postingIds.size != expectedPostingCount) {
+            abortImportSpine(
+                ImportCandidateDecisionResult.Rejected(
+                    if (prepared.hasRoute) {
+                        SpineDiagnostics.decisionKindMismatch(snapshot.candidateId)
+                    } else {
+                        SpineDiagnostics.referenceIntegrityViolation(snapshot.candidateId)
+                    },
+                ),
+            )
+        }
+        val formalization =
+            try {
+                createFormalTransaction(prepared.input, allocatedIds)
+            } catch (_: RuntimeException) {
+                abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
+                    ),
+                )
+            }
+        val created =
+            when (val result = formalization) {
+                is DomainResult.Success -> result.value
+                is DomainResult.Failure ->
+                    abortImportSpine(
+                        ImportCandidateDecisionResult.Rejected(
+                            SpineDiagnostics.domainValidationFailed(snapshot.candidateId),
+                        ),
+                    )
+            }
+        when (val validation = validateImportFormalBindingAgainstCatalog(prepared.input, allocatedIds, created, catalog)) {
+            is DomainResult.Success -> Unit
+            // Binding failure reuses SPINE_REFERENCE_INTEGRITY_VIOLATION (spec 4.2):
+            // the returned graph is not bound to the same immutable input/allocated IDs.
+            is DomainResult.Failure ->
+                abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.referenceIntegrityViolation(snapshot.candidateId),
+                    ),
+                )
+        }
+        materializeEvidenceProjectionWithinConfirm(
+            identity = identity,
+            evidenceId = prepared.projectionEvidenceId,
+            resolved = prepared.resolved,
+            decisionFields = prepared.decisionFields,
+            postings = created.transaction.currentPostings(),
+            candidateId = snapshot.candidateId,
+            materializedAt = snapshot.explicitConfirmedAt ?: prepared.resolved.occurredAt,
+        )
+        failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_PROJECTION_MATERIALIZE)
+        persistFormal(created.transaction)
+        failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_PERSIST_FORMAL)
+        // P4-06 slice 2 (D-108 section 4.3): legs first, then the head row — the
+        // head INSERT fires the completeness trigger; group_id derives from the
+        // transaction id (no new id source, no Clock, no randomness).
+        if (prepared.mixedFields != null) {
+            // The source row remains raw, but the formal expense posting is already
+            // expressed in the target account precision. Persist that normalized
+            // total alongside legs, which are frozen as target minor units by D-108.
+            val normalizedTotalMinor =
+                created.transaction.postingSets
+                    .singleOrNull()
+                    ?.postings
+                    ?.firstOrNull()
+                    ?.amount
+                    ?.minorUnits
+                    ?: abortImportSpine(
+                        ImportCandidateDecisionResult.Rejected(
+                            SpineDiagnostics.referenceIntegrityViolation(snapshot.candidateId),
+                        ),
+                    )
+            val groupId = "group-" + created.transaction.transaction.id.value
+            database.ledgerQueries.insertMixedPaymentGroupLeg(
+                ledger_id = identity.ledgerId.value,
+                group_id = groupId,
+                leg_index = 1L,
+                leg_class = "asset",
+                account_id = prepared.mixedFields.assetAccountId.value,
+                amount_minor = prepared.mixedFields.assetLegMinor!!,
+            )
+            failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_MIXED_ASSET_LEG)
+            database.ledgerQueries.insertMixedPaymentGroupLeg(
+                ledger_id = identity.ledgerId.value,
+                group_id = groupId,
+                leg_index = 2L,
+                leg_class = "liability",
+                account_id = prepared.mixedFields.creditLiabilityAccountId.value,
+                amount_minor = prepared.mixedFields.creditLegMinor!!,
+            )
+            failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_MIXED_CREDIT_LEG)
+            database.ledgerQueries.insertMixedPaymentGroup(
+                ledger_id = identity.ledgerId.value,
+                group_id = groupId,
+                candidate_id = snapshot.candidateId.value,
+                transaction_id = created.transaction.transaction.id.value,
+                request_id = identity.requestId.value,
+                total_minor = normalizedTotalMinor,
+                generated_at =
+                    prepared.mixedConfirmedAt ?: abortImportSpine(
+                        ImportCandidateDecisionResult.Rejected(
+                            SpineDiagnostics.candidateIncomplete(snapshot.candidateId),
+                        ),
+                    ),
+            )
+            failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_MIXED_GROUP)
+        }
+        failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_FORMAL)
+        val categoryId: String? =
+            when (prepared.decisionFields) {
+                is ImportConfirmDecisionFields.OrdinaryFlow -> prepared.decisionFields.categoryId.value
+                is ImportConfirmDecisionFields.CreditExpenseFlow -> prepared.decisionFields.categoryId.value
+                is ImportConfirmDecisionFields.CreditExpenseRefundFlow -> prepared.decisionFields.categoryId.value
+                is ImportConfirmDecisionFields.MixedPaymentFlow -> prepared.decisionFields.categoryId.value
+                else -> null
+            }
+        val fundingAccountId: String? = (prepared.decisionFields as? ImportConfirmDecisionFields.OrdinaryFlow)?.fundingAccountId?.value
+        val fromAccountId: String? = (prepared.decisionFields as? ImportConfirmDecisionFields.TransferFlow)?.fromAccountId?.value
+        val toAccountId: String? = (prepared.decisionFields as? ImportConfirmDecisionFields.TransferFlow)?.toAccountId?.value
+        // P4-06 slice 1 (D-107 section 3.3): the three credit decision shapes.
+        // The credit-liability account is shared by all three; the refund variant
+        // additionally snapshots the original transaction id (FK-enforced).
+        // P4-06 slice 2 (D-108 section 4.3): the mixed shape joins both whens and
+        // snapshots its two leg amounts (non-null: the leg gate ran first).
+        val creditLiabilityAccountId: String? =
+            when (prepared.decisionFields) {
+                is ImportConfirmDecisionFields.CreditExpenseFlow -> prepared.decisionFields.creditLiabilityAccountId.value
+                is ImportConfirmDecisionFields.CreditExpenseRefundFlow -> prepared.decisionFields.creditLiabilityAccountId.value
+                is ImportConfirmDecisionFields.CreditRepaymentFlow -> prepared.decisionFields.creditLiabilityAccountId.value
+                is ImportConfirmDecisionFields.MixedPaymentFlow -> prepared.decisionFields.creditLiabilityAccountId.value
+                else -> null
+            }
+        val creditAssetAccountId: String? =
+            (prepared.decisionFields as? ImportConfirmDecisionFields.CreditRepaymentFlow)?.assetAccountId?.value
+                ?: (prepared.decisionFields as? ImportConfirmDecisionFields.MixedPaymentFlow)?.assetAccountId?.value
+        val originalTransactionId: String? =
+            (prepared.decisionFields as? ImportConfirmDecisionFields.CreditExpenseRefundFlow)?.originalTransactionId?.value
+        val assetLegMinor: Long? = (prepared.decisionFields as? ImportConfirmDecisionFields.MixedPaymentFlow)?.assetLegMinor
+        val creditLegMinor: Long? = (prepared.decisionFields as? ImportConfirmDecisionFields.MixedPaymentFlow)?.creditLegMinor
+        database.ledgerQueries.insertImportDecisionSnapshot(
+            ledger_id = identity.ledgerId.value,
+            request_id = identity.requestId.value,
+            decision = "confirm",
+            candidate_id = snapshot.candidateId.value,
+            expected_content_hash = snapshot.expectedContentHash,
+            category_id = categoryId,
+            funding_account_id = fundingAccountId,
+            from_account_id = fromAccountId,
+            to_account_id = toAccountId,
+            credit_liability_account_id = creditLiabilityAccountId,
+            asset_account_id = creditAssetAccountId,
+            original_transaction_id = originalTransactionId,
+            asset_leg_minor = assetLegMinor,
+            credit_leg_minor = creditLegMinor,
+            explicit_confirmed_at = snapshot.explicitConfirmedAt,
+            // D-372: the authorizing revision, so a replay can tell which route decision
+            // this confirmation came from. 0 keeps the legacy single-route shape, which is
+            // exactly the no-route path (and a confirmation is only reachable with a route
+            // for the legacy `incomplete` state).
+            route_sequence = prepared.routeSequence,
+        )
+        failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_DECISION_SNAPSHOT)
+        val sequence =
+            database.ledgerQueries
+                .selectImportCandidateLatestSequence(
+                    identity.ledgerId.value,
+                    snapshot.candidateId.value,
+                ).executeAsOne() + 1L
+        database.ledgerQueries.insertImportStatusHistory(
+            ledger_id = identity.ledgerId.value,
+            candidate_id = snapshot.candidateId.value,
+            sequence = sequence,
+            status_id = created.statusHistoryId.value,
+            status = "confirmed",
+            request_id = identity.requestId.value,
+            operation_class = "creation",
+        )
+        failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_STATUS_HISTORY)
+        database.ledgerQueries.insertImportConfirmation(
+            ledger_id = identity.ledgerId.value,
+            confirmation_id = created.confirmationId.value,
+            request_id = identity.requestId.value,
+            candidate_id = snapshot.candidateId.value,
+            status_id = created.statusHistoryId.value,
+            transaction_id = created.transaction.transaction.id.value,
+            operation_class = "creation",
+            confirmed_at = snapshot.explicitConfirmedAt,
+        )
+        failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_CONFIRMATION)
+        database.ledgerQueries.insertImportReceipt(
+            ledger_id = identity.ledgerId.value,
+            request_id = identity.requestId.value,
+            outcome = "accepted",
+            source_id = null,
+            evidence_id = null,
+            candidate_id = snapshot.candidateId.value,
+            confirmation_id = created.confirmationId.value,
+            transaction_id = created.transaction.transaction.id.value,
+        )
+        failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_RECEIPT)
+        if (pendingRecurringClaim != null) {
+            val recurringBillStore = SqlDelightRecurringBillStore(database)
+            val claimRef = pendingRecurringClaim.claimRef
+            check(
+                recurringBillStore.settleRecurringBillOccurrenceClaimAt(
+                    ledgerId = claimRef.occurrenceKey.ledgerId,
+                    planId = claimRef.planId,
+                    occurrenceKey = claimRef.occurrenceKey,
+                    claimId = claimRef.claimId,
+                    transactionId = created.transaction.transaction.id,
+                    linkId = recurringBillLinkId(claimRef.claimId),
+                    linkSource = RecurringBillOccurrenceLinkSource.IMPORT_CONFIRM,
+                    matchCandidateId = claimRef.matchCandidateId,
+                    settledAt = pendingRecurringClaim.settledAt,
+                ),
+            ) { "Recurring bill occurrence settle failed after a successful import claim" }
+            failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_RECURRING_BILL_SETTLE)
+        }
+        return ImportCandidateDecisionResult.Accepted(
+            receipt =
+                ImportReceipt(
+                    requestId = identity.requestId,
+                    sourceId = null,
+                    evidenceId = null,
+                    candidateId = snapshot.candidateId,
+                    confirmationId = created.confirmationId,
+                    transactionId = created.transaction.transaction.id,
+                ),
+            returnedIds =
+                listOf(
+                    ImportReturnedId(ImportReturnedIdKind.CONFIRMATION, created.confirmationId.value),
+                    ImportReturnedId(ImportReturnedIdKind.TRANSACTION, created.transaction.transaction.id.value),
+                ),
+        )
+    }
+
+    private data class PendingImportRecurringClaim(
+        val claimRef: RecurringBillOccurrenceClaimRef,
+        val settledAt: String,
+    )
+
+    private data class ImportConfirmRouteContext(
+        val hasRoute: Boolean,
+        val routeSequence: Long,
+        val routeKind: ImportRouteKind?,
+        val candidateKind: String,
+        val decisionFields: ImportConfirmDecisionFields,
+        val sourceId: String,
+        val sourceContentHash: String,
+        val sourceStatusToken: String?,
+        val sourceFundingState: String,
+        val sourceFundingRuleId: String,
+        val sourceAmountMinor: Long?,
+        val sourceCurrencyCode: String?,
+        val sourceCurrencyPrecision: Long?,
+        val sourceOccurredAt: String?,
+        val sourceDirectionToken: String?,
+        val sourceCounterpartyText: String?,
+        val sourceItemText: String?,
+        val sourceRemarkText: String?,
+        val mixedFields: ImportConfirmDecisionFields.MixedPaymentFlow?,
+        val mixedConfirmedAt: String?,
+        val projectionEvidenceId: String,
+        val authorizedOriginal: TransactionId?,
+    )
+
+    private data class PreparedImportConfirm(
+        val resolved: ImportResolvedSourceFacts,
+        val input: ImportCandidateFormalizationInput,
+        val mixedFields: ImportConfirmDecisionFields.MixedPaymentFlow?,
+        val mixedConfirmedAt: String?,
+        val projectionEvidenceId: String,
+        val hasRoute: Boolean,
+        val routeSequence: Long,
+        val decisionFields: ImportConfirmDecisionFields,
+    )
 
     override fun commitRejectOnce(
         identity: ImportRequestIdentity,

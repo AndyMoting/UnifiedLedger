@@ -31,6 +31,7 @@ internal fun DarkMineStepContent(
     importSessionController: DarkImportSessionController,
     gateway: DarkImportGateway?,
     tagMerchantGateway: DarkTagMerchantGateway?,
+    recurringBillGateway: DarkRecurringBillGateway? = null,
     isTagMerchantBusy: () -> Boolean,
     importSessionBusy: Boolean,
     importSessionUnknown: Boolean,
@@ -55,6 +56,7 @@ internal fun DarkMineStepContent(
                     categoryManagementController = categoryManagementController,
                     gateway = gateway,
                     tagMerchantGateway = tagMerchantGateway,
+                    recurringBillGateway = recurringBillGateway,
                     onSavedTemplateDownloadRunningChange = onSavedTemplateDownloadRunningChange,
                     scheduleDraftPersist = scheduleDraftPersist,
                 )
@@ -133,6 +135,7 @@ private fun DarkMineEntryStep(
     categoryManagementController: DarkCategoryManagementController,
     gateway: DarkImportGateway?,
     tagMerchantGateway: DarkTagMerchantGateway?,
+    recurringBillGateway: DarkRecurringBillGateway?,
     onSavedTemplateDownloadRunningChange: (Boolean) -> Unit,
     scheduleDraftPersist: (ImportCandidateId) -> Unit,
 ) {
@@ -168,6 +171,7 @@ private fun DarkMineEntryStep(
                 onOpenImport = { onHubPageChange(DarkMineHubPage.IMPORT) },
                 onOpenBatches = controller::openImportSessionManagement,
                 onOpenData = { onHubPageChange(DarkMineHubPage.DATA) },
+                onOpenRecurringBills = { onHubPageChange(DarkMineHubPage.RECURRING_BILLS) },
                 onOpenTagMerchant = controller::openTagMerchantManager,
                 onOpenAppearance = { onHubPageChange(DarkMineHubPage.APPEARANCE) },
                 onOpenRecycleBin = onOpenRecycleBin,
@@ -222,6 +226,12 @@ private fun DarkMineEntryStep(
                 onOpenBackupRestore = { controller.openBackupRestore() },
                 onOpenCategoryManagement = controller::openCategoryManagement,
                 onBootstrapCatalog = { scope.launch { controller.bootstrapCatalog() } },
+            )
+
+        DarkMineHubPage.RECURRING_BILLS ->
+            DarkRecurringBillScreen(
+                gateway = recurringBillGateway,
+                onBack = { onHubPageChange(DarkMineHubPage.HUB) },
             )
 
         DarkMineHubPage.APPEARANCE -> DarkMineAppearanceSubPage()
