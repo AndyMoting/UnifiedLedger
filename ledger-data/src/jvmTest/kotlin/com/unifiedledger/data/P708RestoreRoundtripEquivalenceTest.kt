@@ -187,6 +187,19 @@ import kotlin.time.Instant
 class P708RestoreRoundtripEquivalenceTest {
     private val ledgerId = "ledger-restore-roundtrip"
 
+    /** Shared B13 fixture: the seeded annotation side row and the replay snapshot must encode identically. */
+    private val annotatedOriginalAmountInfo =
+        OriginalAmountInfo(
+            originalAmount = Money.ofMinor(1_000L, CurrencyUnit("USD", 2)),
+            sourceReportedSettlementAmount = Money.ofMinor(7_200L, CurrencyUnit("CNY", 2)),
+            channel = "channel-a",
+            quotedRate = ExactDecimalRate.parse("7.2"),
+            quotedRateDirection = "1 USD = 7.2 CNY",
+            source = OriginalAmountSource.USER_ENTERED,
+            note = "travel",
+            referenceId = "ref-a",
+        )
+
     /** The 08.A owner tables (D-218 §3), compared value-for-value on every leg that has them. */
     private val annotationOwnerTables =
         listOf(
@@ -1255,17 +1268,7 @@ class P708RestoreRoundtripEquivalenceTest {
                             note = "lunch",
                             tagIds = setOf(TagId("tag-a")),
                             merchantId = MerchantId("merchant-1"),
-                            originalAmountInfo =
-                                OriginalAmountInfo(
-                                    originalAmount = Money.ofMinor(1_000L, CurrencyUnit("USD", 2)),
-                                    sourceReportedSettlementAmount = Money.ofMinor(7_200L, CurrencyUnit("CNY", 2)),
-                                    channel = "channel-a",
-                                    quotedRate = ExactDecimalRate.parse("7.2"),
-                                    quotedRateDirection = "1 USD = 7.2 CNY",
-                                    source = OriginalAmountSource.USER_ENTERED,
-                                    note = "travel",
-                                    referenceId = "ref-a",
-                                ),
+                            originalAmountInfo = annotatedOriginalAmountInfo,
                         ),
                         // The write-path annotation instant never participates in replay (D-221 R-4).
                         Instant.parse("2026-03-05T03:00:00Z"),
@@ -1724,19 +1727,26 @@ class P708RestoreRoundtripEquivalenceTest {
                         ledger_id = ledgerId,
                         transaction_id = "tx-annotated",
                         annotation_revision = 1L,
-                        original_amount_minor = 1_000L,
-                        original_currency_code = "USD",
-                        original_currency_precision = 2L,
-                        source_reported_settlement_minor = 7_200L,
-                        source_reported_settlement_currency_code = "CNY",
-                        source_reported_settlement_currency_precision = 2L,
-                        channel = "channel-a",
-                        quoted_rate_numerator = "36",
-                        quoted_rate_denominator = "5",
-                        quoted_rate_direction = "1 USD = 7.2 CNY",
-                        original_amount_source = "USER_ENTERED",
-                        note = "travel",
-                        reference_id = "ref-a",
+                        original_amount_minor = annotatedOriginalAmountInfo.originalAmount.minorUnits,
+                        original_currency_code = annotatedOriginalAmountInfo.originalAmount.currency.code,
+                        original_currency_precision =
+                            annotatedOriginalAmountInfo.originalAmount.currency.precision
+                                .toLong(),
+                        source_reported_settlement_minor = annotatedOriginalAmountInfo.sourceReportedSettlementAmount?.minorUnits,
+                        source_reported_settlement_currency_code =
+                            annotatedOriginalAmountInfo.sourceReportedSettlementAmount?.currency?.code,
+                        source_reported_settlement_currency_precision =
+                            annotatedOriginalAmountInfo.sourceReportedSettlementAmount
+                                ?.currency
+                                ?.precision
+                                ?.toLong(),
+                        channel = annotatedOriginalAmountInfo.channel,
+                        quoted_rate_numerator = annotatedOriginalAmountInfo.quotedRate?.numerator,
+                        quoted_rate_denominator = annotatedOriginalAmountInfo.quotedRate?.denominator,
+                        quoted_rate_direction = annotatedOriginalAmountInfo.quotedRateDirection,
+                        original_amount_source = annotatedOriginalAmountInfo.source.name,
+                        note = annotatedOriginalAmountInfo.note,
+                        reference_id = annotatedOriginalAmountInfo.referenceId,
                     )
                     database.ledgerQueries.insertTransactionAnnotationOriginalAmount(
                         ledger_id = ledgerId,
@@ -1760,11 +1770,7 @@ class P708RestoreRoundtripEquivalenceTest {
                         ledger_id = ledgerId,
                         request_kind = "EXPENSE",
                         request_id = "req-annotated",
-                        original_amount_canonical =
-                            "original-amount-info/v1|originalMinor=1000|originalCurrency=USD|originalPrecision=2|" +
-                                "settlementMinor=7200|settlementCurrency=CNY|settlementPrecision=2|channel=channel-a|" +
-                                "quotedRate=36/5|quotedRateDirection=1 USD = 7.2 CNY|source=USER_ENTERED|" +
-                                "note=travel|referenceId=ref-a",
+                        original_amount_canonical = checkNotNull(encodeOriginalAmountCanonical(annotatedOriginalAmountInfo)),
                     )
                 }
             }
