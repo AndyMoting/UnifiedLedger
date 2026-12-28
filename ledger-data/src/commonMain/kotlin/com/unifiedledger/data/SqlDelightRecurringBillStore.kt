@@ -1,6 +1,5 @@
 package com.unifiedledger.data
 
-import com.unifiedledger.application.RECURRING_BILL_SETTLED_IMPORT_REVIEW_PREFIX
 import com.unifiedledger.application.RecurringBillAutoPostAttemptRecord
 import com.unifiedledger.application.RecurringBillAutoPostAttemptState
 import com.unifiedledger.application.RecurringBillAutoPostGuard
@@ -233,7 +232,6 @@ class SqlDelightRecurringBillStore(
                 ledger_id = ledgerId.value,
                 plan_id = planId.value,
                 occurrence_key = occurrenceKeyValue,
-                settled_review_prefix = RECURRING_BILL_SETTLED_IMPORT_REVIEW_PREFIX,
             ) { ledger_id, plan_id, occurrence_key, scheduled_date, plan_revision, stage, auto_post_eligible, is_overdue_no_backfill, created_at, updated_at, pinned_cadence, protection_flag ->
                 MappedOccurrence(
                     occurrenceRecord(
@@ -262,7 +260,6 @@ class SqlDelightRecurringBillStore(
             .selectRecurringBillOccurrencesForPlan(
                 ledger_id = ledgerId.value,
                 plan_id = planId.value,
-                settled_review_prefix = RECURRING_BILL_SETTLED_IMPORT_REVIEW_PREFIX,
             ) { ledger_id, plan_id, occurrence_key, scheduled_date, plan_revision, stage, auto_post_eligible, is_overdue_no_backfill, created_at, updated_at, pinned_cadence, protection_flag ->
                 MappedOccurrence(
                     occurrenceRecord(
@@ -287,7 +284,6 @@ class SqlDelightRecurringBillStore(
         database.ledgerQueries
             .selectRecurringBillOccurrencesForLedger(
                 ledger_id = ledgerId.value,
-                settled_review_prefix = RECURRING_BILL_SETTLED_IMPORT_REVIEW_PREFIX,
             ) {
                 ledger_id,
                 plan_id,
@@ -766,7 +762,6 @@ class SqlDelightRecurringBillStore(
                 .countRecurringBillPendingMatchCandidatesForPlan(
                     ledger_id = ledgerId.value,
                     plan_id = planId.value,
-                    settled_review_prefix = RECURRING_BILL_SETTLED_IMPORT_REVIEW_PREFIX,
                 ).executeAsOne()
         if (pendingMatchCandidates != 0L) {
             return RecurringBillClaimConflictReason.NOT_ELIGIBLE
@@ -1233,7 +1228,6 @@ class SqlDelightRecurringBillStore(
             ledger_id = ledgerId.value,
             plan_id = planId.value,
             occurrence_key = occurrenceKey.value,
-            settled_review_prefix = RECURRING_BILL_SETTLED_IMPORT_REVIEW_PREFIX,
         )
         return database.ledgerQueries.lastStatementChangedRowCount().executeAsOne() >= 1L
     }
@@ -1531,7 +1525,6 @@ class SqlDelightRecurringBillStore(
                 .countRecurringBillPendingMatchCandidatesForPlan(
                     ledger_id = ledgerId.value,
                     plan_id = planId.value,
-                    settled_review_prefix = RECURRING_BILL_SETTLED_IMPORT_REVIEW_PREFIX,
                 ).executeAsOne()
         return RecurringBillAutoPostReadiness(
             fixedAmountReady = fixedReady,

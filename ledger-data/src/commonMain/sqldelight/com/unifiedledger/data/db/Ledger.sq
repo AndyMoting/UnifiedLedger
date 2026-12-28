@@ -16427,6 +16427,8 @@ INSERT INTO recurring_bill_occurrence(
   :auto_post_eligible, :is_overdue_no_backfill, :created_at, :updated_at
 );
 
+-- The five settled-review exclusions use the literal prefix from
+-- RECURRING_BILL_SETTLED_IMPORT_REVIEW_PREFIX: a settled-review hint is never occurrence ownership.
 selectRecurringBillOccurrence:
 SELECT occurrence.ledger_id, occurrence.plan_id, occurrence.occurrence_key,
   occurrence.scheduled_date, occurrence.plan_revision, occurrence.stage,
@@ -16461,7 +16463,7 @@ SELECT occurrence.ledger_id, occurrence.plan_id, occurrence.occurrence_key,
         AND candidate_row.plan_id = occurrence.plan_id
         AND candidate_row.occurrence_key = occurrence.occurrence_key
         AND candidate_row.state IN ('PENDING', 'ACCEPTED')
-        AND (candidate_row.evidence_ref IS NULL OR substr(candidate_row.evidence_ref, 1, length(:settled_review_prefix)) <> :settled_review_prefix)
+        AND (candidate_row.evidence_ref IS NULL OR substr(candidate_row.evidence_ref, 1, length('recurring-bill-settled-import-review:v1:')) <> 'recurring-bill-settled-import-review:v1:')
     )
   THEN 1 ELSE 0 END AS protection_flag
 FROM recurring_bill_occurrence AS occurrence
@@ -16512,7 +16514,7 @@ SELECT occurrence.ledger_id, occurrence.plan_id, occurrence.occurrence_key,
         AND candidate_row.plan_id = occurrence.plan_id
         AND candidate_row.occurrence_key = occurrence.occurrence_key
         AND candidate_row.state IN ('PENDING', 'ACCEPTED')
-        AND (candidate_row.evidence_ref IS NULL OR substr(candidate_row.evidence_ref, 1, length(:settled_review_prefix)) <> :settled_review_prefix)
+        AND (candidate_row.evidence_ref IS NULL OR substr(candidate_row.evidence_ref, 1, length('recurring-bill-settled-import-review:v1:')) <> 'recurring-bill-settled-import-review:v1:')
     )
   THEN 1 ELSE 0 END AS protection_flag
 FROM recurring_bill_occurrence AS occurrence
@@ -16563,7 +16565,7 @@ SELECT occurrence.ledger_id, occurrence.plan_id, occurrence.occurrence_key,
         AND candidate_row.plan_id = occurrence.plan_id
         AND candidate_row.occurrence_key = occurrence.occurrence_key
         AND candidate_row.state IN ('PENDING', 'ACCEPTED')
-        AND (candidate_row.evidence_ref IS NULL OR substr(candidate_row.evidence_ref, 1, length(:settled_review_prefix)) <> :settled_review_prefix)
+        AND (candidate_row.evidence_ref IS NULL OR substr(candidate_row.evidence_ref, 1, length('recurring-bill-settled-import-review:v1:')) <> 'recurring-bill-settled-import-review:v1:')
     )
   THEN 1 ELSE 0 END AS protection_flag
 FROM recurring_bill_occurrence AS occurrence
@@ -16893,12 +16895,12 @@ UPDATE recurring_bill_match_candidate
 SET state = 'REJECTED', decided_at = :decided_at
 WHERE ledger_id = :ledger_id AND plan_id = :plan_id AND occurrence_key = :occurrence_key
   AND state = 'PENDING'
-  AND (evidence_ref IS NULL OR substr(evidence_ref, 1, length(:settled_review_prefix)) <> :settled_review_prefix);
+  AND (evidence_ref IS NULL OR substr(evidence_ref, 1, length('recurring-bill-settled-import-review:v1:')) <> 'recurring-bill-settled-import-review:v1:');
 
 countRecurringBillPendingMatchCandidatesForPlan:
 SELECT count(*) FROM recurring_bill_match_candidate
 WHERE ledger_id = :ledger_id AND plan_id = :plan_id AND state = 'PENDING'
-  AND (evidence_ref IS NULL OR substr(evidence_ref, 1, length(:settled_review_prefix)) <> :settled_review_prefix)
+  AND (evidence_ref IS NULL OR substr(evidence_ref, 1, length('recurring-bill-settled-import-review:v1:')) <> 'recurring-bill-settled-import-review:v1:')
   AND NOT EXISTS (
     SELECT 1 FROM recurring_bill_occurrence_supersession AS supersession
     WHERE supersession.ledger_id = recurring_bill_match_candidate.ledger_id
