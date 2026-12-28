@@ -17,10 +17,13 @@ import com.unifiedledger.domain.DomainResult
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.NO_ANNOTATION_REVISION
+import com.unifiedledger.domain.OriginalAmountInfo
+import com.unifiedledger.domain.OriginalAmountResult
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionAnnotation
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionVersionId
+import com.unifiedledger.domain.validateOriginalAmountInfo
 
 /**
  * P7-08 08.A (D-187; spec sections 3.1/3.2) transaction annotation store.
@@ -80,6 +83,15 @@ class SqlDelightTransactionAnnotationStore private constructor(
                 .selectTransactionAnnotationCurrentRevision(ledger, transaction)
                 .executeAsOneOrNull()
         val revision = pointer ?: NO_ANNOTATION_REVISION
+        val currentRevisionRow =
+            if (pointer == null) {
+                null
+            } else {
+                database.ledgerQueries
+                    .selectTransactionAnnotationRevision(ledger, transaction, revision) { _, observedVersion, merchant, _, _ ->
+                        AnnotationRevisionLookup(observedVersion, merchant.orEmpty())
+                    }.executeAsOneOrNull()
+            }
         val tags =
             if (pointer == null) {
                 emptyList()
@@ -88,16 +100,53 @@ class SqlDelightTransactionAnnotationStore private constructor(
                     .selectTransactionAnnotationCurrentTagIds(ledger, transaction)
                     .executeAsList()
             }
-        val merchantId =
-            if (pointer == null) {
+        // The generated mapper is `<T : Any>`, so the nullable merchant column cannot be returned
+        // directly; box it as an empty string in the revision lookup and unbox it here.
+        val merchantId = currentRevisionRow?.merchant?.takeIf { it.isNotEmpty() }
+        val originalAmountInfo =
+            if (currentRevisionRow == null || currentRevisionRow.observedTransactionVersionId != currentVersionId) {
+                // The original-amount annotation is bound to the immutable transaction version the
+                // revision observed. A financial correction creates a new current version without
+                // touching the surviving annotation revision, so that older revision's original
+                // amount must never surface as the corrected version's current original amount;
+                // it remains readable only through the immutable revision history.
                 null
             } else {
-                // The generated mapper is `<T : Any>`, so the nullable column cannot be returned
-                // directly; box it, then unbox after the query resolves.
                 database.ledgerQueries
-                    .selectTransactionAnnotationRevision(ledger, transaction, revision) { _, _, merchant, _, _ -> merchant.orEmpty() }
-                    .executeAsOneOrNull()
-                    ?.takeIf { it.isNotEmpty() }
+                    .selectTransactionAnnotationOriginalAmount(ledger, transaction, revision) {
+                        originalAmountMinor,
+                        originalCurrencyCode,
+                        originalCurrencyPrecision,
+                        settlementMinor,
+                        settlementCurrencyCode,
+                        settlementCurrencyPrecision,
+                        channel,
+                        rateNumerator,
+                        rateDenominator,
+                        rateDirection,
+                        sourceName,
+                        note,
+                        referenceId,
+                        ->
+                        OriginalAmountLookup(
+                            originalAmountInfoFromColumns(
+                                originalAmountMinor = originalAmountMinor,
+                                originalCurrencyCode = originalCurrencyCode,
+                                originalCurrencyPrecision = originalCurrencyPrecision,
+                                settlementMinor = settlementMinor,
+                                settlementCurrencyCode = settlementCurrencyCode,
+                                settlementCurrencyPrecision = settlementCurrencyPrecision,
+                                channel = channel,
+                                rateNumerator = rateNumerator,
+                                rateDenominator = rateDenominator,
+                                rateDirection = rateDirection,
+                                sourceName = sourceName,
+                                note = note,
+                                referenceId = referenceId,
+                            ),
+                        )
+                    }.executeAsOneOrNull()
+                    ?.info
             }
         return TransactionAnnotationSnapshot(
             ledgerId = ledgerId,
@@ -106,6 +155,7 @@ class SqlDelightTransactionAnnotationStore private constructor(
             currentVersionId = TransactionVersionId(currentVersionId),
             tagIds = tags.map(::TagId),
             merchantId = merchantId?.let(::MerchantId),
+            originalAmountInfo = originalAmountInfo,
         )
     }
 
@@ -127,6 +177,43 @@ class SqlDelightTransactionAnnotationStore private constructor(
                 .transactionAnnotationHistoryTagsForTransaction(ledger, transaction) { revision, tagId -> revision to tagId }
                 .executeAsList()
                 .groupBy({ it.first }, { it.second })
+        val originalAmountByRevision =
+            database.ledgerQueries
+                .transactionAnnotationOriginalAmountHistoryForTransaction(ledger, transaction) {
+                    revision,
+                    originalAmountMinor,
+                    originalCurrencyCode,
+                    originalCurrencyPrecision,
+                    settlementMinor,
+                    settlementCurrencyCode,
+                    settlementCurrencyPrecision,
+                    channel,
+                    rateNumerator,
+                    rateDenominator,
+                    rateDirection,
+                    sourceName,
+                    note,
+                    referenceId,
+                    ->
+                    revision to
+                        originalAmountInfoFromColumns(
+                            originalAmountMinor = originalAmountMinor,
+                            originalCurrencyCode = originalCurrencyCode,
+                            originalCurrencyPrecision = originalCurrencyPrecision,
+                            settlementMinor = settlementMinor,
+                            settlementCurrencyCode = settlementCurrencyCode,
+                            settlementCurrencyPrecision = settlementCurrencyPrecision,
+                            channel = channel,
+                            rateNumerator = rateNumerator,
+                            rateDenominator = rateDenominator,
+                            rateDirection = rateDirection,
+                            sourceName = sourceName,
+                            note = note,
+                            referenceId = referenceId,
+                        )
+                }.executeAsList()
+                .mapNotNull { (revision, info) -> if (info != null) revision to info else null }
+                .toMap()
         return database.ledgerQueries
             .transactionAnnotationHistoryForTransaction(ledger, transaction) { revision, observedVersion, merchant, requestId, createdAt ->
                 TransactionAnnotationHistoryEntry(
@@ -136,6 +223,7 @@ class SqlDelightTransactionAnnotationStore private constructor(
                     merchantId = merchant?.let(::MerchantId),
                     requestId = requestId,
                     createdAt = createdAt,
+                    originalAmountInfo = originalAmountByRevision[revision],
                 )
             }.executeAsList()
     }
@@ -146,6 +234,10 @@ class SqlDelightTransactionAnnotationStore private constructor(
     ): TransactionAnnotationResult {
         val ledger = request.ledgerId.value
         val transactionId = request.transactionId.value
+        val originalAmountInfo = request.originalAmountInfo
+        if (originalAmountInfo != null && validateOriginalAmountInfo(originalAmountInfo) is OriginalAmountResult.Failure) {
+            return TransactionAnnotationResult.Rejected(AnnotationFailureCode.ANNOTATION_ORIGINAL_AMOUNT_INVALID)
+        }
         return try {
             database.transactionWithResult {
                 database.ledgerQueries.claimTransactionAnnotationCommandRequest(
@@ -215,6 +307,9 @@ class SqlDelightTransactionAnnotationStore private constructor(
                     request_id = request.requestId.value,
                     created_at = request.createdAt.toString(),
                 )
+                originalAmountInfo?.let { info ->
+                    database.insertTransactionAnnotationOriginalAmountRow(ledger, transactionId, newRevision, info)
+                }
                 annotation.tagIds.forEach { tagId ->
                     database.ledgerQueries.insertTransactionAnnotationTag(ledger, transactionId, newRevision, tagId.value)
                 }
@@ -310,6 +405,15 @@ private data class StoredAnnotationRequest(
 ) {
     fun matches(request: TransactionAnnotationRequest): Boolean = transactionId == request.transactionId.value && requestSnapshot == request.requestSnapshot
 }
+
+private data class OriginalAmountLookup(
+    val info: OriginalAmountInfo?,
+)
+
+private data class AnnotationRevisionLookup(
+    val observedTransactionVersionId: String,
+    val merchant: String,
+)
 
 private class AnnotationTypedRollback(
     val result: TransactionAnnotationResult,

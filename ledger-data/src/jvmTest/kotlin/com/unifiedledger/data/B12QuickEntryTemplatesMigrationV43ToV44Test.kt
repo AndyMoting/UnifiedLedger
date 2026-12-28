@@ -17,7 +17,7 @@ class B12QuickEntryTemplatesMigrationV43ToV44Test : MigrationTestSupport() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         try {
             LedgerDatabase.Schema.create(driver)
-            assertEquals(44L, LedgerDatabase.Schema.version)
+            assertEquals(45L, LedgerDatabase.Schema.version)
             assertEquals(
                 listOf(
                     "ledger_id",
@@ -129,8 +129,8 @@ class B12QuickEntryTemplatesMigrationV43ToV44Test : MigrationTestSupport() {
                     "the existing baseline posting rows survive the additive edge",
                 )
             }
-            val fresh = schemaMetadata(urlOf(freshPath))
-            val migrated = schemaMetadata(urlOf(migratedPath))
+            val fresh = schemaMetadata(urlOf(freshPath)).projectToV44()
+            val migrated = schemaMetadata(urlOf(migratedPath)).projectToV44()
             assertEquals(
                 fresh.objects.filterNot { it.startsWith("table|import_source_record|") },
                 migrated.objects.filterNot { it.startsWith("table|import_source_record|") },
@@ -224,4 +224,26 @@ class B12QuickEntryTemplatesMigrationV43ToV44Test : MigrationTestSupport() {
     }
 
     private fun urlOf(path: Path): String = "jdbc:sqlite:${path.absolutePathString()}"
+
+    /**
+     * Projects the CURRENT fresh schema back to the v44 surface this test verifies. The fresh
+     * database is created at [LedgerDatabase.Schema.version] (already v45 once B13 lands), while
+     * the migration leg stops at the v43 -> v44 edge, so the post-v44 B13 owners (the two tables
+     * and the two guard triggers from `44.sqm`) are removed before the object-for-object
+     * comparison. Everything v44 and earlier still compares exactly.
+     */
+    private fun SchemaMetadata.projectToV44(): SchemaMetadata {
+        val postV44Names =
+            setOf(
+                "transaction_annotation_original_amount",
+                "transaction_annotation_original_amount_guard_update",
+                "transaction_annotation_original_amount_guard_delete",
+                "manual_create_request_original_amount",
+            )
+        return copy(
+            objects = objects.filterNot { row -> row.split('|').getOrNull(1) in postV44Names },
+            foreignKeys = foreignKeys.filterNot { row -> row.substringBefore('|') in postV44Names },
+            indexes = indexes.filterNot { row -> row.substringBefore('|') in postV44Names },
+        )
+    }
 }

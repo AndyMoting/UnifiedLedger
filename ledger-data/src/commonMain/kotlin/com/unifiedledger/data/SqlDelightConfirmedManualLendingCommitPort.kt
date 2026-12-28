@@ -29,6 +29,7 @@ import com.unifiedledger.domain.decodeAnnotationMerchantId
 import com.unifiedledger.domain.decodeAnnotationTagIds
 import com.unifiedledger.domain.encodeAnnotationMerchantId
 import com.unifiedledger.domain.encodeAnnotationTagIds
+import com.unifiedledger.domain.encodeOriginalAmountCanonical
 import kotlin.time.Instant
 
 /**
@@ -141,6 +142,8 @@ class SqlDelightConfirmedManualLendingCommitPort private constructor(
             tagIds = requestSnapshot.tagIds,
             merchantId = requestSnapshot.merchantId,
             createdAt = createdAt,
+            requestKind = ManualCreateRequestKind.LENDING,
+            originalAmountInfo = requestSnapshot.originalAmountInfo,
         )
     }
 
@@ -248,7 +251,13 @@ class SqlDelightConfirmedManualLendingCommitPort private constructor(
                         )
                     }.executeAsOneOrNull(),
             ) { "Committed request is missing its receipt" }
-        return if (stored.matches(snapshot)) {
+        val storedOriginalAmount =
+            database.storedManualCreateRequestOriginalAmount(
+                identity.ledgerId.value,
+                ManualCreateRequestKind.LENDING,
+                identity.requestId.value,
+            )
+        return if (stored.matches(snapshot, storedOriginalAmount)) {
             ConfirmedManualLendingResult.NoChange(stored.receipt)
         } else {
             ConfirmedManualLendingResult.RequestIdentityConflict(identity)
@@ -329,7 +338,10 @@ private data class StoredLendingCommit(
     val annotationMerchantId: String?,
     val receipt: ConfirmedLendingReceipt,
 ) {
-    fun matches(snapshot: ManualLendingRequestSnapshot): Boolean =
+    fun matches(
+        snapshot: ManualLendingRequestSnapshot,
+        storedOriginalAmountCanonical: String?,
+    ): Boolean =
         behavior == snapshot.behavior &&
             counterpartyId == snapshot.counterpartyId.value &&
             principalAccountId == snapshot.principalAccountId.value &&
@@ -346,7 +358,8 @@ private data class StoredLendingCommit(
             note == snapshot.note &&
             confirmationMarker == LENDING_EXPLICIT_MANUAL_SAVE_MARKER &&
             annotationTagIds == encodeAnnotationTagIds(snapshot.tagIds) &&
-            annotationMerchantId == encodeAnnotationMerchantId(snapshot.merchantId)
+            annotationMerchantId == encodeAnnotationMerchantId(snapshot.merchantId) &&
+            storedOriginalAmountCanonical == encodeOriginalAmountCanonical(snapshot.originalAmountInfo)
 }
 
 private const val LENDING_EXPLICIT_MANUAL_SAVE_MARKER = "explicit_manual_save"
@@ -370,6 +383,7 @@ internal fun com.unifiedledger.data.db.ManualLendingCommitByRequest.toRecord(led
                 note = note,
                 tagIds = decodeAnnotationTagIds(annotation_tag_ids).toSet(),
                 merchantId = decodeAnnotationMerchantId(annotation_merchant_id),
+                originalAmountInfo = decodeStoredOriginalAmountCanonical(original_amount_canonical),
             ),
         receipt = ConfirmedLendingReceipt(ConfirmationId(confirmation_id), TransactionId(transaction_id)),
         currentVersionId = TransactionVersionId(current_version_id),
@@ -394,6 +408,7 @@ internal fun com.unifiedledger.data.db.ManualLendingCommitByReceipt.toRecord(led
                 note = note,
                 tagIds = decodeAnnotationTagIds(annotation_tag_ids).toSet(),
                 merchantId = decodeAnnotationMerchantId(annotation_merchant_id),
+                originalAmountInfo = decodeStoredOriginalAmountCanonical(original_amount_canonical),
             ),
         receipt = ConfirmedLendingReceipt(ConfirmationId(confirmation_id), TransactionId(transaction_id)),
         currentVersionId = TransactionVersionId(current_version_id),

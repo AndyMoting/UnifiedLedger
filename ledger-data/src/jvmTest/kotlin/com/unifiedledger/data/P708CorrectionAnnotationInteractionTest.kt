@@ -23,8 +23,12 @@ import com.unifiedledger.application.UpdateTransactionAnnotation
 import com.unifiedledger.application.VoidTransactionRequest
 import com.unifiedledger.application.VoidTransactionResult
 import com.unifiedledger.domain.CatalogItemKind
+import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.domain.ExactDecimalRate
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.Money
+import com.unifiedledger.domain.OriginalAmountInfo
+import com.unifiedledger.domain.OriginalAmountSource
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionVersionId
@@ -33,6 +37,7 @@ import com.unifiedledger.domain.VoidReasonCode
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 
@@ -156,6 +161,82 @@ class P708CorrectionAnnotationInteractionTest {
             assertEquals(1L, harness.ledgerQueryCount("SELECT count(*) FROM transaction_annotation_revision WHERE observed_transaction_version_id = '${firstVersionId.value}'"))
         }
     }
+
+    @Test
+    fun financialCorrectionHidesTheOldOriginalAmountFromTheCurrentVersionAndTagEditDoesNotCarryItForward() {
+        P705Database.create("p708-a03-correction-original-amount-").use { harness ->
+            harness.insertOrdinaryExpense("tx-expense-100", amountMinor = 10_000L)
+            val tagId = AnnotationHarness.createTag(harness, "tag-1")
+            val secondTagId = AnnotationHarness.createTag(harness, "tag-2")
+            val originalAmount =
+                OriginalAmountInfo(
+                    originalAmount = Money.ofMinor(1_000L, CurrencyUnit("USD", 2)),
+                    sourceReportedSettlementAmount = Money.ofMinor(7_200L, CurrencyUnit("CNY", 2)),
+                    channel = "channel-a",
+                    quotedRate = ExactDecimalRate.parse("7.2"),
+                    quotedRateDirection = "1 USD = 7.2 CNY",
+                    source = OriginalAmountSource.USER_ENTERED,
+                    note = "travel",
+                    referenceId = "ref-a",
+                )
+            AnnotationHarness.annotate(
+                harness,
+                transactionId,
+                tagId,
+                merchantId = null,
+                expectedVersion = firstVersionId,
+                originalAmountInfo = originalAmount,
+            )
+            assertEquals(originalAmount, AnnotationHarness.load(harness, transactionId)?.originalAmountInfo)
+
+            val ids = P705Ids("p708-a03-correction-original-amount")
+            val created = assertIs<CorrectTransactionVersionResult.Created>(AnnotationHarness.correct(harness, ids))
+            val newVersionId = created.receipt.versionId
+
+            // The surviving revision still observes version 1, so its original amount is history,
+            // never the corrected version's current original amount.
+            val afterCorrection = AnnotationHarness.load(harness, transactionId)
+            assertEquals(newVersionId, afterCorrection?.currentVersionId)
+            assertNull(afterCorrection?.originalAmountInfo)
+            val historyAfterCorrection = AnnotationHarness.loadHistory(harness, transactionId)
+            assertEquals(listOf(originalAmount), historyAfterCorrection.mapNotNull { it.originalAmountInfo })
+            assertEquals(firstVersionId, historyAfterCorrection.single().observedTransactionVersionId)
+
+            // A subsequent tag edit on the corrected version must not copy the superseded
+            // version's original amount into the new revision.
+            val edited =
+                UpdateTransactionAnnotation(
+                    commitPort = SqlDelightTransactionAnnotationStore.forPlatformConfiguredDatabase(harness.database),
+                    requestIdSource = AnnotationRequestIdSource { AnnotationRequestId("annot-tx-expense-100-tag-edit") },
+                    clock = AnnotationHarness.clock,
+                ).update(
+                    ledgerId = P705Fixture.ledgerId,
+                    transactionId = transactionId,
+                    tagIds = listOf(tagId, secondTagId),
+                    merchantId = null,
+                    expectedAnnotationRevision = 1L,
+                    expectedCurrentVersionId = newVersionId,
+                    retainedTagIds = setOf(tagId),
+                    retainedMerchantId = null,
+                    originalAmountInfo = null,
+                )
+            assertIs<TransactionAnnotationResult.Accepted>(edited)
+            val afterTagEdit = AnnotationHarness.load(harness, transactionId)
+            assertEquals(2L, afterTagEdit?.currentAnnotationRevision)
+            assertNull(afterTagEdit?.originalAmountInfo)
+            assertEquals(listOf(tagId, secondTagId), afterTagEdit?.tagIds)
+            val historyAfterTagEdit = AnnotationHarness.loadHistory(harness, transactionId)
+            assertEquals(
+                listOf<OriginalAmountInfo?>(originalAmount, null),
+                historyAfterTagEdit.map { it.originalAmountInfo },
+            )
+            assertEquals(
+                1L,
+                harness.ledgerQueryCount("SELECT count(*) FROM transaction_annotation_original_amount"),
+                "the tag edit writes no original-amount row for the corrected version",
+            )
+        }
+    }
 }
 
 /** Shared anonymous harness pieces for the 08.D interaction tests (file-backed P705 fixture). */
@@ -196,13 +277,22 @@ private object AnnotationHarness {
         tagId: TagId,
         merchantId: MerchantId?,
         expectedVersion: TransactionVersionId,
+        originalAmountInfo: OriginalAmountInfo? = null,
     ) {
         val result =
             UpdateTransactionAnnotation(
                 commitPort = SqlDelightTransactionAnnotationStore.forPlatformConfiguredDatabase(harness.database),
                 requestIdSource = AnnotationRequestIdSource { AnnotationRequestId("annot-$transactionId") },
                 clock = clock,
-            ).update(P705Fixture.ledgerId, transactionId, listOf(tagId), merchantId, 0L, expectedVersion)
+            ).update(
+                P705Fixture.ledgerId,
+                transactionId,
+                listOf(tagId),
+                merchantId,
+                0L,
+                expectedVersion,
+                originalAmountInfo = originalAmountInfo,
+            )
         assertIs<TransactionAnnotationResult.Accepted>(result)
     }
 
@@ -210,6 +300,16 @@ private object AnnotationHarness {
         harness: P705Database,
         transactionId: TransactionId,
     ): TransactionAnnotationSnapshot? = SqlDelightTransactionAnnotationStore.forPlatformConfiguredDatabase(harness.database).load(P705Fixture.ledgerId, transactionId)
+
+    fun loadHistory(
+        harness: P705Database,
+        transactionId: TransactionId,
+    ): List<com.unifiedledger.application.TransactionAnnotationHistoryEntry> =
+        checkNotNull(
+            SqlDelightTransactionAnnotationStore
+                .forPlatformConfiguredDatabase(harness.database)
+                .loadHistory(P705Fixture.ledgerId, transactionId),
+        )
 
     fun correct(
         harness: P705Database,

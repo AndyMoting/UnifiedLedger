@@ -13,6 +13,8 @@ import com.unifiedledger.ui.shell.darkDisplayPercent
 import com.unifiedledger.ui.shell.darkInsightsBudgetStatusText
 import com.unifiedledger.ui.shell.darkInsightsBudgetUsedText
 import com.unifiedledger.ui.shell.darkLedgerBudgetStatusText
+import com.unifiedledger.ui.shell.darkOriginalAmountFieldDisplay
+import com.unifiedledger.ui.shell.darkOriginalAmountFieldEditable
 import com.unifiedledger.ui.shell.darkShouldRenderChartData
 import com.unifiedledger.ui.shell.quietRolledAmountText
 import kotlin.test.Test
@@ -192,5 +194,27 @@ class DarkPrivacyMaskTest {
         val overspentUsed = darkDisplayAmount(darkInsightsBudgetUsedText(overspent), masked = true)
         assertEquals(remainingUsed, overspentUsed, "masked used lines must not reveal the budget direction")
         assertFalse(remainingUsed.any { it in '0'..'9' })
+    }
+
+    @Test
+    fun maskedOriginalAmountAndRateFieldsNeverExposeStoredValuesOnFocusOrSemantics() {
+        val storedAmount = "1,234.56 USD"
+        val storedRate = "7.235"
+        val maskedAmount = darkOriginalAmountFieldDisplay(storedAmount, masked = true)
+        val maskedRate = darkOriginalAmountFieldDisplay(storedRate, masked = true)
+        assertEquals(darkDisplayAmount(storedAmount, masked = true), maskedAmount)
+        assertEquals(darkDisplayAmount(storedRate, masked = true), maskedRate)
+        assertFalse(maskedAmount.any { it in '0'..'9' }, "masked original amount leaked a digit: $maskedAmount")
+        assertFalse(maskedRate.any { it in '0'..'9' }, "masked quoted rate leaked a digit: $maskedRate")
+        assertTrue(maskedAmount.contains(HIG_AMOUNT_MASK_TOKEN))
+        assertTrue(maskedRate.contains(HIG_AMOUNT_MASK_TOKEN))
+        assertFalse(maskedAmount.contains("1234"))
+        assertFalse(maskedRate.contains("7.235"))
+        // The masked field is not editable, so focus cannot turn the stored value back into raw text.
+        assertFalse(darkOriginalAmountFieldEditable(enabled = true, masked = true))
+        assertFalse(darkOriginalAmountFieldEditable(enabled = false, masked = false))
+        assertTrue(darkOriginalAmountFieldEditable(enabled = true, masked = false))
+        assertEquals(storedAmount, darkOriginalAmountFieldDisplay(storedAmount, masked = false))
+        assertEquals(storedRate, darkOriginalAmountFieldDisplay(storedRate, masked = false))
     }
 }

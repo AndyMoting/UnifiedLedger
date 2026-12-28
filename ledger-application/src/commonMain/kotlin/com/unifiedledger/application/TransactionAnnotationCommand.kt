@@ -5,11 +5,15 @@ import com.unifiedledger.domain.DomainResult
 import com.unifiedledger.domain.DomainViolation
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.MerchantId
+import com.unifiedledger.domain.OriginalAmountInfo
+import com.unifiedledger.domain.OriginalAmountResult
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionAnnotation
 import com.unifiedledger.domain.TransactionAnnotationViolation
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionVersionId
+import com.unifiedledger.domain.encodeOriginalAmountCanonical
+import com.unifiedledger.domain.validateOriginalAmountInfo
 import com.unifiedledger.domain.validateTransactionAnnotation
 import kotlin.time.Instant
 
@@ -54,6 +58,7 @@ enum class AnnotationFailureCode(
     ANNOTATION_MERCHANT_CROSS_LEDGER("AnnotationMerchantCrossLedger"),
     REQUEST_IDENTITY_CONFLICT("RequestIdentityConflict"),
     ANNOTATION_CONSTRAINT_VIOLATION("AnnotationConstraintViolation"),
+    ANNOTATION_ORIGINAL_AMOUNT_INVALID("AnnotationOriginalAmountInvalid"),
     ;
 
     companion object {
@@ -82,6 +87,7 @@ data class TransactionAnnotationRequest(
     val requestSnapshot: String,
     val inputFingerprint: String,
     val createdAt: Instant,
+    val originalAmountInfo: OriginalAmountInfo? = null,
 )
 
 /** Persisted request outcome value domain; only successful claims reach a terminal row. */
@@ -150,6 +156,7 @@ data class TransactionAnnotationSnapshot(
     val currentVersionId: TransactionVersionId,
     val tagIds: List<TagId>,
     val merchantId: MerchantId?,
+    val originalAmountInfo: OriginalAmountInfo? = null,
 )
 
 /**
@@ -169,6 +176,7 @@ data class TransactionAnnotationHistoryEntry(
     val merchantId: MerchantId?,
     val requestId: String,
     val createdAt: String,
+    val originalAmountInfo: OriginalAmountInfo? = null,
 )
 
 /**
@@ -251,8 +259,12 @@ class UpdateTransactionAnnotation(
         expectedCurrentVersionId: TransactionVersionId,
         retainedTagIds: Set<TagId> = emptySet(),
         retainedMerchantId: MerchantId? = null,
+        originalAmountInfo: OriginalAmountInfo? = null,
     ): TransactionAnnotationResult {
-        val snapshot = canonicalTransactionAnnotationSnapshot(transactionId, tagIds, merchantId)
+        if (originalAmountInfo != null && validateOriginalAmountInfo(originalAmountInfo) is OriginalAmountResult.Failure) {
+            return TransactionAnnotationResult.Rejected(AnnotationFailureCode.ANNOTATION_ORIGINAL_AMOUNT_INVALID)
+        }
+        val snapshot = canonicalTransactionAnnotationSnapshot(transactionId, tagIds, merchantId, originalAmountInfo)
         val request =
             TransactionAnnotationRequest(
                 ledgerId = ledgerId,
@@ -265,6 +277,7 @@ class UpdateTransactionAnnotation(
                 requestSnapshot = snapshot,
                 inputFingerprint = annotationInputFingerprint(snapshot),
                 createdAt = clock.now(),
+                originalAmountInfo = originalAmountInfo,
             )
         return commitPort.commitOnce(request) { authority ->
             validateTransactionAnnotation(
@@ -290,11 +303,15 @@ fun canonicalTransactionAnnotationSnapshot(
     transactionId: TransactionId,
     tagIds: List<TagId>,
     merchantId: MerchantId?,
+    originalAmountInfo: OriginalAmountInfo? = null,
 ): String {
     val orderedTags = tagIds.map { it.value }.distinct().sorted()
     val tagsJson = orderedTags.joinToString(prefix = "[", postfix = "]", separator = ",") { jcsString(it) }
     val merchantJson = if (merchantId == null) "null" else jcsString(merchantId.value)
-    return "{\"merchant_id\":$merchantJson,\"tag_ids\":$tagsJson,\"transaction_id\":${jcsString(transactionId.value)}}"
+    val base = "{\"merchant_id\":$merchantJson,\"tag_ids\":$tagsJson,\"transaction_id\":${jcsString(transactionId.value)}"
+    val encodedOriginalAmount = encodeOriginalAmountCanonical(originalAmountInfo)
+    if (encodedOriginalAmount == null) return "$base}"
+    return "$base,\"original_amount_info\":${jcsString(encodedOriginalAmount)}}"
 }
 
 /** Derived integrity digest; explicitly not part of equivalent-replay identity. */

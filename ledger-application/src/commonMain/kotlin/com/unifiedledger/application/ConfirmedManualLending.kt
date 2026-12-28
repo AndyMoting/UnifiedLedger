@@ -11,11 +11,14 @@ import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.LendingPosition
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.Money
+import com.unifiedledger.domain.OriginalAmountInfo
+import com.unifiedledger.domain.OriginalAmountResult
 import com.unifiedledger.domain.PostingId
 import com.unifiedledger.domain.PostingSetId
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionVersionId
+import com.unifiedledger.domain.validateOriginalAmountInfo
 import kotlin.time.Instant
 
 /**
@@ -64,6 +67,7 @@ data class ManualLendingRequestSnapshot(
     val note: String,
     val tagIds: Set<TagId> = emptySet(),
     val merchantId: MerchantId? = null,
+    val originalAmountInfo: OriginalAmountInfo? = null,
 )
 
 data class ConfirmedLendingReceipt(
@@ -180,6 +184,7 @@ data class ExplicitlyConfirmedManualLending(
     /** P7-08 08.B-1 (D-221; ruling R3): write-path-only annotation audit time (no default). */
     val createdAt: Instant,
     val confirmation: ExplicitManualSave,
+    val originalAmountInfo: OriginalAmountInfo? = null,
 ) {
     fun toSnapshot(): ManualLendingRequestSnapshot =
         ManualLendingRequestSnapshot(
@@ -196,6 +201,7 @@ data class ExplicitlyConfirmedManualLending(
             note = note,
             tagIds = tagIds,
             merchantId = merchantId,
+            originalAmountInfo = originalAmountInfo,
         )
 }
 
@@ -203,6 +209,7 @@ enum class ManualLendInputField {
     COUNTERPARTY,
     FUNDING_ACCOUNT,
     AMOUNT,
+    ORIGINAL_AMOUNT,
 }
 
 enum class ManualCollectInputField {
@@ -212,6 +219,7 @@ enum class ManualCollectInputField {
     PRINCIPAL,
     INTEREST,
     INTEREST_CATEGORY,
+    ORIGINAL_AMOUNT,
 }
 
 data class ManualLendSaveInput(
@@ -227,6 +235,7 @@ data class ManualLendSaveInput(
     val tagIds: Set<TagId> = emptySet(),
     val merchantId: MerchantId? = null,
     val confirmation: ExplicitManualSave,
+    val originalAmountInfo: OriginalAmountInfo? = null,
 )
 
 data class ManualCollectSaveInput(
@@ -245,6 +254,7 @@ data class ManualCollectSaveInput(
     val tagIds: Set<TagId> = emptySet(),
     val merchantId: MerchantId? = null,
     val confirmation: ExplicitManualSave,
+    val originalAmountInfo: OriginalAmountInfo? = null,
 )
 
 sealed interface ManualLendSaveResult {
@@ -278,6 +288,10 @@ class ExecuteManualLendingSave(
                 if (input.amount == null) add(ManualLendInputField.AMOUNT)
             }
         if (missing.isNotEmpty()) return ManualLendSaveResult.InvalidInput(missing)
+        val originalAmountInfo = input.originalAmountInfo
+        if (originalAmountInfo != null && validateOriginalAmountInfo(originalAmountInfo) is OriginalAmountResult.Failure) {
+            return ManualLendSaveResult.InvalidInput(setOf(ManualLendInputField.ORIGINAL_AMOUNT))
+        }
         val currency = checkNotNull(input.amount).currency
         return ManualLendSaveResult.Executed(
             executeConfirmed.execute(
@@ -298,6 +312,7 @@ class ExecuteManualLendingSave(
                     merchantId = input.merchantId,
                     createdAt = input.createdAt,
                     confirmation = input.confirmation,
+                    originalAmountInfo = originalAmountInfo,
                 ),
             ),
         )
@@ -314,6 +329,10 @@ class ExecuteManualLendingSave(
                 if (input.interestCategoryId == null) add(ManualCollectInputField.INTEREST_CATEGORY)
             }
         if (missing.isNotEmpty()) return ManualCollectSaveResult.InvalidInput(missing)
+        val originalAmountInfo = input.originalAmountInfo
+        if (originalAmountInfo != null && validateOriginalAmountInfo(originalAmountInfo) is OriginalAmountResult.Failure) {
+            return ManualCollectSaveResult.InvalidInput(setOf(ManualCollectInputField.ORIGINAL_AMOUNT))
+        }
         val currency = checkNotNull(input.totalReceived).currency
         return ManualCollectSaveResult.Executed(
             executeConfirmed.execute(
@@ -334,6 +353,7 @@ class ExecuteManualLendingSave(
                     merchantId = input.merchantId,
                     createdAt = input.createdAt,
                     confirmation = input.confirmation,
+                    originalAmountInfo = originalAmountInfo,
                 ),
             ),
         )

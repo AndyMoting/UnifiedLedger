@@ -5,12 +5,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -106,37 +106,46 @@ internal fun DarkCategoryGrid(
         }
         return
     }
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(4),
+    // A plain 4-column grid (rather than a nested LazyVerticalGrid) so the quick-entry form can
+    // host it inside the single outer verticalScroll above the fixed keypad on compact viewports.
+    Column(
         modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        items(categories.size, key = { index -> categories[index].categoryId.value }) { index ->
-            val category = categories[index]
-            val isSelected = category.categoryId.value == selectedId
-            val shape = RoundedCornerShape(14.dp)
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .clip(shape)
-                        .background(if (isSelected) colors.accentSoft else colors.surface2)
-                        .border(1.dp, if (isSelected) colors.accent else colors.line2, shape)
-                        .clickable(role = Role.Button, onClick = { onSelect(category.categoryId.value) }),
-                contentAlignment = Alignment.Center,
+        categories.chunked(4).forEach { rowCategories ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = category.label,
-                    color = if (isSelected) colors.accentText else colors.ink,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                )
+                rowCategories.forEach { category ->
+                    val isSelected = category.categoryId.value == selectedId
+                    val shape = RoundedCornerShape(14.dp)
+                    Box(
+                        modifier =
+                            Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                                .clip(shape)
+                                .background(if (isSelected) colors.accentSoft else colors.surface2)
+                                .border(1.dp, if (isSelected) colors.accent else colors.line2, shape)
+                                .clickable(role = Role.Button, onClick = { onSelect(category.categoryId.value) }),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = category.label,
+                            color = if (isSelected) colors.accentText else colors.ink,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    }
+                }
+                repeat(4 - rowCategories.size) {
+                    Spacer(Modifier.weight(1f))
+                }
             }
         }
     }

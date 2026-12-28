@@ -276,6 +276,7 @@ internal fun DarkDetailAnnotationCard(
     editable: Boolean,
     onEditTags: () -> Unit,
     onEditMerchant: () -> Unit,
+    onEditAnnotations: () -> Unit,
 ) {
     val colors = DarkLedgerTheme.colors
     val tagNames = annotation.tagIds.map { darkSearchTagName(catalog, it) }.sorted()
@@ -305,6 +306,15 @@ internal fun DarkDetailAnnotationCard(
             emptyText = "未关联商家",
             editable = editable,
             onClick = onEditMerchant,
+        )
+        MochiHorizontalDivider(color = colors.line)
+        DarkDetailAnnotationRow(
+            label = "原币附注",
+            pills = emptyList(),
+            text = if (annotation.originalAmountInfo != null) "已填写" else "",
+            emptyText = "未填写",
+            editable = editable,
+            onClick = onEditAnnotations,
         )
     }
 }

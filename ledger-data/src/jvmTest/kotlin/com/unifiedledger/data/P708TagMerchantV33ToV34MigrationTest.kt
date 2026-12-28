@@ -60,6 +60,13 @@ class P708TagMerchantV33ToV34MigrationTest {
             "transaction_annotation_command_receipt_guard_delete",
         )
 
+    /** B13 original-amount owners added after v34, absent from the simulated v33 surface. */
+    private val postV34OriginalAmountTables =
+        listOf(
+            "transaction_annotation_original_amount",
+            "manual_create_request_original_amount",
+        )
+
     /** The eleven new tables, in child-before-parent drop order. */
     private val newTables =
         listOf(
@@ -78,7 +85,7 @@ class P708TagMerchantV33ToV34MigrationTest {
 
     @Test
     fun versionThirtyEightIsCurrent() {
-        assertEquals(44L, LedgerDatabase.Schema.version)
+        assertEquals(45L, LedgerDatabase.Schema.version)
     }
 
     @Test
@@ -137,9 +144,11 @@ class P708TagMerchantV33ToV34MigrationTest {
                 schemaText(migratedUrl, "catalog\\_merchant%"),
                 schemaText(freshUrl, "catalog\\_merchant%"),
             )
+            // The fresh database is at the current schema; project out the post-v34 B13
+            // original-amount objects before comparing the v34 tag/annotation edge.
             assertEquals(
-                schemaText(migratedUrl, "transaction\\_annotation\\_%"),
-                schemaText(freshUrl, "transaction\\_annotation\\_%"),
+                schemaText(migratedUrl, "transaction\\_annotation\\_%").projectToV34(),
+                schemaText(freshUrl, "transaction\\_annotation\\_%").projectToV34(),
             )
         } finally {
             Files.deleteIfExists(freshPath)
@@ -292,6 +301,7 @@ class P708TagMerchantV33ToV34MigrationTest {
         JdbcSqliteDriver(url, migrationProperties()).use { driver ->
             LedgerDatabase.Schema.create(driver)
             driver.execute(null, "PRAGMA foreign_keys = OFF", 0)
+            postV34OriginalAmountTables.forEach { table -> driver.execute(null, "DROP TABLE $table", 0) }
             newTables.forEach { table -> driver.execute(null, "DROP TABLE $table", 0) }
             driver.execute(null, "PRAGMA user_version = 33", 0)
         }
@@ -317,6 +327,15 @@ class P708TagMerchantV33ToV34MigrationTest {
                 },
                 0,
             ).value
+
+    private val postV34OriginalAmountObjects =
+        setOf(
+            "transaction_annotation_original_amount",
+            "transaction_annotation_original_amount_guard_update",
+            "transaction_annotation_original_amount_guard_delete",
+        )
+
+    private fun List<String>.projectToV34(): List<String> = filterNot { row -> row.split('|').getOrNull(1) in postV34OriginalAmountObjects }
 
     private fun schemaText(
         url: String,

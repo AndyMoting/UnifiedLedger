@@ -100,6 +100,7 @@ class ExecuteManualTransferSubmission(
             note = input.note,
             tagIds = input.tagIds,
             merchantId = input.merchantId,
+            originalAmountInfo = input.originalAmountInfo,
         )
     }
 }

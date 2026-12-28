@@ -7,6 +7,7 @@ import com.unifiedledger.application.TagMerchantFilterFailureCode
 import com.unifiedledger.domain.CatalogItemKind
 import com.unifiedledger.domain.CounterpartyId
 import com.unifiedledger.domain.MerchantId
+import com.unifiedledger.domain.OriginalAmountInfo
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionVersionId
@@ -161,6 +162,7 @@ class LedgerLeaseDarkTagMerchantGateway(
         expectedCurrentVersionId: TransactionVersionId,
         retainedTagIds: Set<TagId>,
         retainedMerchantId: MerchantId?,
+        originalAmountInfo: OriginalAmountInfo?,
     ): DarkAnnotationUpdateOutcome {
         val result =
             try {
@@ -180,6 +182,7 @@ class LedgerLeaseDarkTagMerchantGateway(
                                         expectedCurrentVersionId = expectedCurrentVersionId,
                                         retainedTagIds = retainedTagIds,
                                         retainedMerchantId = retainedMerchantId,
+                                        originalAmountInfo = originalAmountInfo,
                                     )
                                 }
                             }

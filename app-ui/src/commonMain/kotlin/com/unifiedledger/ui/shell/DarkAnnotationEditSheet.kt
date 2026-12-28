@@ -20,7 +20,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,6 +44,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.AnnotationFailureCode
 import com.unifiedledger.domain.MerchantId
+import com.unifiedledger.domain.OriginalAmountInfo
+import com.unifiedledger.domain.OriginalAmountSource
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.theme.DarkLedgerTheme
@@ -75,6 +79,18 @@ internal class DarkAnnotationEditController(
         private set
     var selectedMerchantId by mutableStateOf<MerchantId?>(null)
         private set
+    var originalAmountText by mutableStateOf("")
+    var originalCurrencyCode by mutableStateOf(DARK_ORIGINAL_AMOUNT_DEFAULT_CURRENCY)
+    var originalCurrencyPrecisionText by mutableStateOf(DARK_ORIGINAL_AMOUNT_DEFAULT_PRECISION)
+    var settlementAmountText by mutableStateOf("")
+    var settlementCurrencyCode by mutableStateOf(DARK_ORIGINAL_AMOUNT_DEFAULT_SETTLEMENT_CURRENCY)
+    var settlementCurrencyPrecisionText by mutableStateOf(DARK_ORIGINAL_AMOUNT_DEFAULT_PRECISION)
+    var channelText by mutableStateOf("")
+    var quotedRateText by mutableStateOf("")
+    var quotedRateDirectionText by mutableStateOf("")
+    var originalSource by mutableStateOf(OriginalAmountSource.USER_ENTERED)
+    var originalNoteText by mutableStateOf("")
+    var referenceIdText by mutableStateOf("")
     var loading by mutableStateOf(false)
         private set
     var loadError by mutableStateOf<String?>(null)
@@ -106,6 +122,7 @@ internal class DarkAnnotationEditController(
         outcome = null
         feedbackMessage = null
         feedbackIsError = false
+        seedOriginalAmountDraft(null)
         val active = gateway
         if (active == null || !active.annotationAvailable || !active.catalogAvailable) {
             loading = false
@@ -149,6 +166,7 @@ internal class DarkAnnotationEditController(
         catalog = catalogResult.catalog
         selectedTagIds = annotationResult.annotation.tagIds
         selectedMerchantId = annotationResult.annotation.merchantId
+        seedOriginalAmountDraft(annotationResult.annotation.originalAmountInfo)
         loadError = null
         return true
     }
@@ -214,6 +232,22 @@ internal class DarkAnnotationEditController(
         val current = annotation ?: return null
         val active = gateway ?: return null
         if (submitting) return null
+        val resolvedOriginalAmountInfo =
+            when (val form = originalAmountFormResult()) {
+                DarkOriginalAmountFormResult.Absent -> null
+                is DarkOriginalAmountFormResult.Valid -> form.info
+                is DarkOriginalAmountFormResult.Invalid -> {
+                    val rejected =
+                        DarkAnnotationUpdateOutcome.Rejected(
+                            AnnotationFailureCode.ANNOTATION_ORIGINAL_AMOUNT_INVALID,
+                            form.message,
+                        )
+                    outcome = rejected
+                    feedbackMessage = form.message
+                    feedbackIsError = true
+                    return rejected
+                }
+            }
         updateSubmitting(true)
         outcome = null
         feedbackMessage = null
@@ -228,6 +262,7 @@ internal class DarkAnnotationEditController(
                     expectedCurrentVersionId = current.currentVersionId,
                     retainedTagIds = current.retainedTagIds,
                     retainedMerchantId = current.retainedMerchantId,
+                    originalAmountInfo = resolvedOriginalAmountInfo,
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -246,7 +281,9 @@ internal class DarkAnnotationEditController(
                         annotationRevision = result.newAnnotationRevision,
                         retainedTagIds = selectedTagIds,
                         retainedMerchantId = selectedMerchantId,
+                        originalAmountInfo = resolvedOriginalAmountInfo,
                     )
+                seedOriginalAmountDraft(resolvedOriginalAmountInfo)
                 feedbackMessage = "已保存"
                 feedbackIsError = false
             }
@@ -258,7 +295,9 @@ internal class DarkAnnotationEditController(
                         annotationRevision = result.newAnnotationRevision,
                         retainedTagIds = selectedTagIds,
                         retainedMerchantId = selectedMerchantId,
+                        originalAmountInfo = resolvedOriginalAmountInfo,
                     )
+                seedOriginalAmountDraft(resolvedOriginalAmountInfo)
                 feedbackMessage = "没有变化"
                 feedbackIsError = false
             }
@@ -289,6 +328,55 @@ internal class DarkAnnotationEditController(
     fun clearFeedback() {
         feedbackMessage = null
         feedbackIsError = false
+    }
+
+    fun clearOriginalAmount() {
+        seedOriginalAmountDraft(null)
+        feedbackMessage = null
+        feedbackIsError = false
+    }
+
+    internal fun originalAmountFormResult(): DarkOriginalAmountFormResult =
+        darkOriginalAmountFormResult(
+            originalAmountText = originalAmountText,
+            originalCurrencyCode = originalCurrencyCode,
+            originalCurrencyPrecisionText = originalCurrencyPrecisionText,
+            settlementAmountText = settlementAmountText,
+            settlementCurrencyCode = settlementCurrencyCode,
+            settlementCurrencyPrecisionText = settlementCurrencyPrecisionText,
+            channel = channelText,
+            quotedRateText = quotedRateText,
+            quotedRateDirection = quotedRateDirectionText,
+            source = originalSource,
+            note = originalNoteText,
+            referenceId = referenceIdText,
+        )
+
+    private fun seedOriginalAmountDraft(info: OriginalAmountInfo?) {
+        originalAmountText = info?.originalAmount?.let(::darkMoneyInputText).orEmpty()
+        originalCurrencyCode = info?.originalAmount?.currency?.code ?: DARK_ORIGINAL_AMOUNT_DEFAULT_CURRENCY
+        originalCurrencyPrecisionText =
+            info
+                ?.originalAmount
+                ?.currency
+                ?.precision
+                ?.toString() ?: DARK_ORIGINAL_AMOUNT_DEFAULT_PRECISION
+        settlementAmountText =
+            info?.sourceReportedSettlementAmount?.let(::darkMoneyInputText).orEmpty()
+        settlementCurrencyCode =
+            info?.sourceReportedSettlementAmount?.currency?.code ?: DARK_ORIGINAL_AMOUNT_DEFAULT_SETTLEMENT_CURRENCY
+        settlementCurrencyPrecisionText =
+            info
+                ?.sourceReportedSettlementAmount
+                ?.currency
+                ?.precision
+                ?.toString() ?: DARK_ORIGINAL_AMOUNT_DEFAULT_PRECISION
+        channelText = info?.channel.orEmpty()
+        quotedRateText = info?.quotedRate?.toExactString().orEmpty()
+        quotedRateDirectionText = info?.quotedRateDirection.orEmpty()
+        originalSource = info?.source ?: OriginalAmountSource.USER_ENTERED
+        originalNoteText = info?.note.orEmpty()
+        referenceIdText = info?.referenceId.orEmpty()
     }
 
     private suspend fun reloadAfterConflict(code: AnnotationFailureCode) {
@@ -385,74 +473,113 @@ internal fun DarkAnnotationEditSheet(
             annotation != null && catalog != null -> {
                 Column(
                     modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text(
-                        text = "本次选择会替换该交易的标签与商家，不影响金额与余额。",
-                        color = colors.muted,
-                        fontSize = 12.sp,
-                    )
-                    controller.feedbackMessage?.let { message ->
+                    Column(
+                        modifier =
+                            Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
                         Text(
-                            text = message,
-                            color = if (controller.feedbackIsError) colors.signal else colors.ink2,
-                            fontSize = 12.sp,
-                        )
-                    }
-                    Text(
-                        text = "标签（选填，可多选）",
-                        color = colors.ink,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    val visibleTags = darkAnnotationVisibleTags(catalog, annotation.retainedTagIds)
-                    if (visibleTags.isEmpty()) {
-                        Text(
-                            text = "当前没有可选的标签。",
+                            text = "本次选择会替换该交易的标签与商家，不影响金额与余额。",
                             color = colors.muted,
                             fontSize = 12.sp,
                         )
-                    } else {
+                        controller.feedbackMessage?.let { message ->
+                            Text(
+                                text = message,
+                                color = if (controller.feedbackIsError) colors.signal else colors.ink2,
+                                fontSize = 12.sp,
+                            )
+                        }
+                        val originalError =
+                            (controller.originalAmountFormResult() as? DarkOriginalAmountFormResult.Invalid)?.message
+                        DarkOriginalAmountFormFields(
+                            originalAmountText = controller.originalAmountText,
+                            onOriginalAmountChange = { controller.originalAmountText = it },
+                            originalCurrencyCode = controller.originalCurrencyCode,
+                            onOriginalCurrencyCodeChange = { controller.originalCurrencyCode = it },
+                            originalCurrencyPrecisionText = controller.originalCurrencyPrecisionText,
+                            onOriginalCurrencyPrecisionChange = { controller.originalCurrencyPrecisionText = it },
+                            settlementAmountText = controller.settlementAmountText,
+                            onSettlementAmountChange = { controller.settlementAmountText = it },
+                            settlementCurrencyCode = controller.settlementCurrencyCode,
+                            onSettlementCurrencyCodeChange = { controller.settlementCurrencyCode = it },
+                            settlementCurrencyPrecisionText = controller.settlementCurrencyPrecisionText,
+                            onSettlementCurrencyPrecisionChange = { controller.settlementCurrencyPrecisionText = it },
+                            channel = controller.channelText,
+                            onChannelChange = { controller.channelText = it },
+                            quotedRateText = controller.quotedRateText,
+                            onQuotedRateChange = { controller.quotedRateText = it },
+                            quotedRateDirection = controller.quotedRateDirectionText,
+                            onQuotedRateDirectionChange = { controller.quotedRateDirectionText = it },
+                            source = controller.originalSource,
+                            onSourceChange = { controller.originalSource = it },
+                            note = controller.originalNoteText,
+                            onNoteChange = { controller.originalNoteText = it },
+                            referenceId = controller.referenceIdText,
+                            onReferenceIdChange = { controller.referenceIdText = it },
+                            enabled = !controller.submitting,
+                            onClear = { controller.clearOriginalAmount() },
+                            error = originalError,
+                        )
+                        Text(
+                            text = "标签（选填，可多选）",
+                            color = colors.ink,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        val visibleTags = darkAnnotationVisibleTags(catalog, annotation.retainedTagIds)
+                        if (visibleTags.isEmpty()) {
+                            Text(
+                                text = "当前没有可选的标签。",
+                                color = colors.muted,
+                                fontSize = 12.sp,
+                            )
+                        } else {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(visibleTags, key = { it.id }) { item ->
+                                    val id = TagId(item.id)
+                                    DarkChip(
+                                        text = darkAnnotationTagLabel(item),
+                                        selected = id in controller.selectedTagIds,
+                                        enabled = !controller.submitting,
+                                        onClick = { controller.toggleTag(id) },
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = "商家（选填，最多一个）",
+                            color = colors.ink,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        val visibleMerchants =
+                            darkAnnotationVisibleMerchants(catalog, annotation.retainedMerchantId)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(visibleTags, key = { it.id }) { item ->
-                                val id = TagId(item.id)
+                            item(key = "none") {
                                 DarkChip(
-                                    text = darkAnnotationTagLabel(item),
-                                    selected = id in controller.selectedTagIds,
+                                    text = "不关联",
+                                    selected = controller.selectedMerchantId == null,
                                     enabled = !controller.submitting,
-                                    onClick = { controller.toggleTag(id) },
+                                    onClick = { controller.selectMerchant(null) },
+                                )
+                            }
+                            items(visibleMerchants, key = { it.id }) { item ->
+                                val id = MerchantId(item.id)
+                                DarkChip(
+                                    text = darkAnnotationMerchantLabel(item),
+                                    selected = controller.selectedMerchantId == id,
+                                    enabled = !controller.submitting,
+                                    onClick = { controller.selectMerchant(id) },
                                 )
                             }
                         }
                     }
-                    Text(
-                        text = "商家（选填，最多一个）",
-                        color = colors.ink,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    val visibleMerchants =
-                        darkAnnotationVisibleMerchants(catalog, annotation.retainedMerchantId)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        item(key = "none") {
-                            DarkChip(
-                                text = "不关联",
-                                selected = controller.selectedMerchantId == null,
-                                enabled = !controller.submitting,
-                                onClick = { controller.selectMerchant(null) },
-                            )
-                        }
-                        items(visibleMerchants, key = { it.id }) { item ->
-                            val id = MerchantId(item.id)
-                            DarkChip(
-                                text = darkAnnotationMerchantLabel(item),
-                                selected = controller.selectedMerchantId == id,
-                                enabled = !controller.submitting,
-                                onClick = { controller.selectMerchant(id) },
-                            )
-                        }
-                    }
-                    Spacer(Modifier.weight(1f))
+                    Spacer(Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),

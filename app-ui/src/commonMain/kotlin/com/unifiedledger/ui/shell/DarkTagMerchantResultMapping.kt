@@ -61,6 +61,7 @@ internal fun darkAnnotationFailureMessage(code: AnnotationFailureCode): String =
         AnnotationFailureCode.ANNOTATION_MERCHANT_CROSS_LEDGER -> "商家不属于当前账本"
         AnnotationFailureCode.REQUEST_IDENTITY_CONFLICT -> "请求与已有记录不一致，请刷新后重试"
         AnnotationFailureCode.ANNOTATION_CONSTRAINT_VIOLATION -> "保存未生效，请刷新后重试"
+        AnnotationFailureCode.ANNOTATION_ORIGINAL_AMOUNT_INVALID -> "原币信息无效，请检查后重试"
     }
 
 internal fun darkAnnotationUpdateOutcome(result: TransactionAnnotationResult): DarkAnnotationUpdateOutcome =

@@ -1,6 +1,7 @@
 package com.unifiedledger.ui.shell
 
 import com.unifiedledger.domain.MerchantId
+import com.unifiedledger.domain.OriginalAmountInfo
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionVersionId
@@ -29,6 +30,7 @@ internal fun loadTransactionAnnotationInLease(
             currentVersionId = snapshot.currentVersionId,
             retainedTagIds = snapshot.tagIds.toSet(),
             retainedMerchantId = snapshot.merchantId,
+            originalAmountInfo = snapshot.originalAmountInfo,
         ),
     )
 }
@@ -42,6 +44,7 @@ internal fun updateTransactionAnnotationInLease(
     expectedCurrentVersionId: TransactionVersionId,
     retainedTagIds: Set<TagId>,
     retainedMerchantId: MerchantId?,
+    originalAmountInfo: OriginalAmountInfo? = null,
 ): DarkAnnotationUpdateOutcome {
     val command =
         facade.updateTransactionAnnotation
@@ -58,6 +61,7 @@ internal fun updateTransactionAnnotationInLease(
             expectedCurrentVersionId = expectedCurrentVersionId,
             retainedTagIds = retainedTagIds,
             retainedMerchantId = retainedMerchantId,
+            originalAmountInfo = originalAmountInfo,
         ),
     )
 }

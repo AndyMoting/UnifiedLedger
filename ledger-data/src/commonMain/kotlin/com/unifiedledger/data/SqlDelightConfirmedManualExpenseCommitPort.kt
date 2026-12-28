@@ -17,6 +17,7 @@ import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.encodeAnnotationMerchantId
 import com.unifiedledger.domain.encodeAnnotationTagIds
+import com.unifiedledger.domain.encodeOriginalAmountCanonical
 import kotlin.time.Instant
 
 class SqlDelightConfirmedManualExpenseCommitPort private constructor(
@@ -118,6 +119,8 @@ class SqlDelightConfirmedManualExpenseCommitPort private constructor(
             tagIds = requestSnapshot.tagIds,
             merchantId = requestSnapshot.merchantId,
             createdAt = createdAt,
+            requestKind = ManualCreateRequestKind.EXPENSE,
+            originalAmountInfo = requestSnapshot.originalAmountInfo,
         )
     }
 
@@ -188,7 +191,13 @@ class SqlDelightConfirmedManualExpenseCommitPort private constructor(
                         )
                     }.executeAsOneOrNull(),
             ) { "Committed request is missing its receipt" }
-        return if (existing.matches(requestSnapshot)) {
+        val storedOriginalAmount =
+            database.storedManualCreateRequestOriginalAmount(
+                identity.ledgerId.value,
+                ManualCreateRequestKind.EXPENSE,
+                identity.requestId.value,
+            )
+        return if (existing.matches(requestSnapshot, storedOriginalAmount)) {
             ConfirmedManualExpenseResult.NoChange(existing.receipt)
         } else {
             ConfirmedManualExpenseResult.RequestIdentityConflict(identity)
@@ -292,7 +301,10 @@ private data class StoredCommit(
     val annotationMerchantId: String?,
     val receipt: ConfirmedExpenseReceipt,
 ) {
-    fun matches(snapshot: ManualExpenseRequestSnapshot): Boolean =
+    fun matches(
+        snapshot: ManualExpenseRequestSnapshot,
+        storedOriginalAmountCanonical: String?,
+    ): Boolean =
         amountMinor == snapshot.amount.minorUnits &&
             currencyCode == snapshot.amount.currency.code &&
             currencyPrecision ==
@@ -307,5 +319,6 @@ private data class StoredCommit(
             // the frozen "no annotation" default; a new row must carry the canonical encoding of
             // the same tag set / merchant. R-4: createdAt never participates in replay.
             annotationTagIds == encodeAnnotationTagIds(snapshot.tagIds) &&
-            annotationMerchantId == encodeAnnotationMerchantId(snapshot.merchantId)
+            annotationMerchantId == encodeAnnotationMerchantId(snapshot.merchantId) &&
+            storedOriginalAmountCanonical == encodeOriginalAmountCanonical(snapshot.originalAmountInfo)
 }

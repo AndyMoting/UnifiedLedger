@@ -10,9 +10,12 @@ import com.unifiedledger.domain.CatalogItemKind
 import com.unifiedledger.domain.CounterpartyId
 import com.unifiedledger.domain.MAX_ANNOTATION_TAGS
 import com.unifiedledger.domain.MerchantId
+import com.unifiedledger.domain.OriginalAmountInfo
+import com.unifiedledger.domain.OriginalAmountResult
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionVersionId
+import com.unifiedledger.domain.validateOriginalAmountInfo
 import com.unifiedledger.ui.tagMerchantFailureMessage
 import kotlinx.datetime.YearMonth
 
@@ -230,6 +233,7 @@ internal class FakeDarkTagMerchantGateway(
         expectedCurrentVersionId: TransactionVersionId,
         retainedTagIds: Set<TagId>,
         retainedMerchantId: MerchantId?,
+        originalAmountInfo: OriginalAmountInfo?,
     ): DarkAnnotationUpdateOutcome {
         if (!annotationAvailable) return DarkAnnotationUpdateOutcome.Unavailable("当前暂不支持修改标签与商家")
         val request =
@@ -241,6 +245,7 @@ internal class FakeDarkTagMerchantGateway(
                 expectedCurrentVersionId = expectedCurrentVersionId,
                 retainedTagIds = retainedTagIds,
                 retainedMerchantId = retainedMerchantId,
+                originalAmountInfo = originalAmountInfo,
             )
         updateRequests += request
         updateResultOverride?.let { return it }
@@ -263,6 +268,12 @@ internal class FakeDarkTagMerchantGateway(
             return DarkAnnotationUpdateOutcome.Rejected(
                 AnnotationFailureCode.ANNOTATION_TOO_MANY_TAGS,
                 darkAnnotationFailureMessage(AnnotationFailureCode.ANNOTATION_TOO_MANY_TAGS),
+            )
+        }
+        if (originalAmountInfo != null && validateOriginalAmountInfo(originalAmountInfo) is OriginalAmountResult.Failure) {
+            return DarkAnnotationUpdateOutcome.Rejected(
+                AnnotationFailureCode.ANNOTATION_ORIGINAL_AMOUNT_INVALID,
+                darkAnnotationFailureMessage(AnnotationFailureCode.ANNOTATION_ORIGINAL_AMOUNT_INVALID),
             )
         }
         val tagsById = currentCatalog.tags.associateBy { it.id }
@@ -303,6 +314,7 @@ internal class FakeDarkTagMerchantGateway(
                 annotationRevision = newRevision,
                 retainedTagIds = tagIds,
                 retainedMerchantId = merchantId,
+                originalAmountInfo = originalAmountInfo,
             )
         onWriteSuccess()
         return DarkAnnotationUpdateOutcome.Accepted(newRevision)

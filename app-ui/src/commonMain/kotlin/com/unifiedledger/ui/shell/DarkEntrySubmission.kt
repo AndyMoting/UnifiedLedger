@@ -29,6 +29,7 @@ internal fun submitInLease(
                     createdAt = now,
                     tagIds = request.tagIds,
                     merchantId = request.merchantId,
+                    originalAmountInfo = request.originalAmountInfo,
                     confirmation = ExplicitManualSave,
                 )
             mapEntryResult(submit.submit(ManualEntrySaveInput.Expense(input)))
@@ -49,6 +50,7 @@ internal fun submitInLease(
                     createdAt = now,
                     tagIds = request.tagIds,
                     merchantId = request.merchantId,
+                    originalAmountInfo = request.originalAmountInfo,
                     confirmation = ExplicitManualSave,
                 )
             mapEntryResult(submit.submit(ManualEntrySaveInput.Income(input)))
@@ -69,6 +71,7 @@ internal fun submitInLease(
                     occurredAt = now,
                     note = request.note,
                     createdAt = now,
+                    originalAmountInfo = request.originalAmountInfo,
                     confirmation = ExplicitManualSave,
                 )
             mapEntryResult(submit.submit(ManualEntrySaveInput.Transfer(input)))

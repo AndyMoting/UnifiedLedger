@@ -208,6 +208,11 @@ internal fun DarkDetailAnnotationPickerDialog(
                     expectedCurrentVersionId = annotation.currentVersionId,
                     retainedTagIds = annotation.retainedTagIds,
                     retainedMerchantId = annotation.retainedMerchantId,
+                    // `annotation` is the version-gated snapshot loaded by the reader/store: after
+                    // a financial correction the surviving revision's superseded original amount is
+                    // already null, so a tag/merchant-only save never carries it into the corrected
+                    // version's new annotation revision.
+                    originalAmountInfo = annotation.originalAmountInfo,
                 )
             submitting = false
             when (outcome) {

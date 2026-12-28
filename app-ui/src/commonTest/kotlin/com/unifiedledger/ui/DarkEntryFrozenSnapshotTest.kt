@@ -3,8 +3,11 @@ package com.unifiedledger.ui
 import com.unifiedledger.application.ManualLendingBehavior
 import com.unifiedledger.application.RequestId
 import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.domain.ExactDecimalRate
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.Money
+import com.unifiedledger.domain.OriginalAmountInfo
+import com.unifiedledger.domain.OriginalAmountSource
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.ui.shell.DARK_RECHECK_ABSENT_MESSAGE
 import com.unifiedledger.ui.shell.DARK_RECHECK_CONFIRMED_MESSAGE
@@ -717,7 +720,7 @@ class DarkEntryFrozenSnapshotTest {
             )
         val encodedSingle = singleTag.encode()
         val encodedTwo = twoTags.encode()
-        assertTrue(encodedSingle.startsWith("L2"))
+        assertTrue(encodedSingle.startsWith("L3"))
         assertNotEquals(encodedSingle, encodedTwo)
         val decodedSingle = assertIs<DarkEntryFrozenSnapshot.Lending>(DarkEntryFrozenSnapshot.decodeOrNull(encodedSingle))
         assertEquals(setOf(TagId("a\u001Fb")), decodedSingle.snapshot.tagIds)
@@ -764,5 +767,48 @@ class DarkEntryFrozenSnapshotTest {
             )
         assertNull(emptyFingerprint.toFrozenUnknown())
         assertNull(DarkEntryFrozenSnapshot.decodeOrNull(emptyFingerprint.encode()))
+    }
+
+    @Test
+    fun lendingSnapshotRoundtripsOriginalAmountAndLegacySnapshotsDecodeWithoutIt() {
+        val info =
+            OriginalAmountInfo(
+                originalAmount = Money.ofMinor(1_000L, CurrencyUnit("USD", 2)),
+                sourceReportedSettlementAmount = Money.ofMinor(7_200L, CurrencyUnit("CNY", 2)),
+                channel = "channel-a",
+                quotedRate = ExactDecimalRate.parse("7.2"),
+                quotedRateDirection = "1 USD = 7.2 CNY",
+                source = OriginalAmountSource.USER_ENTERED,
+                note = "travel",
+                referenceId = "ref-a",
+            )
+        val frozen =
+            DarkEntryFrozenSnapshot.Lending(
+                ledgerId = darkEntryLedgerId.value,
+                requestId = "req-original",
+                snapshot =
+                    darkEntryLendSnapshot().copy(
+                        tagIds = setOf(TagId("tag-1")),
+                        originalAmountInfo = info,
+                    ),
+                generationKey = "gen-1",
+            )
+        val encoded = frozen.encode()
+        assertTrue(encoded.startsWith("L3"))
+        assertEquals(frozen, DarkEntryFrozenSnapshot.decodeOrNull(encoded))
+
+        // Older L2 snapshots have no trailing original-amount field: drop the L3 field and decode
+        // them honestly with null instead of treating the missing field as malformed or copying an
+        // unrelated value.
+        val legacy = "L2" + encoded.removePrefix("L3").substringBeforeLast("|")
+        val decodedLegacy =
+            assertIs<DarkEntryFrozenSnapshot.Lending>(DarkEntryFrozenSnapshot.decodeOrNull(legacy))
+        assertNull(decodedLegacy.snapshot.originalAmountInfo)
+        assertEquals(frozen.snapshot.copy(originalAmountInfo = null), decodedLegacy.snapshot)
+
+        // An L3 snapshot whose present original-amount field is malformed fails closed.
+        val parts = encoded.split("|")
+        val malformed = (parts.dropLast(1) + "1not-a-canonical").joinToString("|")
+        assertNull(DarkEntryFrozenSnapshot.decodeOrNull(malformed))
     }
 }

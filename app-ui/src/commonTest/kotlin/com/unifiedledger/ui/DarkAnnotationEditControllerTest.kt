@@ -2,6 +2,7 @@ package com.unifiedledger.ui
 
 import com.unifiedledger.application.AnnotationFailureCode
 import com.unifiedledger.domain.MerchantId
+import com.unifiedledger.domain.OriginalAmountInfo
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionVersionId
@@ -286,6 +287,7 @@ class DarkAnnotationEditControllerTest {
                         expectedCurrentVersionId: TransactionVersionId,
                         retainedTagIds: Set<TagId>,
                         retainedMerchantId: MerchantId?,
+                        originalAmountInfo: OriginalAmountInfo?,
                     ): DarkAnnotationUpdateOutcome = throw submitToken
                 }
             val submitController = DarkAnnotationEditController(cancellingUpdate)
@@ -326,6 +328,7 @@ class DarkAnnotationEditControllerTest {
                         expectedCurrentVersionId: TransactionVersionId,
                         retainedTagIds: Set<TagId>,
                         retainedMerchantId: MerchantId?,
+                        originalAmountInfo: OriginalAmountInfo?,
                     ): DarkAnnotationUpdateOutcome {
                         started.complete(Unit)
                         gate.await()
@@ -337,6 +340,7 @@ class DarkAnnotationEditControllerTest {
                             expectedCurrentVersionId = expectedCurrentVersionId,
                             retainedTagIds = retainedTagIds,
                             retainedMerchantId = retainedMerchantId,
+                            originalAmountInfo = originalAmountInfo,
                         )
                     }
                 }
@@ -371,6 +375,7 @@ class DarkAnnotationEditControllerTest {
                         expectedCurrentVersionId: TransactionVersionId,
                         retainedTagIds: Set<TagId>,
                         retainedMerchantId: MerchantId?,
+                        originalAmountInfo: OriginalAmountInfo?,
                     ): DarkAnnotationUpdateOutcome {
                         started.complete(Unit)
                         gate.await()
@@ -382,6 +387,7 @@ class DarkAnnotationEditControllerTest {
                             expectedCurrentVersionId = expectedCurrentVersionId,
                             retainedTagIds = retainedTagIds,
                             retainedMerchantId = retainedMerchantId,
+                            originalAmountInfo = originalAmountInfo,
                         )
                     }
                 }

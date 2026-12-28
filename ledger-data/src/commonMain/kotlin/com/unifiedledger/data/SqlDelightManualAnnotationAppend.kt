@@ -2,6 +2,7 @@ package com.unifiedledger.data
 
 import com.unifiedledger.data.db.LedgerDatabase
 import com.unifiedledger.domain.MerchantId
+import com.unifiedledger.domain.OriginalAmountInfo
 import com.unifiedledger.domain.TagId
 import kotlin.time.Instant
 
@@ -32,6 +33,8 @@ internal fun LedgerDatabase.appendManualCreateAnnotation(
     tagIds: Set<TagId>,
     merchantId: MerchantId?,
     createdAt: Instant,
+    requestKind: String? = null,
+    originalAmountInfo: OriginalAmountInfo? = null,
 ) {
     ledgerQueries.insertTransactionAnnotationRevision(
         ledger_id = ledgerId,
@@ -42,6 +45,12 @@ internal fun LedgerDatabase.appendManualCreateAnnotation(
         request_id = requestId,
         created_at = createdAt.toString(),
     )
+    if (originalAmountInfo != null) {
+        insertTransactionAnnotationOriginalAmountRow(ledgerId, transactionId, 1L, originalAmountInfo)
+        if (requestKind != null) {
+            insertManualCreateRequestOriginalAmountIfPresent(ledgerId, requestKind, requestId, originalAmountInfo)
+        }
+    }
     tagIds.forEach { tagId ->
         ledgerQueries.insertTransactionAnnotationTag(ledgerId, transactionId, 1L, tagId.value)
     }

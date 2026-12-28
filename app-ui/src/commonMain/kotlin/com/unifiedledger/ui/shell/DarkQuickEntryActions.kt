@@ -78,38 +78,101 @@ internal fun darkQuickEntrySubmitAction(
     {
         if (!writeBusy) {
             message.value = null
-            scope.launch {
-                val outcome =
-                    controller.submit(
-                        kind = kind,
-                        draft = draft,
-                        categoryId = draftState.selectedCategoryId?.let { CategoryId(it) },
-                        accountId = draftState.sourceAccountId?.let { AccountId(it) },
-                        destinationAccountId =
-                            if (kind == DarkEntryKind.TRANSFER) {
-                                draftState.destinationAccountId?.let { AccountId(it) }
-                            } else {
-                                null
-                            },
-                        note = draftState.note,
-                        originalTransactionId = draftState.selectedOriginalTransactionId?.let { TransactionId(it) },
-                        arrivedAt = null,
-                        counterpartyId = draftState.selectedCounterpartyId?.let { CounterpartyId(it) },
-                        interestDraft = DarkExpressionDraft(draftState.interestText),
-                        interestCategoryId = draftState.selectedInterestCategoryId?.let { CategoryId(it) },
-                        tagIds = draftState.selectedTagIds.map { TagId(it) }.toSet(),
-                        merchantId = draftState.selectedMerchantId?.let { MerchantId(it) },
-                        refundRemainingMinorUnits = selectedRefundCandidate?.remaining?.minorUnits,
-                    )
-                when (outcome) {
-                    DarkEntrySubmitOutcome.Success -> onSaved()
-                    is DarkEntrySubmitOutcome.Rejected -> message.value = outcome.message
-                    is DarkEntrySubmitOutcome.UnknownCommit -> message.value = outcome.message
-                    DarkEntrySubmitOutcome.Busy -> Unit
+            var originalAmountMessage: String? = null
+            val originalAmountInfo =
+                if (darkEntryKindSupportsOriginalAmount(kind)) {
+                    when (val form = draftState.originalAmountFormResult()) {
+                        DarkOriginalAmountFormResult.Absent -> null
+                        is DarkOriginalAmountFormResult.Valid -> form.info
+                        is DarkOriginalAmountFormResult.Invalid -> {
+                            originalAmountMessage = form.message
+                            null
+                        }
+                    }
+                } else {
+                    null
+                }
+            if (originalAmountMessage != null) {
+                message.value = originalAmountMessage
+            } else {
+                scope.launch {
+                    val outcome =
+                        controller.submit(
+                            kind = kind,
+                            draft = draft,
+                            categoryId = draftState.selectedCategoryId?.let { CategoryId(it) },
+                            accountId = draftState.sourceAccountId?.let { AccountId(it) },
+                            destinationAccountId =
+                                if (kind == DarkEntryKind.TRANSFER) {
+                                    draftState.destinationAccountId?.let { AccountId(it) }
+                                } else {
+                                    null
+                                },
+                            note = draftState.note,
+                            originalTransactionId = draftState.selectedOriginalTransactionId?.let { TransactionId(it) },
+                            arrivedAt = null,
+                            counterpartyId = draftState.selectedCounterpartyId?.let { CounterpartyId(it) },
+                            interestDraft = DarkExpressionDraft(draftState.interestText),
+                            interestCategoryId = draftState.selectedInterestCategoryId?.let { CategoryId(it) },
+                            tagIds = draftState.selectedTagIds.map { TagId(it) }.toSet(),
+                            merchantId = draftState.selectedMerchantId?.let { MerchantId(it) },
+                            refundRemainingMinorUnits = selectedRefundCandidate?.remaining?.minorUnits,
+                            originalAmountInfo = originalAmountInfo,
+                        )
+                    when (outcome) {
+                        DarkEntrySubmitOutcome.Success -> onSaved()
+                        is DarkEntrySubmitOutcome.Rejected -> message.value = outcome.message
+                        is DarkEntrySubmitOutcome.UnknownCommit -> message.value = outcome.message
+                        DarkEntrySubmitOutcome.Busy -> Unit
+                    }
                 }
             }
         }
     }
+
+/** Entry kinds whose downstream manual-create path accepts [com.unifiedledger.domain.OriginalAmountInfo]. */
+internal fun darkEntryKindSupportsOriginalAmount(kind: DarkEntryKind): Boolean =
+    when (kind) {
+        DarkEntryKind.EXPENSE,
+        DarkEntryKind.INCOME,
+        DarkEntryKind.TRANSFER,
+        DarkEntryKind.LEND,
+        DarkEntryKind.COLLECT,
+        -> true
+        DarkEntryKind.REFUND -> false
+    }
+
+internal fun DarkQuickEntryDraftState.originalAmountFormResult(): DarkOriginalAmountFormResult =
+    darkOriginalAmountFormResult(
+        originalAmountText = originalAmountText,
+        originalCurrencyCode = originalCurrencyCode,
+        originalCurrencyPrecisionText = originalCurrencyPrecisionText,
+        settlementAmountText = settlementAmountText,
+        settlementCurrencyCode = settlementCurrencyCode,
+        settlementCurrencyPrecisionText = settlementCurrencyPrecisionText,
+        channel = channelText,
+        quotedRateText = quotedRateText,
+        quotedRateDirection = quotedRateDirectionText,
+        source = originalSource,
+        note = originalNoteText,
+        referenceId = referenceIdText,
+    )
+
+internal fun DarkQuickEntryDraftState.clearOriginalAmountDraft() {
+    originalAmountText = ""
+    originalCurrencyCode = DARK_ORIGINAL_AMOUNT_DEFAULT_CURRENCY
+    originalCurrencyPrecisionText = DARK_ORIGINAL_AMOUNT_DEFAULT_PRECISION
+    settlementAmountText = ""
+    settlementCurrencyCode = DARK_ORIGINAL_AMOUNT_DEFAULT_SETTLEMENT_CURRENCY
+    settlementCurrencyPrecisionText = DARK_ORIGINAL_AMOUNT_DEFAULT_PRECISION
+    channelText = ""
+    quotedRateText = ""
+    quotedRateDirectionText = ""
+    originalSource = com.unifiedledger.domain.OriginalAmountSource.USER_ENTERED
+    originalNoteText = ""
+    referenceIdText = ""
+    originalAmountEdited = true
+}
 
 internal fun darkQuickEntrySelectKindAction(
     controller: DarkEntryController,

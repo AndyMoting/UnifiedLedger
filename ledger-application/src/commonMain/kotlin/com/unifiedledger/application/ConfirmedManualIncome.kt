@@ -9,8 +9,11 @@ import com.unifiedledger.domain.FormalTransaction
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.Money
+import com.unifiedledger.domain.OriginalAmountInfo
+import com.unifiedledger.domain.OriginalAmountResult
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.domain.validateOriginalAmountInfo
 import kotlin.time.Instant
 
 data class ExplicitlyConfirmedManualIncome(
@@ -26,6 +29,7 @@ data class ExplicitlyConfirmedManualIncome(
     /** P7-08 08.B-1 (D-221; ruling R3): write-path-only annotation audit time (no default). */
     val createdAt: Instant,
     val confirmation: ExplicitManualSave,
+    val originalAmountInfo: OriginalAmountInfo? = null,
 )
 
 data class ManualIncomeRequestIdentity(
@@ -42,6 +46,7 @@ data class ManualIncomeRequestSnapshot(
     val note: String,
     val tagIds: Set<TagId> = emptySet(),
     val merchantId: MerchantId? = null,
+    val originalAmountInfo: OriginalAmountInfo? = null,
 )
 
 data class ConfirmedIncomeReceipt(
@@ -114,6 +119,7 @@ class ExecuteConfirmedManualIncome(
                 note = request.note,
                 tagIds = request.tagIds,
                 merchantId = request.merchantId,
+                originalAmountInfo = request.originalAmountInfo,
             )
         return commitPort.commitOnce(identity, snapshot, request.createdAt) { createFormalTransaction.create(snapshot, idSource.next()) }
     }
@@ -132,9 +138,10 @@ data class ManualIncomeSaveInput(
     val tagIds: Set<TagId> = emptySet(),
     val merchantId: MerchantId? = null,
     val confirmation: ExplicitManualSave,
+    val originalAmountInfo: OriginalAmountInfo? = null,
 )
 
-enum class ManualIncomeInputField { AMOUNT, RECEIVING_ACCOUNT, CATEGORY }
+enum class ManualIncomeInputField { AMOUNT, RECEIVING_ACCOUNT, CATEGORY, ORIGINAL_AMOUNT }
 
 sealed interface ManualIncomeSaveResult {
     data class InvalidInput(
@@ -157,6 +164,10 @@ class ExecuteManualIncomeSave(
                 if (input.receivingAccountId == null) add(ManualIncomeInputField.RECEIVING_ACCOUNT)
             }
         if (missing.isNotEmpty()) return ManualIncomeSaveResult.InvalidInput(missing)
+        val originalAmountInfo = input.originalAmountInfo
+        if (originalAmountInfo != null && validateOriginalAmountInfo(originalAmountInfo) is OriginalAmountResult.Failure) {
+            return ManualIncomeSaveResult.InvalidInput(setOf(ManualIncomeInputField.ORIGINAL_AMOUNT))
+        }
         return ManualIncomeSaveResult.Executed(
             executeConfirmed.execute(
                 ExplicitlyConfirmedManualIncome(
@@ -171,6 +182,7 @@ class ExecuteManualIncomeSave(
                     merchantId = input.merchantId,
                     createdAt = input.createdAt,
                     confirmation = input.confirmation,
+                    originalAmountInfo = originalAmountInfo,
                 ),
             ),
         )

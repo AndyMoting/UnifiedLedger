@@ -10,8 +10,11 @@ import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.Money
+import com.unifiedledger.domain.OriginalAmountInfo
+import com.unifiedledger.domain.OriginalAmountResult
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.domain.validateOriginalAmountInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlin.time.Instant
@@ -276,6 +279,7 @@ class DarkEntryController(
         tagIds: Set<TagId> = emptySet(),
         merchantId: MerchantId? = null,
         refundRemainingMinorUnits: Long? = null,
+        originalAmountInfo: OriginalAmountInfo? = null,
     ): DarkEntrySubmitOutcome {
         if (!submitMutex.tryLock()) return DarkEntrySubmitOutcome.Busy
         try {
@@ -286,6 +290,12 @@ class DarkEntryController(
             unknownCommitMessage?.let { return DarkEntrySubmitOutcome.UnknownCommit(it) }
             if (rechecking) return DarkEntrySubmitOutcome.Busy
             val currentOptions = options ?: return DarkEntrySubmitOutcome.Rejected(NOT_READY_MESSAGE)
+            if (originalAmountInfo != null) {
+                val validation = validateOriginalAmountInfo(originalAmountInfo)
+                if (validation is OriginalAmountResult.Failure) {
+                    return DarkEntrySubmitOutcome.Rejected(darkOriginalAmountViolationMessage(validation.violation))
+                }
+            }
             if (kind == DarkEntryKind.REFUND && !currentOptions.refundAvailable) {
                 return DarkEntrySubmitOutcome.Rejected("当前暂不支持退款到账，请稍后再试")
             }
@@ -308,7 +318,7 @@ class DarkEntryController(
                         if (!isSelectableAccount(currentOptions, kind, accountId)) {
                             return DarkEntrySubmitOutcome.Rejected("请选择有效的账户")
                         }
-                        DarkEntrySubmitRequest.Expense(money, categoryId, accountId, note, tagIds, merchantId)
+                        DarkEntrySubmitRequest.Expense(money, categoryId, accountId, note, tagIds, merchantId, originalAmountInfo)
                     }
                     DarkEntryKind.INCOME -> {
                         if (categoryId == null || accountId == null) {
@@ -317,7 +327,7 @@ class DarkEntryController(
                         if (!isSelectableAccount(currentOptions, kind, accountId)) {
                             return DarkEntrySubmitOutcome.Rejected("请选择有效的账户")
                         }
-                        DarkEntrySubmitRequest.Income(money, categoryId, accountId, note, tagIds, merchantId)
+                        DarkEntrySubmitRequest.Income(money, categoryId, accountId, note, tagIds, merchantId, originalAmountInfo)
                     }
                     DarkEntryKind.TRANSFER -> {
                         if (accountId == null || destinationAccountId == null) {
@@ -332,7 +342,7 @@ class DarkEntryController(
                         if (!isSelectableAccount(currentOptions, kind, destinationAccountId)) {
                             return DarkEntrySubmitOutcome.Rejected("请选择有效的转入账户")
                         }
-                        DarkEntrySubmitRequest.Transfer(money, accountId, destinationAccountId, note)
+                        DarkEntrySubmitRequest.Transfer(money, accountId, destinationAccountId, note, originalAmountInfo)
                     }
                     DarkEntryKind.REFUND -> {
                         val original =
@@ -372,6 +382,7 @@ class DarkEntryController(
                             tagIds = tagIds,
                             merchantId = merchantId,
                             occurredAt = arrivedAt,
+                            originalAmountInfo = originalAmountInfo,
                         )
                     }
                     DarkEntryKind.COLLECT -> {
@@ -411,6 +422,7 @@ class DarkEntryController(
                             tagIds = tagIds,
                             merchantId = merchantId,
                             occurredAt = arrivedAt,
+                            originalAmountInfo = originalAmountInfo,
                         )
                     }
                 }

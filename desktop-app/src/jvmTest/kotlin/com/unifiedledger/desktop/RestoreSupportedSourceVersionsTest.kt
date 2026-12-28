@@ -30,7 +30,8 @@ class RestoreSupportedSourceVersionsTest {
             RESTORE_SUPPORTED_SOURCE_VERSIONS.all { it < current },
             "every whitelisted version precedes the current one; the current version passes without the set",
         )
-        // The concrete admission this batch owes: 43 is the version the v44 edge migrates.
+        // The concrete admission this batch owes: 44 is the version the v45 edge migrates.
+        assertTrue(44L in RESTORE_SUPPORTED_SOURCE_VERSIONS, "the v44 backup the v45 edge migrates stays admitted")
         assertTrue(43L in RESTORE_SUPPORTED_SOURCE_VERSIONS, "the v43 backup the v44 edge migrates stays admitted")
         assertTrue(42L in RESTORE_SUPPORTED_SOURCE_VERSIONS, "the v42 backup the v43 edge migrates stays admitted")
         assertTrue(41L in RESTORE_SUPPORTED_SOURCE_VERSIONS, "the v41 backup the v42 edge migrates stays admitted")
