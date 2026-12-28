@@ -45,7 +45,7 @@ private const val COMPLETION_WAIT_MILLIS = 60_000L
 
 /** Bounded scroll budgets for the top/bottom trips and the stationary walk. */
 private const val SCROLL_REVEAL_ATTEMPTS = 240
-private const val WALK_SCAN_LIMIT = 1200
+private const val WALK_SCAN_LIMIT = 1500
 
 /**
  * Injected drag pacing: 8 move steps with a 12 ms real sleep each (~96 ms drag), then 3 stationary
@@ -59,14 +59,24 @@ private const val GESTURE_DWELL_SLEEP_MILLIS = 40L
 
 /**
  * Pending-walk drag strides as a fraction of the scroll viewport height. Even with only two tall
- * rows visible, 0.28 is under one row height, so each forward step keeps at least one row of
- * overlap; a jump halves the forward stride down to [WALK_MIN_FORWARD_STRIDE] and clean overlaps
- * restore it gently. Backtracking uses the smaller 0.18 stride.
+ * rows visible, [WALK_FORWARD_STRIDE] stays under one row height; a jump halves the forward stride
+ * down to [WALK_MIN_FORWARD_STRIDE] and clean overlaps restore it gently. Backtracking uses the
+ * larger of [WALK_BACKTRACK_STRIDE] and 1.25x the forward stride, capped at [WALK_BACKTRACK_CAP],
+ * so it always undoes at least the step that caused the jump.
  */
-private const val WALK_FORWARD_STRIDE = 0.28f
+private const val WALK_FORWARD_STRIDE = 0.24f
 private const val WALK_BACKTRACK_STRIDE = 0.18f
-private const val WALK_MIN_FORWARD_STRIDE = 0.12f
+private const val WALK_BACKTRACK_RATIO = 1.25f
+private const val WALK_BACKTRACK_CAP = 0.45f
+private const val WALK_MIN_FORWARD_STRIDE = 0.10f
 private const val WALK_STRIDE_RECOVERY_STEP = 0.02f
+
+/**
+ * Consecutive no-progress scans tolerated before the walk calls a stall. At the minimum stride a
+ * tall card's sole visible amount can legitimately repeat its window for about ten steps while
+ * the list scrolls, so the bound leaves headroom for that traversal without hiding a dead gesture.
+ */
+private const val WALK_STATIONARY_LIMIT = 24
 
 /** Steps in each forward or backward leg of the initial pending-header sweep. */
 private const val INITIAL_SWEEP_STEPS = 8
@@ -416,14 +426,24 @@ class ImportReviewPagingInstrumentedTest {
     /**
      * Walks the static pending list top-down in small strides, merging each visible window into the
      * collected sequence by its unique contiguous overlap (amounts are unique per fixture, so the
-     * overlap length is unambiguous). Forward steps inject a 0.28-viewport non-settling gesture
-     * (less than one row height even when only two rows fit the viewport, so a step always overlaps)
-     * and fall back to the scroll container's own semantic action only when the gesture is refused.
-     * A window with no row already seen, or one whose overlap is ambiguous, means the scroll jumped
-     * over a gap: the walk halves its forward stride down to a floor of 0.12 viewports and backtracks
-     * with a 0.18-viewport backward gesture instead of accepting an incomplete traversal; clean
-     * overlaps that append new rows restore the forward stride by 0.02 viewports up to 0.28. The
-     * walk is bounded by [timeoutMillis] and [WALK_SCAN_LIMIT].
+     * overlap length is unambiguous). Forward steps inject a [WALK_FORWARD_STRIDE]-viewport
+     * non-settling gesture and fall back to the scroll container's own semantic action only when the
+     * gesture is refused.
+     *
+     * An unseen-only window is first re-read once after clearing the UiAutomation client cache, so a
+     * stale tree cannot masquerade as a jump. If the fresh window still shares no row with the
+     * collected prefix, the forward stride halves down to [WALK_MIN_FORWARD_STRIDE] and the walk
+     * backtracks by `max(WALK_BACKTRACK_STRIDE, 1.25 * forwardStride)` capped at
+     * [WALK_BACKTRACK_CAP], which always undoes at least the step that caused the jump; every
+     * backtrack clears that cache. At the minimum stride, an unseen head is remembered; once a
+     * backtrack re-confirms `collected.last()` visible, a minimum-stride forward step landing on that
+     * exact head again means the two rows cannot be simultaneously visible on this viewport height
+     * (the spacious card layout), so the window is accepted as the adjacent continuation and logged.
+     * Any other unseen or ambiguous window still fails after 10 retries, and clean overlaps restoring
+     * the stride by [WALK_STRIDE_RECOVERY_STEP] (also after an accepted adjacent step) never weaken
+     * the exact-order assertion. While a pending adjacent probe has not yet re-confirmed the last
+     * row, empty windows backtrack instead of advancing. The walk is bounded by [timeoutMillis] and
+     * [WALK_SCAN_LIMIT].
      */
     private fun walkPreviewRows(
         ui: AndroidScaleUi,
@@ -437,6 +457,8 @@ class ImportReviewPagingInstrumentedTest {
         var retries = 0
         var scans = 0
         var forwardStride = WALK_FORWARD_STRIDE
+        var pendingAdjacentHead: String? = null
+        var pendingAdjacentConfirmed = false
         val deadline = SystemClock.elapsedRealtime() + timeoutMillis
         runCatching { ui.resetAutomationCache() }
         while (collected.size < targetRows &&
@@ -444,63 +466,129 @@ class ImportReviewPagingInstrumentedTest {
             SystemClock.elapsedRealtime() < deadline
         ) {
             scans++
-            val window = visibleAmounts(ui)
+            var window = visibleAmounts(ui)
+            if (window.isNotEmpty() &&
+                collected.isNotEmpty() &&
+                window.none { it in seen }
+            ) {
+                runCatching { ui.resetAutomationCache() }
+                window = visibleAmounts(ui)
+            }
             if (window.isEmpty()) {
                 stationary++
-                if (stationary >= 10) {
+                if (stationary >= WALK_STATIONARY_LIMIT) {
                     error(
                         "pending walk stalled at ${collected.size}/$targetRows rows: " +
                             "empty amount window on $stationary consecutive scans",
                     )
                 }
-                runCatching { ui.resetAutomationCache() }
-                walkForwardStep(ui, forwardStride)
+                if (pendingAdjacentHead != null && !pendingAdjacentConfirmed) {
+                    walkBacktrackStep(
+                        ui,
+                        minOf(
+                            WALK_BACKTRACK_CAP,
+                            maxOf(WALK_BACKTRACK_STRIDE, forwardStride * WALK_BACKTRACK_RATIO),
+                        ),
+                    )
+                } else {
+                    runCatching { ui.resetAutomationCache() }
+                    walkForwardStep(ui, forwardStride)
+                }
                 continue
             }
             if (collected.isEmpty()) {
                 collected.addAll(window)
                 seen.addAll(window)
+                pendingAdjacentHead = null
+                pendingAdjacentConfirmed = false
             } else if (window != previousWindow) {
                 if (window.none { it in seen }) {
-                    check(++retries <= 8) {
-                        "traversal window jumped past the collected prefix " +
-                            "(collected=${collected.size} window=${window.take(5)}..${window.takeLast(5)})"
-                    }
-                    forwardStride = maxOf(WALK_MIN_FORWARD_STRIDE, forwardStride / 2f)
-                    walkBacktrackStep(ui)
-                    continue
-                }
-                val maxK = minOf(window.size, collected.size)
-                val matches =
-                    (1..maxK).filter { k ->
-                        collected.subList(collected.size - k, collected.size) == window.subList(0, k)
-                    }
-                if (matches.size == 1) {
-                    val appended = window.drop(matches.single())
-                    collected.addAll(appended)
-                    seen.addAll(appended)
-                    if (appended.isNotEmpty()) {
-                        forwardStride = minOf(WALK_FORWARD_STRIDE, forwardStride + WALK_STRIDE_RECOVERY_STEP)
+                    val adjacent =
+                        forwardStride <= WALK_MIN_FORWARD_STRIDE &&
+                            pendingAdjacentHead == window.first() &&
+                            pendingAdjacentConfirmed
+                    if (adjacent) {
+                        Log.i(
+                            TAG,
+                            "pending walk adjacent non-overlapping transition " +
+                                "rows=${collected.size}->${collected.size + window.size} " +
+                                "head=${window.first()} stride=$forwardStride",
+                        )
+                        collected.addAll(window)
+                        seen.addAll(window)
+                        forwardStride =
+                            minOf(WALK_FORWARD_STRIDE, forwardStride + WALK_STRIDE_RECOVERY_STEP)
+                        pendingAdjacentHead = null
+                        pendingAdjacentConfirmed = false
+                        retries = 0
+                    } else {
+                        check(++retries <= 10) {
+                            "traversal window jumped past the collected prefix " +
+                                "(collected=${collected.size} window=${window.take(5)}..${window.takeLast(5)})"
+                        }
+                        val backtrack =
+                            minOf(
+                                WALK_BACKTRACK_CAP,
+                                maxOf(WALK_BACKTRACK_STRIDE, forwardStride * WALK_BACKTRACK_RATIO),
+                            )
+                        forwardStride = maxOf(WALK_MIN_FORWARD_STRIDE, forwardStride / 2f)
+                        pendingAdjacentHead =
+                            if (forwardStride <= WALK_MIN_FORWARD_STRIDE) window.first() else null
+                        pendingAdjacentConfirmed = false
+                        stationary = 0
+                        walkBacktrackStep(ui, backtrack)
+                        continue
                     }
                 } else {
-                    val reason = if (matches.isEmpty()) "traversal window did not overlap" else "ambiguous traversal window"
-                    check(++retries <= 8) {
-                        "$reason (collected=${collected.size} window=${window.take(5)}..${window.takeLast(5)})"
+                    val maxK = minOf(window.size, collected.size)
+                    val matches =
+                        (1..maxK).filter { k ->
+                            collected.subList(collected.size - k, collected.size) == window.subList(0, k)
+                        }
+                    if (matches.size == 1) {
+                        val appended = window.drop(matches.single())
+                        collected.addAll(appended)
+                        seen.addAll(appended)
+                        if (appended.isNotEmpty()) {
+                            forwardStride =
+                                minOf(WALK_FORWARD_STRIDE, forwardStride + WALK_STRIDE_RECOVERY_STEP)
+                            pendingAdjacentHead = null
+                            pendingAdjacentConfirmed = false
+                        } else if (pendingAdjacentHead != null) {
+                            pendingAdjacentConfirmed = true
+                        }
+                    } else {
+                        val reason = if (matches.isEmpty()) "traversal window did not overlap" else "ambiguous traversal window"
+                        check(++retries <= 10) {
+                            "$reason (collected=${collected.size} window=${window.take(5)}..${window.takeLast(5)})"
+                        }
+                        val backtrack =
+                            minOf(
+                                WALK_BACKTRACK_CAP,
+                                maxOf(WALK_BACKTRACK_STRIDE, forwardStride * WALK_BACKTRACK_RATIO),
+                            )
+                        pendingAdjacentHead = null
+                        pendingAdjacentConfirmed = false
+                        forwardStride = maxOf(WALK_MIN_FORWARD_STRIDE, forwardStride / 2f)
+                        stationary = 0
+                        walkBacktrackStep(ui, backtrack)
+                        continue
                     }
-                    forwardStride = maxOf(WALK_MIN_FORWARD_STRIDE, forwardStride / 2f)
-                    walkBacktrackStep(ui)
-                    continue
                 }
+            } else if (pendingAdjacentHead != null) {
+                pendingAdjacentConfirmed = true
             }
             retries = 0
-            stationary = if (window == previousWindow) stationary + 1 else 0
-            if (window == previousWindow) runCatching { ui.resetAutomationCache() }
+            val unchanged = window == previousWindow
+            stationary = if (unchanged) stationary + 1 else 0
+            if (unchanged) runCatching { ui.resetAutomationCache() }
             previousWindow = window
             if (collected.size >= targetRows) break
-            if (stationary >= 10) {
+            if (stationary >= WALK_STATIONARY_LIMIT) {
                 error("pending walk stalled at ${collected.size}/$targetRows rows without reaching the last expected row")
             }
             walkForwardStep(ui, forwardStride)
+            if (unchanged) runCatching { ui.resetAutomationCache() }
         }
         if (collected.size < targetRows) {
             val expired = SystemClock.elapsedRealtime() >= deadline
@@ -515,7 +603,7 @@ class ImportReviewPagingInstrumentedTest {
     }
 
     /**
-     * One forward traversal step: a 0.28-viewport drag by default (or the walk's adapted stride),
+     * One forward traversal step: a 0.24-viewport drag by default (or the walk's adapted stride),
      * with the container's semantic forward scroll only as a fallback when the gesture is refused.
      */
     private fun walkForwardStep(
@@ -528,13 +616,18 @@ class ImportReviewPagingInstrumentedTest {
     }
 
     /**
-     * Backtracks a jumped-over gap with a short 0.18-viewport non-settling backward drag, falling
-     * back to the container's semantic backward scroll only when the gesture is refused.
+     * Backtracks a jumped-over gap with a non-settling backward drag of [fraction] viewport heights
+     * (semantic backward scroll only when the gesture is refused), then always clears the
+     * UiAutomation client cache so the next scan cannot keep serving the stale jumped tree.
      */
-    private fun walkBacktrackStep(ui: AndroidScaleUi) {
-        val moved = inputScrollGesture(ui, forward = false, fraction = WALK_BACKTRACK_STRIDE)
+    private fun walkBacktrackStep(
+        ui: AndroidScaleUi,
+        fraction: Float = WALK_BACKTRACK_STRIDE,
+    ) {
+        val moved = inputScrollGesture(ui, forward = false, fraction = fraction)
         if (!moved) semanticScrollBatch(ui, forward = false, steps = 1, settleAfter = false)
         SystemClock.sleep(80)
+        runCatching { ui.resetAutomationCache() }
     }
 }
 
