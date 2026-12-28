@@ -393,9 +393,9 @@ class ImportReviewPagingInstrumentedTest {
     /**
      * Walks the static pending list top-down in small strides, merging each visible window into the
      * collected sequence by its unique contiguous overlap (amounts are unique per fixture, so the
-     * overlap length is unambiguous). Forward steps prefer the scroll container's own semantic
-     * action (one IPC, about a viewport per step) and fall back to a 0.78-viewport gesture; a window
-     * with no row already seen means the scroll jumped over a gap, so it backtracks with a
+     * overlap length is unambiguous). Forward steps inject a 0.55-viewport non-settling gesture
+     * and fall back to the scroll container's own semantic action only when the gesture is refused;
+     * a window with no row already seen means the scroll jumped over a gap, so it backtracks with a
      * 0.35-viewport backward gesture instead of accepting an incomplete traversal. The walk is bounded
      * by [timeoutMillis] and [WALK_SCAN_LIMIT].
      */
@@ -482,10 +482,10 @@ class ImportReviewPagingInstrumentedTest {
         return collected
     }
 
-    /** One forward traversal step: semantic scroll first (one IPC), then a 0.78-viewport drag. */
+    /** One forward traversal step: a 0.55-viewport drag, with semantic scroll only as fallback. */
     private fun walkForwardStep(ui: AndroidScaleUi) {
-        val moved = semanticScrollBatch(ui, forward = true, steps = 1, settleAfter = false)
-        if (!moved) inputScrollGesture(ui, forward = true, fraction = 0.78f)
+        val moved = inputScrollGesture(ui, forward = true, fraction = 0.55f)
+        if (!moved) semanticScrollBatch(ui, forward = true, steps = 1, settleAfter = false)
         SystemClock.sleep(80)
     }
 
