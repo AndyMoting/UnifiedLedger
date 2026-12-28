@@ -3,6 +3,7 @@ package com.unifiedledger.domain
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 private val planId = RecurringBillPlanId("plan-b14")
@@ -73,7 +74,7 @@ private fun wake(
     windowEnd: RecurringBillDate,
     today: RecurringBillDate,
     existing: List<RecurringBillOccurrence> = emptyList(),
-): DomainResult<RecurringBillGenerationResult> =
+): RecurringBillResult<RecurringBillGenerationResult> =
     generateRecurringBillOccurrences(
         plan = plan,
         existingOccurrences = existing,
@@ -1249,3 +1250,7 @@ class RecurringBillScheduleTest {
         assertEquals(existing, revisedWake.occurrences)
     }
 }
+
+private inline fun <reified T> success(result: RecurringBillResult<T>): T = assertIs<RecurringBillResult.Success<T>>(result).value
+
+private fun failure(result: RecurringBillResult<*>): RecurringBillViolation = assertIs<RecurringBillResult.Failure>(result).violation

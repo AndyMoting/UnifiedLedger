@@ -182,37 +182,37 @@ data class RecurringBillPlan private constructor(
             revision: Int = 1,
             effectiveFrom: RecurringBillDate = anchorDate,
             effectiveUntil: RecurringBillDate? = null,
-        ): DomainResult<RecurringBillPlan> {
+        ): RecurringBillResult<RecurringBillPlan> {
             if (planId.value.isBlank()) {
-                return DomainResult.Failure(RecurringBillViolation.PlanIdRequired)
+                return RecurringBillResult.Failure(RecurringBillViolation.PlanIdRequired)
             }
             if (ledgerId.value.isBlank()) {
-                return DomainResult.Failure(RecurringBillViolation.LedgerIdRequired)
+                return RecurringBillResult.Failure(RecurringBillViolation.LedgerIdRequired)
             }
             if (revision < 1) {
-                return DomainResult.Failure(RecurringBillViolation.RevisionMustBeAtLeastOne)
+                return RecurringBillResult.Failure(RecurringBillViolation.RevisionMustBeAtLeastOne)
             }
             when (amountKind) {
                 RecurringBillAmountKind.FIXED -> {
                     if (fixedAmount == null) {
-                        return DomainResult.Failure(RecurringBillViolation.FixedAmountRequired)
+                        return RecurringBillResult.Failure(RecurringBillViolation.FixedAmountRequired)
                     }
                     if (fixedAmount.minorUnits <= 0L) {
-                        return DomainResult.Failure(RecurringBillViolation.FixedAmountMustBePositive)
+                        return RecurringBillResult.Failure(RecurringBillViolation.FixedAmountMustBePositive)
                     }
                 }
                 RecurringBillAmountKind.ESTIMATED -> {
                     if (fixedAmount != null) {
-                        return DomainResult.Failure(
+                        return RecurringBillResult.Failure(
                             RecurringBillViolation.FixedAmountNotAllowedForEstimatedAmount,
                         )
                     }
                 }
             }
             if (effectiveUntil != null && effectiveUntil < effectiveFrom) {
-                return DomainResult.Failure(RecurringBillViolation.EffectiveUntilBeforeEffectiveFrom)
+                return RecurringBillResult.Failure(RecurringBillViolation.EffectiveUntilBeforeEffectiveFrom)
             }
-            return DomainResult.Success(
+            return RecurringBillResult.Success(
                 RecurringBillPlan(
                     planId = planId,
                     ledgerId = ledgerId,
@@ -320,8 +320,23 @@ data class RecurringBillGenerationResult(
             )
 }
 
+/**
+ * Result of a pure recurring bill schedule operation. This slice keeps its own sealed result
+ * hierarchy, like [StagedPaymentResult], so its violation type stays out of the global
+ * [DomainViolation] hierarchy.
+ */
+sealed interface RecurringBillResult<out T> {
+    data class Success<out T>(
+        val value: T,
+    ) : RecurringBillResult<T>
+
+    data class Failure(
+        val violation: RecurringBillViolation,
+    ) : RecurringBillResult<Nothing>
+}
+
 /** Typed rejections of the pure recurring bill schedule domain slice. */
-sealed interface RecurringBillViolation : DomainViolation {
+sealed interface RecurringBillViolation {
     data object PlanIdRequired : RecurringBillViolation
 
     data object LedgerIdRequired : RecurringBillViolation
@@ -410,13 +425,13 @@ fun generateRecurringBillOccurrences(
     windowStart: RecurringBillDate,
     windowEnd: RecurringBillDate,
     today: RecurringBillDate,
-): DomainResult<RecurringBillGenerationResult> {
+): RecurringBillResult<RecurringBillGenerationResult> {
     if (windowEnd < windowStart) {
-        return DomainResult.Failure(RecurringBillViolation.InvertedGenerationWindow)
+        return RecurringBillResult.Failure(RecurringBillViolation.InvertedGenerationWindow)
     }
     val windowDays = windowEnd.toEpochDay() - windowStart.toEpochDay() + 1L
     if (windowDays > RECURRING_BILL_MAX_GENERATION_WINDOW_DAYS.toLong()) {
-        return DomainResult.Failure(RecurringBillViolation.GenerationWindowTooLarge)
+        return RecurringBillResult.Failure(RecurringBillViolation.GenerationWindowTooLarge)
     }
 
     val relevantExisting = mutableListOf<RecurringBillOccurrence>()
@@ -432,7 +447,7 @@ fun generateRecurringBillOccurrences(
                 occurrenceKey = occurrence.key.value,
             )
         if (!existingIdentities.add(identity)) {
-            return DomainResult.Failure(RecurringBillViolation.DuplicateExistingOccurrenceKey)
+            return RecurringBillResult.Failure(RecurringBillViolation.DuplicateExistingOccurrenceKey)
         }
         val current = recurringBillReclassifiedExisting(plan, occurrence, today)
         relevantExisting.add(current)
@@ -447,7 +462,7 @@ fun generateRecurringBillOccurrences(
     val untouchedResult = untouchedExisting.toList()
 
     if (plan.paused) {
-        return DomainResult.Success(
+        return RecurringBillResult.Success(
             RecurringBillGenerationResult(
                 newOccurrences = emptyList(),
                 existingOccurrences = existingResult,
@@ -466,7 +481,7 @@ fun generateRecurringBillOccurrences(
             else -> windowEnd
         }
     if (lower > upper) {
-        return DomainResult.Success(
+        return RecurringBillResult.Success(
             RecurringBillGenerationResult(
                 newOccurrences = emptyList(),
                 existingOccurrences = existingResult,
@@ -493,10 +508,10 @@ fun generateRecurringBillOccurrences(
         if (identity in existingIdentities) continue
         newOccurrences.add(recurringBillProposedOccurrence(plan, key, scheduledDate, today))
         if (newOccurrences.size > RECURRING_BILL_MAX_GENERATED_OCCURRENCES) {
-            return DomainResult.Failure(RecurringBillViolation.TooManyOccurrencesRequested)
+            return RecurringBillResult.Failure(RecurringBillViolation.TooManyOccurrencesRequested)
         }
     }
-    return DomainResult.Success(
+    return RecurringBillResult.Success(
         RecurringBillGenerationResult(
             newOccurrences = newOccurrences.toList(),
             existingOccurrences = existingResult,
