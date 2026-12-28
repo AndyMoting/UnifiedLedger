@@ -176,7 +176,7 @@ internal fun DarkDetailContent(
     var relatedExpanded by rememberSaveable(detail.transactionId) { mutableStateOf(false) }
     var merchantExpanded by rememberSaveable(detail.transactionId) { mutableStateOf(false) }
     val postedSettlementAmount = darkPostedSettlementAmount(detail.legs)
-    val effectiveOriginalInfo = detail.originalAmountInfo ?: annotation?.originalAmountInfo
+    val effectiveOriginalInfo = if (annotation != null) annotation.originalAmountInfo else detail.originalAmountInfo
     val inlineField = inlineState.activeField
     val amountEditing = inlineField == DarkInlineField.AMOUNT
     val noteEditing = inlineField == DarkInlineField.NOTE

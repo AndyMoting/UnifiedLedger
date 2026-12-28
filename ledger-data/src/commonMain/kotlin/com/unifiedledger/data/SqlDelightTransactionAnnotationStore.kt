@@ -17,6 +17,7 @@ import com.unifiedledger.domain.DomainResult
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.NO_ANNOTATION_REVISION
+import com.unifiedledger.domain.OriginalAmountInfo
 import com.unifiedledger.domain.OriginalAmountResult
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionAnnotation
@@ -121,22 +122,25 @@ class SqlDelightTransactionAnnotationStore private constructor(
                         note,
                         referenceId,
                         ->
-                        originalAmountInfoFromColumns(
-                            originalAmountMinor = originalAmountMinor,
-                            originalCurrencyCode = originalCurrencyCode,
-                            originalCurrencyPrecision = originalCurrencyPrecision,
-                            settlementMinor = settlementMinor,
-                            settlementCurrencyCode = settlementCurrencyCode,
-                            settlementCurrencyPrecision = settlementCurrencyPrecision,
-                            channel = channel,
-                            rateNumerator = rateNumerator,
-                            rateDenominator = rateDenominator,
-                            rateDirection = rateDirection,
-                            sourceName = sourceName,
-                            note = note,
-                            referenceId = referenceId,
+                        OriginalAmountLookup(
+                            originalAmountInfoFromColumns(
+                                originalAmountMinor = originalAmountMinor,
+                                originalCurrencyCode = originalCurrencyCode,
+                                originalCurrencyPrecision = originalCurrencyPrecision,
+                                settlementMinor = settlementMinor,
+                                settlementCurrencyCode = settlementCurrencyCode,
+                                settlementCurrencyPrecision = settlementCurrencyPrecision,
+                                channel = channel,
+                                rateNumerator = rateNumerator,
+                                rateDenominator = rateDenominator,
+                                rateDirection = rateDirection,
+                                sourceName = sourceName,
+                                note = note,
+                                referenceId = referenceId,
+                            ),
                         )
                     }.executeAsOneOrNull()
+                    ?.info
             }
         return TransactionAnnotationSnapshot(
             ledgerId = ledgerId,
@@ -395,6 +399,10 @@ private data class StoredAnnotationRequest(
 ) {
     fun matches(request: TransactionAnnotationRequest): Boolean = transactionId == request.transactionId.value && requestSnapshot == request.requestSnapshot
 }
+
+private data class OriginalAmountLookup(
+    val info: OriginalAmountInfo?,
+)
 
 private class AnnotationTypedRollback(
     val result: TransactionAnnotationResult,
