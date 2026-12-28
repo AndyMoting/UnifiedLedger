@@ -277,7 +277,7 @@ class DarkSuggestionPrefillFlowTest {
         val draftState = draftStateFor(seed)
         assertTrue(gateway.requests.isEmpty(), "reaching the prefilled form performs zero writes")
         // Cancelling just drops the draft state; nothing was ever submitted.
-        assertNull(draftState.selectedOriginalTransactionIdState.value)
+        assertNull(draftState.selectedOriginalTransactionId)
         assertTrue(gateway.requests.isEmpty())
 
         val message = mutableStateOf<String?>(null)
