@@ -17,6 +17,33 @@ class QuickEntryOneTapCoordinator(
     private val nextIntentId: () -> String,
     private val nextRequestId: () -> RequestId,
 ) {
+    private enum class DispatchMode {
+        AUTO,
+        EXPLICIT_RECONFIRM,
+    }
+
+    private sealed interface PersistedLookup {
+        data class Found(
+            val intent: QuickEntryOneTapIntent,
+        ) : PersistedLookup
+
+        data object Missing : PersistedLookup
+
+        data object Unavailable : PersistedLookup
+    }
+
+    private sealed interface ReceiptCheck {
+        data class Committed(
+            val transactionId: TransactionId,
+        ) : ReceiptCheck
+
+        data object Absent : ReceiptCheck
+
+        data object SnapshotConflict : ReceiptCheck
+
+        data object Unavailable : ReceiptCheck
+    }
+
     fun execute(
         ledgerId: LedgerId,
         template: QuickEntryTemplate,
@@ -98,60 +125,95 @@ class QuickEntryOneTapCoordinator(
                 is QuickEntryOneTapReserveResult.Rejected ->
                     return QuickEntryOneTapOutcome.NeedsEdit(reserved.issues)
             }
-        return dispatch(durable, catalog)
+        return dispatch(durable, catalog, DispatchMode.AUTO)
     }
 
+    /**
+     * Receipt recheck. The persisted row is reloaded by intent id and the caller-supplied
+     * request id and frozen snapshot must match it exactly before any receipt may be associated
+     * with the intent or written back. Mismatches are rejected without touching persisted state.
+     */
     fun recheck(
         ledgerId: LedgerId,
+        intent: QuickEntryOneTapIntent,
+        catalog: LedgerCatalog,
+    ): QuickEntryOneTapRecheckOutcome {
+        if (intent.ledgerId != ledgerId) {
+            return QuickEntryOneTapRecheckOutcome.IdentityConflict(intent)
+        }
+        return when (val lookup = loadPersisted(ledgerId, intent.intentId)) {
+            PersistedLookup.Missing -> QuickEntryOneTapRecheckOutcome.IdentityConflict(intent)
+            PersistedLookup.Unavailable -> QuickEntryOneTapRecheckOutcome.Unavailable(intent)
+            is PersistedLookup.Found -> {
+                val persisted = lookup.intent
+                if (!sameFrozenIdentity(persisted, intent)) {
+                    QuickEntryOneTapRecheckOutcome.IdentityConflict(persisted)
+                } else {
+                    recheckPersisted(persisted, catalog)
+                }
+            }
+        }
+    }
+
+    private fun recheckPersisted(
         intent: QuickEntryOneTapIntent,
         catalog: LedgerCatalog,
     ): QuickEntryOneTapRecheckOutcome {
         if (intent.state == QuickEntryOneTapIntentState.COMMITTED) {
             return QuickEntryOneTapRecheckOutcome.Committed(intent)
         }
-        if (intent.state == QuickEntryOneTapIntentState.FAILED_DEFINITE) {
-            return QuickEntryOneTapRecheckOutcome.FailedDefinite(intent)
-        }
-        if (intent.ledgerId != ledgerId || !intent.isUnresolved) {
-            return QuickEntryOneTapRecheckOutcome.Unresolved(intent)
-        }
-        val currency =
-            intentCurrency(ledgerId, intent.accountId, intent.currencyCode, catalog)
-                ?: return QuickEntryOneTapRecheckOutcome.Unavailable(intent)
-        return when (intent.entryKind) {
-            QuickEntryKind.EXPENSE ->
-                when (val resolution = resolveExpense.resolve(ledgerId, intent.requestId, expenseSnapshot(intent, currency))) {
-                    is ManualExpenseCommitResolution.MatchingReceipt ->
-                        markCommittedFromRecheck(intent, resolution.receipt.transactionId)
-                    ManualExpenseCommitResolution.SnapshotConflict ->
-                        QuickEntryOneTapRecheckOutcome.SnapshotConflict(intent)
-                    ManualExpenseCommitResolution.Absent ->
-                        QuickEntryOneTapRecheckOutcome.Unresolved(intent)
-                    ManualExpenseCommitResolution.Unavailable ->
-                        QuickEntryOneTapRecheckOutcome.Unavailable(intent)
+        val currency = intentCurrency(intent.ledgerId, intent.accountId, intent.currencyCode, catalog)
+        val receipt =
+            if (currency == null) {
+                val raw = rawReceiptTransactionId(intent)
+                when {
+                    raw != null -> ReceiptCheck.Committed(raw)
+                    intent.state == QuickEntryOneTapIntentState.FAILED_DEFINITE ->
+                        return QuickEntryOneTapRecheckOutcome.FailedDefinite(intent)
+                    else -> return QuickEntryOneTapRecheckOutcome.Unavailable(intent)
                 }
-            QuickEntryKind.INCOME ->
-                when (val resolution = resolveIncome.resolve(ledgerId, intent.requestId, incomeSnapshot(intent, currency))) {
-                    is ManualIncomeCommitResolution.MatchingReceipt ->
-                        markCommittedFromRecheck(intent, resolution.receipt.transactionId)
-                    ManualIncomeCommitResolution.SnapshotConflict ->
-                        QuickEntryOneTapRecheckOutcome.SnapshotConflict(intent)
-                    ManualIncomeCommitResolution.Absent ->
-                        QuickEntryOneTapRecheckOutcome.Unresolved(intent)
-                    ManualIncomeCommitResolution.Unavailable ->
-                        QuickEntryOneTapRecheckOutcome.Unavailable(intent)
+            } else {
+                checkReceipt(intent, currency)
+            }
+        return when (receipt) {
+            is ReceiptCheck.Committed -> {
+                if (intent.state == QuickEntryOneTapIntentState.FAILED_DEFINITE) {
+                    val repaired = updateStateGuarded(intent, intent.state, QuickEntryOneTapIntentState.COMMITTED, receipt.transactionId)
+                    when (repaired?.state) {
+                        QuickEntryOneTapIntentState.COMMITTED ->
+                            QuickEntryOneTapRecheckOutcome.Committed(repaired)
+                        else -> QuickEntryOneTapRecheckOutcome.FailedDefinite(repaired ?: intent)
+                    }
+                } else {
+                    markCommittedFromRecheck(intent, receipt.transactionId)
                 }
-            else -> QuickEntryOneTapRecheckOutcome.Unresolved(intent)
+            }
+            ReceiptCheck.SnapshotConflict ->
+                if (intent.state == QuickEntryOneTapIntentState.FAILED_DEFINITE) {
+                    QuickEntryOneTapRecheckOutcome.FailedDefinite(intent)
+                } else {
+                    QuickEntryOneTapRecheckOutcome.SnapshotConflict(intent)
+                }
+            ReceiptCheck.Absent ->
+                if (intent.state == QuickEntryOneTapIntentState.FAILED_DEFINITE) {
+                    QuickEntryOneTapRecheckOutcome.FailedDefinite(intent)
+                } else {
+                    QuickEntryOneTapRecheckOutcome.Unresolved(intent)
+                }
+            ReceiptCheck.Unavailable ->
+                if (intent.state == QuickEntryOneTapIntentState.FAILED_DEFINITE) {
+                    QuickEntryOneTapRecheckOutcome.FailedDefinite(intent)
+                } else {
+                    QuickEntryOneTapRecheckOutcome.Unavailable(intent)
+                }
         }
     }
 
     /**
-     * Explicit, user-triggered recovery for a [QuickEntryOneTapIntentState.PENDING_DISPATCH] row
-     * stranded between reservation and dispatch. It first re-checks for a receipt; only when that
-     * check is still unresolved and a fresh read says the persisted row is still
-     * PENDING_DISPATCH does it resume the existing claim-first request with the exact persisted
-     * request id and frozen payload. It never mints a new id and never treats a missing receipt
-     * as proof of rollback.
+     * Explicit, user-triggered recovery for a [QuickEntryOneTapIntentState.PENDING_DISPATCH] row.
+     * Receipt recheck always runs first. A new accounting write is issued only while the persisted
+     * template still exists, is enabled and still has one-tap authorization; otherwise the caller
+     * gets a revocation/manual-confirmation outcome and must explicitly reconfirm or abandon.
      */
     fun recoverPending(
         ledgerId: LedgerId,
@@ -161,76 +223,312 @@ class QuickEntryOneTapCoordinator(
         if (intent.ledgerId != ledgerId) {
             return QuickEntryOneTapOutcome.Failed("这条一键记账不属于当前账本")
         }
-        if (intent.state != QuickEntryOneTapIntentState.PENDING_DISPATCH) {
-            return when (intent.state) {
-                QuickEntryOneTapIntentState.COMMITTED -> QuickEntryOneTapOutcome.Committed(intent)
-                QuickEntryOneTapIntentState.FAILED_DEFINITE ->
-                    QuickEntryOneTapOutcome.FailedDefinite(intent)
-                else -> QuickEntryOneTapOutcome.UnknownCommit(intent)
+        return when (val lookup = loadPersisted(ledgerId, intent.intentId)) {
+            PersistedLookup.Missing -> QuickEntryOneTapOutcome.Failed("这条一键记账记录已不存在")
+            PersistedLookup.Unavailable -> QuickEntryOneTapOutcome.Failed("暂时无法核对，请稍后再试")
+            is PersistedLookup.Found -> {
+                val persisted = lookup.intent
+                if (!sameFrozenIdentity(persisted, intent)) {
+                    return QuickEntryOneTapOutcome.IdentityConflict(persisted)
+                }
+                when (persisted.state) {
+                    QuickEntryOneTapIntentState.COMMITTED -> QuickEntryOneTapOutcome.Committed(persisted)
+                    QuickEntryOneTapIntentState.FAILED_DEFINITE ->
+                        when (val checked = recheckPersisted(persisted, catalog)) {
+                            is QuickEntryOneTapRecheckOutcome.Committed ->
+                                QuickEntryOneTapOutcome.Committed(checked.intent)
+                            else -> QuickEntryOneTapOutcome.FailedDefinite(persisted)
+                        }
+                    QuickEntryOneTapIntentState.UNKNOWN_COMMIT ->
+                        when (val checked = recheckPersisted(persisted, catalog)) {
+                            is QuickEntryOneTapRecheckOutcome.Committed ->
+                                QuickEntryOneTapOutcome.Committed(checked.intent)
+                            else -> QuickEntryOneTapOutcome.UnknownCommit(persisted)
+                        }
+                    QuickEntryOneTapIntentState.PENDING_DISPATCH ->
+                        when (val checked = recheckPersisted(persisted, catalog)) {
+                            is QuickEntryOneTapRecheckOutcome.Committed ->
+                                QuickEntryOneTapOutcome.Committed(checked.intent)
+                            is QuickEntryOneTapRecheckOutcome.SnapshotConflict ->
+                                QuickEntryOneTapOutcome.Failed("记录与冻结内容不一致，请核对账户明细")
+                            is QuickEntryOneTapRecheckOutcome.Unavailable ->
+                                QuickEntryOneTapOutcome.Failed("暂时无法核查，请稍后再试")
+                            is QuickEntryOneTapRecheckOutcome.FailedDefinite ->
+                                QuickEntryOneTapOutcome.FailedDefinite(checked.intent)
+                            is QuickEntryOneTapRecheckOutcome.IdentityConflict ->
+                                QuickEntryOneTapOutcome.IdentityConflict(checked.intent)
+                            is QuickEntryOneTapRecheckOutcome.Unresolved -> {
+                                val template =
+                                    try {
+                                        templates.findTemplate(ledgerId, persisted.templateId)
+                                    } catch (failure: Exception) {
+                                        return QuickEntryOneTapOutcome.Failed("暂时无法核对模板，请稍后再试")
+                                    }
+                                val revocationIssues = oneTapTemplateRevocationIssues(ledgerId, template)
+                                if (revocationIssues.isNotEmpty()) {
+                                    return QuickEntryOneTapOutcome.NeedsReconfirmation(persisted, revocationIssues)
+                                }
+                                val admissionIssues =
+                                    quickEntryOneTapAdmissionIssues(
+                                        ledgerId = ledgerId,
+                                        draft = draftFor(persisted),
+                                        catalog = catalog,
+                                    )
+                                if (admissionIssues.isNotEmpty()) return QuickEntryOneTapOutcome.NeedsEdit(admissionIssues)
+                                dispatch(persisted, catalog, DispatchMode.AUTO)
+                            }
+                        }
+                }
             }
         }
-        when (val checked = recheck(ledgerId, intent, catalog)) {
-            is QuickEntryOneTapRecheckOutcome.Committed -> return QuickEntryOneTapOutcome.Committed(checked.intent)
-            is QuickEntryOneTapRecheckOutcome.SnapshotConflict ->
-                return QuickEntryOneTapOutcome.Failed("记录与冻结内容不一致，请核对账户明细")
-            is QuickEntryOneTapRecheckOutcome.Unavailable ->
-                return QuickEntryOneTapOutcome.Failed("暂时无法核查，请稍后再试")
-            is QuickEntryOneTapRecheckOutcome.FailedDefinite ->
-                return QuickEntryOneTapOutcome.FailedDefinite(checked.intent)
-            is QuickEntryOneTapRecheckOutcome.Unresolved -> Unit
+    }
+
+    /**
+     * Explicit user reconfirmation of a frozen pending/unknown intent. It re-checks for a receipt
+     * first and only then retries the exact original frozen payload with the original request id.
+     * This is the only path that may retry [QuickEntryOneTapIntentState.UNKNOWN_COMMIT]; automatic
+     * recheck/recovery never retries it.
+     */
+    fun reconfirmIntent(
+        ledgerId: LedgerId,
+        intent: QuickEntryOneTapIntent,
+        catalog: LedgerCatalog,
+    ): QuickEntryOneTapOutcome {
+        if (intent.ledgerId != ledgerId) {
+            return QuickEntryOneTapOutcome.Failed("这条一键记账不属于当前账本")
         }
-        val persisted =
+        return dispatch(intent, catalog, DispatchMode.EXPLICIT_RECONFIRM)
+    }
+
+    /**
+     * Explicit user abandonment of a pending/unknown intent. A real receipt always wins and is
+     * settled as COMMITTED first; otherwise the row becomes the terminal FAILED_DEFINITE state so
+     * the template is unblocked.
+     */
+    fun abandonIntent(
+        ledgerId: LedgerId,
+        intent: QuickEntryOneTapIntent,
+    ): QuickEntryOneTapOutcome {
+        if (intent.ledgerId != ledgerId) {
+            return QuickEntryOneTapOutcome.Failed("这条一键记账不属于当前账本")
+        }
+        return try {
+            templates.runOneTapTransaction {
+                val persisted =
+                    when (val lookup = loadPersisted(ledgerId, intent.intentId)) {
+                        PersistedLookup.Missing ->
+                            return@runOneTapTransaction QuickEntryOneTapOutcome.Failed("这条一键记账记录已不存在")
+                        PersistedLookup.Unavailable ->
+                            return@runOneTapTransaction QuickEntryOneTapOutcome.Failed("暂时无法核对，请稍后再试")
+                        is PersistedLookup.Found -> lookup.intent
+                    }
+                if (!sameFrozenIdentity(persisted, intent)) {
+                    return@runOneTapTransaction QuickEntryOneTapOutcome.IdentityConflict(persisted)
+                }
+                if (persisted.state == QuickEntryOneTapIntentState.COMMITTED) {
+                    return@runOneTapTransaction QuickEntryOneTapOutcome.Committed(persisted)
+                }
+                val receipt = rawReceiptTransactionId(persisted)
+                if (receipt != null) {
+                    return@runOneTapTransaction settleCommitted(persisted, receipt)
+                }
+                if (persisted.state == QuickEntryOneTapIntentState.FAILED_DEFINITE) {
+                    return@runOneTapTransaction QuickEntryOneTapOutcome.Abandoned(persisted)
+                }
+                val updated =
+                    updateStateGuarded(
+                        intent = persisted,
+                        expectedState = persisted.state,
+                        state = QuickEntryOneTapIntentState.FAILED_DEFINITE,
+                        resultingTransactionId = null,
+                    )
+                when (updated?.state) {
+                    QuickEntryOneTapIntentState.FAILED_DEFINITE ->
+                        QuickEntryOneTapOutcome.Abandoned(updated)
+                    QuickEntryOneTapIntentState.COMMITTED ->
+                        QuickEntryOneTapOutcome.Committed(updated)
+                    else -> {
+                        val current = updated ?: persisted.copy(state = QuickEntryOneTapIntentState.UNKNOWN_COMMIT)
+                        val lateReceipt = rawReceiptTransactionId(current)
+                        if (lateReceipt != null) {
+                            settleCommitted(current, lateReceipt)
+                        } else {
+                            QuickEntryOneTapOutcome.UnknownCommit(current)
+                        }
+                    }
+                }
+            }
+        } catch (failure: Exception) {
+            when (val lookup = loadPersisted(ledgerId, intent.intentId)) {
+                is PersistedLookup.Found ->
+                    if (sameFrozenIdentity(lookup.intent, intent)) {
+                        when (lookup.intent.state) {
+                            QuickEntryOneTapIntentState.COMMITTED ->
+                                QuickEntryOneTapOutcome.Committed(lookup.intent)
+                            QuickEntryOneTapIntentState.FAILED_DEFINITE ->
+                                QuickEntryOneTapOutcome.Abandoned(lookup.intent)
+                            else -> QuickEntryOneTapOutcome.Failed("暂时无法处理，请稍后再试")
+                        }
+                    } else {
+                        QuickEntryOneTapOutcome.IdentityConflict(lookup.intent)
+                    }
+                PersistedLookup.Missing -> QuickEntryOneTapOutcome.Failed("这条一键记账记录已不存在")
+                PersistedLookup.Unavailable -> QuickEntryOneTapOutcome.Failed("暂时无法处理，请稍后再试")
+            }
+        }
+    }
+
+    private fun dispatch(
+        caller: QuickEntryOneTapIntent,
+        catalog: LedgerCatalog,
+        mode: DispatchMode,
+    ): QuickEntryOneTapOutcome {
+        val outcome =
             try {
-                templates.findOneTapIntent(ledgerId, intent.intentId)
+                templates.runOneTapTransaction {
+                    dispatchInsideTransaction(caller, catalog, mode)
+                }
             } catch (failure: Exception) {
-                return QuickEntryOneTapOutcome.Failed("暂时无法核对，请稍后再试")
-            } ?: return QuickEntryOneTapOutcome.Failed("这条一键记账记录已不存在")
-        if (persisted.state != QuickEntryOneTapIntentState.PENDING_DISPATCH) {
-            return when (persisted.state) {
-                QuickEntryOneTapIntentState.COMMITTED -> QuickEntryOneTapOutcome.Committed(persisted)
-                QuickEntryOneTapIntentState.FAILED_DEFINITE ->
-                    QuickEntryOneTapOutcome.FailedDefinite(persisted)
-                else -> QuickEntryOneTapOutcome.UnknownCommit(persisted)
+                return reconcileDispatchFailure(caller, catalog)
+            }
+        return if (outcome is QuickEntryOneTapOutcome.UnknownCommit) {
+            reconcileUnknownOutcome(caller, outcome)
+        } else {
+            outcome
+        }
+    }
+
+    private fun dispatchInsideTransaction(
+        caller: QuickEntryOneTapIntent,
+        catalog: LedgerCatalog,
+        mode: DispatchMode,
+    ): QuickEntryOneTapOutcome {
+        val persisted =
+            when (val lookup = loadPersisted(caller.ledgerId, caller.intentId)) {
+                PersistedLookup.Missing -> return QuickEntryOneTapOutcome.Failed("这条一键记账记录已不存在")
+                PersistedLookup.Unavailable -> return QuickEntryOneTapOutcome.Failed("暂时无法核对，请稍后再试")
+                is PersistedLookup.Found -> lookup.intent
+            }
+        if (!sameFrozenIdentity(persisted, caller)) {
+            return QuickEntryOneTapOutcome.IdentityConflict(persisted)
+        }
+        if (persisted.state == QuickEntryOneTapIntentState.COMMITTED) {
+            return QuickEntryOneTapOutcome.Committed(persisted)
+        }
+        if (persisted.state == QuickEntryOneTapIntentState.FAILED_DEFINITE) {
+            return when (val checked = recheckPersisted(persisted, catalog)) {
+                is QuickEntryOneTapRecheckOutcome.Committed -> QuickEntryOneTapOutcome.Committed(checked.intent)
+                else -> QuickEntryOneTapOutcome.FailedDefinite(persisted)
+            }
+        }
+        if (mode == DispatchMode.AUTO && persisted.state == QuickEntryOneTapIntentState.UNKNOWN_COMMIT) {
+            return QuickEntryOneTapOutcome.UnknownCommit(persisted)
+        }
+        val currency = intentCurrency(persisted.ledgerId, persisted.accountId, persisted.currencyCode, catalog)
+        if (currency == null) {
+            val rawReceipt = rawReceiptTransactionId(persisted)
+            if (rawReceipt != null) return settleCommitted(persisted, rawReceipt)
+            return if (mode == DispatchMode.AUTO) {
+                markFailedDefinite(
+                    intent = persisted,
+                    expectedState = persisted.state,
+                    outcome = QuickEntryOneTapOutcome.Failed("账户币种不可用，请重新保存模板"),
+                    currency = null,
+                )
+            } else {
+                QuickEntryOneTapOutcome.NeedsEdit(listOf(QuickEntryTemplateIssue.ACCOUNT_UNAVAILABLE))
+            }
+        }
+        when (val receipt = checkReceipt(persisted, currency)) {
+            is ReceiptCheck.Committed -> return settleCommitted(persisted, receipt.transactionId)
+            ReceiptCheck.SnapshotConflict ->
+                return QuickEntryOneTapOutcome.Failed("记录与冻结内容不一致，请核对账户明细")
+            ReceiptCheck.Unavailable -> return QuickEntryOneTapOutcome.UnknownCommit(persisted)
+            ReceiptCheck.Absent -> Unit
+        }
+        if (mode == DispatchMode.AUTO) {
+            val template =
+                try {
+                    templates.findTemplate(persisted.ledgerId, persisted.templateId)
+                } catch (failure: Exception) {
+                    return QuickEntryOneTapOutcome.Failed("暂时无法核对模板，请稍后再试")
+                }
+            val revocationIssues = oneTapTemplateRevocationIssues(ledgerId = persisted.ledgerId, template = template)
+            if (revocationIssues.isNotEmpty()) {
+                return QuickEntryOneTapOutcome.NeedsReconfirmation(persisted, revocationIssues)
             }
         }
         val admissionIssues =
             quickEntryOneTapAdmissionIssues(
-                ledgerId = ledgerId,
-                draft =
-                    QuickEntryTemplateDraft(
-                        name = "one-tap-intent",
-                        entryKind = persisted.entryKind,
-                        accountId = persisted.accountId,
-                        categoryId = persisted.categoryId,
-                        amountMinor = persisted.amountMinor,
-                        currencyCode = persisted.currencyCode,
-                        note = persisted.note,
-                        executionMode = QuickEntryExecutionMode.ONE_TAP,
-                        oneTapAuthorized = true,
-                    ),
+                ledgerId = persisted.ledgerId,
+                draft = draftFor(persisted),
                 catalog = catalog,
             )
         if (admissionIssues.isNotEmpty()) return QuickEntryOneTapOutcome.NeedsEdit(admissionIssues)
-        return dispatch(persisted, catalog)
-    }
-
-    private fun dispatch(
-        intent: QuickEntryOneTapIntent,
-        catalog: LedgerCatalog,
-    ): QuickEntryOneTapOutcome {
-        val currency =
-            intentCurrency(intent.ledgerId, intent.accountId, intent.currencyCode, catalog)
-                ?: return markFailedDefinite(intent, QuickEntryOneTapOutcome.Failed("账户币种不可用，请重新保存模板"))
+        if (persisted.entryKind != QuickEntryKind.EXPENSE && persisted.entryKind != QuickEntryKind.INCOME) {
+            return markFailedDefinite(
+                intent = persisted,
+                expectedState = persisted.state,
+                outcome = QuickEntryOneTapOutcome.Failed("仅普通支出或收入可一键记账"),
+                currency = currency,
+            )
+        }
+        val expectedState = persisted.state
+        val claimed =
+            templates.claimOneTapIntentForDispatch(
+                ledgerId = persisted.ledgerId,
+                intent = persisted,
+                expectedState = expectedState,
+                claimedAt = clock.now(),
+            )
+        if (!claimed) {
+            return reloadAfterLostClaim(persisted, catalog)
+        }
         return try {
-            when (intent.entryKind) {
-                QuickEntryKind.EXPENSE -> dispatchExpense(intent, currency)
-                QuickEntryKind.INCOME -> dispatchIncome(intent, currency)
-                else -> markFailedDefinite(intent, QuickEntryOneTapOutcome.Failed("仅普通支出或收入可一键记账"))
+            when (persisted.entryKind) {
+                QuickEntryKind.EXPENSE -> dispatchExpense(persisted, currency)
+                QuickEntryKind.INCOME -> dispatchIncome(persisted, currency)
+                else -> QuickEntryOneTapOutcome.Failed("仅普通支出或收入可一键记账")
             }
         } catch (failure: Exception) {
-            markUnknown(intent)
+            // A real receipt written before the failure proves the accounting commit landed;
+            // keep it together with the UNKNOWN outcome. Otherwise rethrow so the enclosing
+            // transaction rolls back the claim and every partial accounting write; the caller
+            // then records UNKNOWN_COMMIT in a fresh transaction.
+            if (rawReceiptTransactionId(persisted) != null) {
+                settleUnknownInsideTransaction(persisted)
+            } else {
+                throw failure
+            }
         }
     }
+
+    private fun reloadAfterLostClaim(
+        expected: QuickEntryOneTapIntent,
+        catalog: LedgerCatalog,
+    ): QuickEntryOneTapOutcome =
+        when (val lookup = loadPersisted(expected.ledgerId, expected.intentId)) {
+            PersistedLookup.Missing -> QuickEntryOneTapOutcome.Failed("这条一键记账记录已不存在")
+            PersistedLookup.Unavailable -> QuickEntryOneTapOutcome.UnknownCommit(expected.copy(state = QuickEntryOneTapIntentState.UNKNOWN_COMMIT))
+            is PersistedLookup.Found -> {
+                val current = lookup.intent
+                if (!sameFrozenIdentity(current, expected)) {
+                    return QuickEntryOneTapOutcome.IdentityConflict(current)
+                }
+                when (current.state) {
+                    QuickEntryOneTapIntentState.COMMITTED -> QuickEntryOneTapOutcome.Committed(current)
+                    QuickEntryOneTapIntentState.FAILED_DEFINITE ->
+                        when (val checked = recheckPersisted(current, catalog)) {
+                            is QuickEntryOneTapRecheckOutcome.Committed ->
+                                QuickEntryOneTapOutcome.Committed(checked.intent)
+                            else -> QuickEntryOneTapOutcome.FailedDefinite(current)
+                        }
+                    QuickEntryOneTapIntentState.PENDING_DISPATCH,
+                    QuickEntryOneTapIntentState.UNKNOWN_COMMIT,
+                    -> QuickEntryOneTapOutcome.UnknownCommit(current)
+                }
+            }
+        }
 
     private fun dispatchExpense(
         intent: QuickEntryOneTapIntent,
@@ -253,12 +551,24 @@ class QuickEntryOneTapCoordinator(
                 ),
             )
         return when (result) {
-            is ConfirmedManualExpenseResult.Created -> markCommitted(intent, result.receipt.transactionId)
-            is ConfirmedManualExpenseResult.NoChange -> markCommitted(intent, result.receipt.transactionId)
+            is ConfirmedManualExpenseResult.Created ->
+                markCommitted(intent, QuickEntryOneTapIntentState.UNKNOWN_COMMIT, result.receipt.transactionId)
+            is ConfirmedManualExpenseResult.NoChange ->
+                markCommitted(intent, QuickEntryOneTapIntentState.UNKNOWN_COMMIT, result.receipt.transactionId)
             is ConfirmedManualExpenseResult.Rejected ->
-                markFailedDefinite(intent, QuickEntryOneTapOutcome.Rejected(result.violation))
+                markFailedDefinite(
+                    intent = intent,
+                    expectedState = QuickEntryOneTapIntentState.UNKNOWN_COMMIT,
+                    outcome = QuickEntryOneTapOutcome.Rejected(result.violation),
+                    currency = currency,
+                )
             is ConfirmedManualExpenseResult.RequestIdentityConflict ->
-                markFailedDefinite(intent, QuickEntryOneTapOutcome.Failed("请求标识冲突，请重新保存模板"))
+                markFailedDefinite(
+                    intent = intent,
+                    expectedState = QuickEntryOneTapIntentState.UNKNOWN_COMMIT,
+                    outcome = QuickEntryOneTapOutcome.Failed("请求标识冲突，请重新保存模板"),
+                    currency = currency,
+                )
         }
     }
 
@@ -283,24 +593,36 @@ class QuickEntryOneTapCoordinator(
                 ),
             )
         return when (result) {
-            is ConfirmedManualIncomeResult.Created -> markCommitted(intent, result.receipt.transactionId)
-            is ConfirmedManualIncomeResult.NoChange -> markCommitted(intent, result.receipt.transactionId)
+            is ConfirmedManualIncomeResult.Created ->
+                markCommitted(intent, QuickEntryOneTapIntentState.UNKNOWN_COMMIT, result.receipt.transactionId)
+            is ConfirmedManualIncomeResult.NoChange ->
+                markCommitted(intent, QuickEntryOneTapIntentState.UNKNOWN_COMMIT, result.receipt.transactionId)
             is ConfirmedManualIncomeResult.Rejected ->
-                markFailedDefinite(intent, QuickEntryOneTapOutcome.Rejected(result.violation))
+                markFailedDefinite(
+                    intent = intent,
+                    expectedState = QuickEntryOneTapIntentState.UNKNOWN_COMMIT,
+                    outcome = QuickEntryOneTapOutcome.Rejected(result.violation),
+                    currency = currency,
+                )
             is ConfirmedManualIncomeResult.RequestIdentityConflict ->
-                markFailedDefinite(intent, QuickEntryOneTapOutcome.Failed("请求标识冲突，请重新保存模板"))
+                markFailedDefinite(
+                    intent = intent,
+                    expectedState = QuickEntryOneTapIntentState.UNKNOWN_COMMIT,
+                    outcome = QuickEntryOneTapOutcome.Failed("请求标识冲突，请重新保存模板"),
+                    currency = currency,
+                )
         }
     }
 
     private fun markCommitted(
         intent: QuickEntryOneTapIntent,
+        expectedState: QuickEntryOneTapIntentState,
         transactionId: TransactionId,
     ): QuickEntryOneTapOutcome {
-        val updated = updateState(intent, QuickEntryOneTapIntentState.COMMITTED, transactionId)
+        val updated = updateStateGuarded(intent, expectedState, QuickEntryOneTapIntentState.COMMITTED, transactionId)
         return when (updated?.state) {
-            QuickEntryOneTapIntentState.COMMITTED -> QuickEntryOneTapOutcome.Committed(updated!!)
-            QuickEntryOneTapIntentState.FAILED_DEFINITE ->
-                QuickEntryOneTapOutcome.FailedDefinite(updated!!)
+            QuickEntryOneTapIntentState.COMMITTED -> QuickEntryOneTapOutcome.Committed(updated)
+            QuickEntryOneTapIntentState.FAILED_DEFINITE -> QuickEntryOneTapOutcome.FailedDefinite(updated)
             else ->
                 QuickEntryOneTapOutcome.UnknownCommit(
                     updated ?: intent.copy(state = QuickEntryOneTapIntentState.UNKNOWN_COMMIT),
@@ -310,22 +632,47 @@ class QuickEntryOneTapCoordinator(
 
     private fun markFailedDefinite(
         intent: QuickEntryOneTapIntent,
+        expectedState: QuickEntryOneTapIntentState,
         outcome: QuickEntryOneTapOutcome,
+        currency: CurrencyUnit?,
     ): QuickEntryOneTapOutcome {
-        val updated = updateState(intent, QuickEntryOneTapIntentState.FAILED_DEFINITE, null)
-        return if (updated?.state == QuickEntryOneTapIntentState.COMMITTED) {
-            QuickEntryOneTapOutcome.Committed(updated!!)
-        } else {
-            outcome
+        if (currency != null) {
+            when (val receipt = checkReceipt(intent, currency)) {
+                is ReceiptCheck.Committed -> return settleCommitted(intent, receipt.transactionId)
+                ReceiptCheck.SnapshotConflict ->
+                    return QuickEntryOneTapOutcome.Failed("记录与冻结内容不一致，请核对账户明细")
+                ReceiptCheck.Unavailable -> {
+                    val raw = rawReceiptTransactionId(intent)
+                    if (raw != null) return settleCommitted(intent, raw)
+                    return QuickEntryOneTapOutcome.UnknownCommit(intent.copy(state = QuickEntryOneTapIntentState.UNKNOWN_COMMIT))
+                }
+                ReceiptCheck.Absent -> Unit
+            }
+        }
+        val updated = updateStateGuarded(intent, expectedState, QuickEntryOneTapIntentState.FAILED_DEFINITE, null)
+        return when (updated?.state) {
+            QuickEntryOneTapIntentState.COMMITTED -> QuickEntryOneTapOutcome.Committed(updated)
+            QuickEntryOneTapIntentState.FAILED_DEFINITE -> outcome
+            else -> {
+                val current = updated ?: intent.copy(state = QuickEntryOneTapIntentState.UNKNOWN_COMMIT)
+                val lateReceipt = rawReceiptTransactionId(current)
+                if (lateReceipt != null) {
+                    settleCommitted(current, lateReceipt)
+                } else {
+                    QuickEntryOneTapOutcome.UnknownCommit(current)
+                }
+            }
         }
     }
 
-    private fun markUnknown(intent: QuickEntryOneTapIntent): QuickEntryOneTapOutcome {
-        val updated = updateState(intent, QuickEntryOneTapIntentState.UNKNOWN_COMMIT, null)
+    private fun settleCommitted(
+        intent: QuickEntryOneTapIntent,
+        transactionId: TransactionId,
+    ): QuickEntryOneTapOutcome {
+        val updated = updateStateGuarded(intent, intent.state, QuickEntryOneTapIntentState.COMMITTED, transactionId)
         return when (updated?.state) {
-            QuickEntryOneTapIntentState.COMMITTED -> QuickEntryOneTapOutcome.Committed(updated!!)
-            QuickEntryOneTapIntentState.FAILED_DEFINITE ->
-                QuickEntryOneTapOutcome.FailedDefinite(updated!!)
+            QuickEntryOneTapIntentState.COMMITTED -> QuickEntryOneTapOutcome.Committed(updated)
+            QuickEntryOneTapIntentState.FAILED_DEFINITE -> QuickEntryOneTapOutcome.FailedDefinite(updated)
             else ->
                 QuickEntryOneTapOutcome.UnknownCommit(
                     updated ?: intent.copy(state = QuickEntryOneTapIntentState.UNKNOWN_COMMIT),
@@ -333,15 +680,118 @@ class QuickEntryOneTapCoordinator(
         }
     }
 
-    private fun updateState(
+    private fun settleUnknownInsideTransaction(intent: QuickEntryOneTapIntent): QuickEntryOneTapOutcome {
+        val updated =
+            updateStateGuarded(
+                intent = intent,
+                expectedState = QuickEntryOneTapIntentState.UNKNOWN_COMMIT,
+                state = QuickEntryOneTapIntentState.UNKNOWN_COMMIT,
+                resultingTransactionId = null,
+            )
+        return when (updated?.state) {
+            QuickEntryOneTapIntentState.COMMITTED -> QuickEntryOneTapOutcome.Committed(updated)
+            QuickEntryOneTapIntentState.FAILED_DEFINITE -> QuickEntryOneTapOutcome.FailedDefinite(updated)
+            else ->
+                QuickEntryOneTapOutcome.UnknownCommit(
+                    updated ?: intent.copy(state = QuickEntryOneTapIntentState.UNKNOWN_COMMIT),
+                )
+        }
+    }
+
+    private fun reconcileUnknownOutcome(
+        caller: QuickEntryOneTapIntent,
+        outcome: QuickEntryOneTapOutcome.UnknownCommit,
+    ): QuickEntryOneTapOutcome =
+        when (val lookup = loadPersisted(caller.ledgerId, caller.intentId)) {
+            PersistedLookup.Missing -> outcome
+            PersistedLookup.Unavailable -> outcome
+            is PersistedLookup.Found -> {
+                val persisted = lookup.intent
+                if (!sameFrozenIdentity(persisted, caller)) {
+                    return QuickEntryOneTapOutcome.IdentityConflict(persisted)
+                }
+                when (persisted.state) {
+                    QuickEntryOneTapIntentState.COMMITTED -> QuickEntryOneTapOutcome.Committed(persisted)
+                    QuickEntryOneTapIntentState.FAILED_DEFINITE -> QuickEntryOneTapOutcome.FailedDefinite(persisted)
+                    QuickEntryOneTapIntentState.UNKNOWN_COMMIT -> QuickEntryOneTapOutcome.UnknownCommit(persisted)
+                    QuickEntryOneTapIntentState.PENDING_DISPATCH -> markUnknownInFreshTransaction(persisted)
+                }
+            }
+        }
+
+    private fun reconcileDispatchFailure(
+        caller: QuickEntryOneTapIntent,
+        catalog: LedgerCatalog,
+    ): QuickEntryOneTapOutcome =
+        when (val lookup = loadPersisted(caller.ledgerId, caller.intentId)) {
+            PersistedLookup.Missing -> QuickEntryOneTapOutcome.Failed("这条一键记账记录已不存在")
+            PersistedLookup.Unavailable ->
+                QuickEntryOneTapOutcome.UnknownCommit(caller.copy(state = QuickEntryOneTapIntentState.UNKNOWN_COMMIT))
+            is PersistedLookup.Found -> {
+                val persisted = lookup.intent
+                if (!sameFrozenIdentity(persisted, caller)) {
+                    return QuickEntryOneTapOutcome.IdentityConflict(persisted)
+                }
+                when (persisted.state) {
+                    QuickEntryOneTapIntentState.COMMITTED -> QuickEntryOneTapOutcome.Committed(persisted)
+                    QuickEntryOneTapIntentState.FAILED_DEFINITE ->
+                        when (val checked = recheckPersisted(persisted, catalog)) {
+                            is QuickEntryOneTapRecheckOutcome.Committed ->
+                                QuickEntryOneTapOutcome.Committed(checked.intent)
+                            else -> QuickEntryOneTapOutcome.FailedDefinite(persisted)
+                        }
+                    QuickEntryOneTapIntentState.UNKNOWN_COMMIT -> QuickEntryOneTapOutcome.UnknownCommit(persisted)
+                    QuickEntryOneTapIntentState.PENDING_DISPATCH -> markUnknownInFreshTransaction(persisted)
+                }
+            }
+        }
+
+    private fun markUnknownInFreshTransaction(persisted: QuickEntryOneTapIntent): QuickEntryOneTapOutcome =
+        try {
+            templates.runOneTapTransaction {
+                val updated =
+                    updateStateGuarded(
+                        intent = persisted,
+                        expectedState = QuickEntryOneTapIntentState.PENDING_DISPATCH,
+                        state = QuickEntryOneTapIntentState.UNKNOWN_COMMIT,
+                        resultingTransactionId = null,
+                    )
+                when (updated?.state) {
+                    QuickEntryOneTapIntentState.COMMITTED -> QuickEntryOneTapOutcome.Committed(updated)
+                    QuickEntryOneTapIntentState.FAILED_DEFINITE -> QuickEntryOneTapOutcome.FailedDefinite(updated)
+                    else ->
+                        QuickEntryOneTapOutcome.UnknownCommit(
+                            updated ?: persisted.copy(state = QuickEntryOneTapIntentState.UNKNOWN_COMMIT),
+                        )
+                }
+            }
+        } catch (failure: Exception) {
+            QuickEntryOneTapOutcome.UnknownCommit(persisted.copy(state = QuickEntryOneTapIntentState.UNKNOWN_COMMIT))
+        }
+
+    private fun markCommittedFromRecheck(
         intent: QuickEntryOneTapIntent,
+        transactionId: TransactionId,
+    ): QuickEntryOneTapRecheckOutcome {
+        val updated = updateStateGuarded(intent, intent.state, QuickEntryOneTapIntentState.COMMITTED, transactionId)
+        return when (updated?.state) {
+            QuickEntryOneTapIntentState.COMMITTED -> QuickEntryOneTapRecheckOutcome.Committed(updated)
+            QuickEntryOneTapIntentState.FAILED_DEFINITE -> QuickEntryOneTapRecheckOutcome.FailedDefinite(updated)
+            else -> QuickEntryOneTapRecheckOutcome.Unavailable(updated ?: intent)
+        }
+    }
+
+    private fun updateStateGuarded(
+        intent: QuickEntryOneTapIntent,
+        expectedState: QuickEntryOneTapIntentState,
         state: QuickEntryOneTapIntentState,
         resultingTransactionId: TransactionId?,
     ): QuickEntryOneTapIntent? =
         try {
-            templates.updateOneTapIntentState(
+            templates.updateOneTapIntentStateGuarded(
                 ledgerId = intent.ledgerId,
-                intentId = intent.intentId,
+                expected = intent,
+                expectedState = expectedState,
                 state = state,
                 resultingTransactionId = resultingTransactionId,
                 updatedAt = clock.now(),
@@ -350,18 +800,93 @@ class QuickEntryOneTapCoordinator(
             null
         }
 
-    private fun markCommittedFromRecheck(
-        intent: QuickEntryOneTapIntent,
-        transactionId: TransactionId,
-    ): QuickEntryOneTapRecheckOutcome {
-        val updated = updateState(intent, QuickEntryOneTapIntentState.COMMITTED, transactionId)
-        return when (updated?.state) {
-            QuickEntryOneTapIntentState.COMMITTED -> QuickEntryOneTapRecheckOutcome.Committed(updated!!)
-            QuickEntryOneTapIntentState.FAILED_DEFINITE ->
-                QuickEntryOneTapRecheckOutcome.FailedDefinite(updated!!)
-            else -> QuickEntryOneTapRecheckOutcome.Unavailable(updated ?: intent)
+    private fun loadPersisted(
+        ledgerId: LedgerId,
+        intentId: String,
+    ): PersistedLookup =
+        try {
+            val found = templates.findOneTapIntent(ledgerId, intentId)
+            if (found == null) PersistedLookup.Missing else PersistedLookup.Found(found)
+        } catch (failure: Exception) {
+            PersistedLookup.Unavailable
         }
+
+    private fun sameFrozenIdentity(
+        persisted: QuickEntryOneTapIntent,
+        supplied: QuickEntryOneTapIntent,
+    ): Boolean =
+        persisted.ledgerId == supplied.ledgerId &&
+            persisted.intentId == supplied.intentId &&
+            persisted.templateId == supplied.templateId &&
+            persisted.requestId == supplied.requestId &&
+            persisted.entryKind == supplied.entryKind &&
+            persisted.accountId == supplied.accountId &&
+            persisted.categoryId == supplied.categoryId &&
+            persisted.amountMinor == supplied.amountMinor &&
+            persisted.currencyCode == supplied.currencyCode &&
+            persisted.note == supplied.note &&
+            persisted.occurredAt == supplied.occurredAt &&
+            persisted.createdAt == supplied.createdAt
+
+    private fun checkReceipt(
+        intent: QuickEntryOneTapIntent,
+        currency: CurrencyUnit,
+    ): ReceiptCheck =
+        when (intent.entryKind) {
+            QuickEntryKind.EXPENSE ->
+                when (val resolution = resolveExpense.resolve(intent.ledgerId, intent.requestId, expenseSnapshot(intent, currency))) {
+                    is ManualExpenseCommitResolution.MatchingReceipt ->
+                        ReceiptCheck.Committed(resolution.receipt.transactionId)
+                    ManualExpenseCommitResolution.SnapshotConflict -> ReceiptCheck.SnapshotConflict
+                    ManualExpenseCommitResolution.Absent -> ReceiptCheck.Absent
+                    ManualExpenseCommitResolution.Unavailable -> ReceiptCheck.Unavailable
+                }
+            QuickEntryKind.INCOME ->
+                when (val resolution = resolveIncome.resolve(intent.ledgerId, intent.requestId, incomeSnapshot(intent, currency))) {
+                    is ManualIncomeCommitResolution.MatchingReceipt ->
+                        ReceiptCheck.Committed(resolution.receipt.transactionId)
+                    ManualIncomeCommitResolution.SnapshotConflict -> ReceiptCheck.SnapshotConflict
+                    ManualIncomeCommitResolution.Absent -> ReceiptCheck.Absent
+                    ManualIncomeCommitResolution.Unavailable -> ReceiptCheck.Unavailable
+                }
+            else -> ReceiptCheck.Unavailable
+        }
+
+    private fun rawReceiptTransactionId(intent: QuickEntryOneTapIntent): TransactionId? =
+        try {
+            templates.findOneTapIntentReceiptTransactionId(intent.ledgerId, intent.requestId, intent.entryKind)
+        } catch (failure: Exception) {
+            null
+        }
+
+    private fun oneTapTemplateRevocationIssues(
+        ledgerId: LedgerId,
+        template: QuickEntryTemplate?,
+    ): List<QuickEntryTemplateIssue> {
+        if (template == null || template.ledgerId != ledgerId) {
+            return listOf(QuickEntryTemplateIssue.TEMPLATE_NOT_FOUND)
+        }
+        val issues = ArrayList<QuickEntryTemplateIssue>()
+        if (!template.enabled) issues += QuickEntryTemplateIssue.TEMPLATE_DISABLED
+        if (template.executionMode != QuickEntryExecutionMode.ONE_TAP) {
+            issues += QuickEntryTemplateIssue.ONE_TAP_KIND_UNSUPPORTED
+        }
+        if (!template.oneTapAuthorized) issues += QuickEntryTemplateIssue.ONE_TAP_NOT_AUTHORIZED
+        return issues
     }
+
+    private fun draftFor(intent: QuickEntryOneTapIntent): QuickEntryTemplateDraft =
+        QuickEntryTemplateDraft(
+            name = "one-tap-intent",
+            entryKind = intent.entryKind,
+            accountId = intent.accountId,
+            categoryId = intent.categoryId,
+            amountMinor = intent.amountMinor,
+            currencyCode = intent.currencyCode,
+            note = intent.note,
+            executionMode = QuickEntryExecutionMode.ONE_TAP,
+            oneTapAuthorized = true,
+        )
 
     private fun expenseSnapshot(
         intent: QuickEntryOneTapIntent,

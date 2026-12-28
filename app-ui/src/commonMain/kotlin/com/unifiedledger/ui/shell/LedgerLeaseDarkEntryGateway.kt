@@ -446,30 +446,10 @@ class LedgerLeaseDarkEntryGateway(
                     port.findTemplate(facade.ledgerId, templateId)
                         ?: return@leasedRead DarkQuickEntryOneTapOutcome.Rejected("模板不存在，请刷新后重试")
                 val catalog = facade.currentAuthoritativeCatalog()
-                when (val executed = coordinator.execute(facade.ledgerId, template, catalog, expectedTemplateRevision)) {
-                    is QuickEntryOneTapOutcome.Committed ->
-                        DarkQuickEntryOneTapOutcome.Committed(templateId, executed.intent.resultingTransactionId)
-                    is QuickEntryOneTapOutcome.UnknownCommit ->
-                        DarkQuickEntryOneTapOutcome.UnknownCommit(executed.intent, "结果未确认，请点击「核查结果」")
-                    is QuickEntryOneTapOutcome.BlockedByUnresolvedIntent ->
-                        DarkQuickEntryOneTapOutcome.BlockedByUnresolvedIntent(
-                            executed.intent,
-                            "这笔一键记账待核查，请先点击「核查结果」",
-                        )
-                    is QuickEntryOneTapOutcome.NeedsEdit ->
-                        DarkQuickEntryOneTapOutcome.NeedsEdit(
-                            templateId,
-                            darkQuickEntryTemplateIssuesMessage(executed.issues),
-                        )
-                    is QuickEntryOneTapOutcome.Rejected ->
-                        DarkQuickEntryOneTapOutcome.Rejected(domainViolationMessage(executed.violation))
-                    is QuickEntryOneTapOutcome.FailedDefinite ->
-                        DarkQuickEntryOneTapOutcome.FailedDefinite(
-                            executed.intent,
-                            "这次一键记账没有成功，请重新保存模板后再试",
-                        )
-                    is QuickEntryOneTapOutcome.Failed -> DarkQuickEntryOneTapOutcome.Unavailable(executed.message)
-                }
+                darkOneTapOutcome(
+                    outcome = coordinator.execute(facade.ledgerId, template, catalog, expectedTemplateRevision),
+                    templateId = templateId,
+                )
             }
         if (outcome is DarkQuickEntryOneTapOutcome.Committed) {
             invalidateOptionsCache()
@@ -494,30 +474,7 @@ class LedgerLeaseDarkEntryGateway(
                     port.findOneTapIntent(facade.ledgerId, intentId)
                         ?: return@leasedRead DarkQuickEntryOneTapRecheckOutcome.Missing
                 val catalog = facade.currentAuthoritativeCatalog()
-                when (val checked = coordinator.recheck(facade.ledgerId, intent, catalog)) {
-                    is QuickEntryOneTapRecheckOutcome.Committed ->
-                        DarkQuickEntryOneTapRecheckOutcome.Committed(checked.intent)
-                    is QuickEntryOneTapRecheckOutcome.Unresolved ->
-                        DarkQuickEntryOneTapRecheckOutcome.StillUnresolved(
-                            checked.intent,
-                            "暂未查到结果，请稍后再核查",
-                        )
-                    is QuickEntryOneTapRecheckOutcome.FailedDefinite ->
-                        DarkQuickEntryOneTapRecheckOutcome.FailedDefinite(
-                            checked.intent,
-                            "这次一键记账没有成功，请重新保存模板后再试",
-                        )
-                    is QuickEntryOneTapRecheckOutcome.SnapshotConflict ->
-                        DarkQuickEntryOneTapRecheckOutcome.Conflict(
-                            checked.intent,
-                            "记录与冻结内容不一致，请核对账户明细",
-                        )
-                    is QuickEntryOneTapRecheckOutcome.Unavailable ->
-                        DarkQuickEntryOneTapRecheckOutcome.Unavailable(
-                            checked.intent,
-                            "暂时无法核查，请稍后再试",
-                        )
-                }
+                darkOneTapRecheckOutcome(coordinator.recheck(facade.ledgerId, intent, catalog))
             }
         if (outcome is DarkQuickEntryOneTapRecheckOutcome.Committed) {
             invalidateOptionsCache()
@@ -542,30 +499,10 @@ class LedgerLeaseDarkEntryGateway(
                     port.findOneTapIntent(facade.ledgerId, intentId)
                         ?: return@leasedRead DarkQuickEntryOneTapOutcome.Rejected("这条一键记账记录已不存在")
                 val catalog = facade.currentAuthoritativeCatalog()
-                when (val recovered = coordinator.recoverPending(facade.ledgerId, intent, catalog)) {
-                    is QuickEntryOneTapOutcome.Committed ->
-                        DarkQuickEntryOneTapOutcome.Committed(intent.templateId, recovered.intent.resultingTransactionId)
-                    is QuickEntryOneTapOutcome.UnknownCommit ->
-                        DarkQuickEntryOneTapOutcome.UnknownCommit(recovered.intent, "结果未确认，请点击「核查结果」")
-                    is QuickEntryOneTapOutcome.BlockedByUnresolvedIntent ->
-                        DarkQuickEntryOneTapOutcome.BlockedByUnresolvedIntent(
-                            recovered.intent,
-                            "这笔一键记账待核查，请先点击「核查结果」",
-                        )
-                    is QuickEntryOneTapOutcome.NeedsEdit ->
-                        DarkQuickEntryOneTapOutcome.NeedsEdit(
-                            intent.templateId,
-                            darkQuickEntryTemplateIssuesMessage(recovered.issues),
-                        )
-                    is QuickEntryOneTapOutcome.Rejected ->
-                        DarkQuickEntryOneTapOutcome.Rejected(domainViolationMessage(recovered.violation))
-                    is QuickEntryOneTapOutcome.FailedDefinite ->
-                        DarkQuickEntryOneTapOutcome.FailedDefinite(
-                            recovered.intent,
-                            "这次一键记账没有成功，请重新保存模板后再试",
-                        )
-                    is QuickEntryOneTapOutcome.Failed -> DarkQuickEntryOneTapOutcome.Unavailable(recovered.message)
-                }
+                darkOneTapOutcome(
+                    outcome = coordinator.recoverPending(facade.ledgerId, intent, catalog),
+                    templateId = intent.templateId,
+                )
             }
         if (outcome is DarkQuickEntryOneTapOutcome.Committed) {
             invalidateOptionsCache()
@@ -573,6 +510,141 @@ class LedgerLeaseDarkEntryGateway(
         }
         return outcome
     }
+
+    override suspend fun reconfirmQuickEntryOneTapIntent(intentId: String): DarkQuickEntryOneTapOutcome {
+        val outcome =
+            leasedRead(
+                notReady = { DarkQuickEntryOneTapOutcome.Unavailable(NOT_READY_MESSAGE) },
+                failed = { DarkQuickEntryOneTapOutcome.Unavailable("一键记账未完成，请稍后再试") },
+            ) { facade, _ ->
+                val port =
+                    facade.quickEntryTemplates
+                        ?: return@leasedRead DarkQuickEntryOneTapOutcome.Unavailable("当前暂不支持模板记账")
+                val coordinator =
+                    facade.quickEntryOneTap
+                        ?: return@leasedRead DarkQuickEntryOneTapOutcome.Unavailable("当前暂不支持一键记账")
+                val intent =
+                    port.findOneTapIntent(facade.ledgerId, intentId)
+                        ?: return@leasedRead DarkQuickEntryOneTapOutcome.Rejected("这条一键记账记录已不存在")
+                val catalog = facade.currentAuthoritativeCatalog()
+                darkOneTapOutcome(
+                    outcome = coordinator.reconfirmIntent(facade.ledgerId, intent, catalog),
+                    templateId = intent.templateId,
+                )
+            }
+        if (outcome is DarkQuickEntryOneTapOutcome.Committed) {
+            invalidateOptionsCache()
+            onWriteSuccess()
+        }
+        return outcome
+    }
+
+    override suspend fun abandonQuickEntryOneTapIntent(intentId: String): DarkQuickEntryOneTapOutcome {
+        val outcome =
+            leasedRead(
+                notReady = { DarkQuickEntryOneTapOutcome.Unavailable(NOT_READY_MESSAGE) },
+                failed = { DarkQuickEntryOneTapOutcome.Unavailable("一键记账未完成，请稍后再试") },
+            ) { facade, _ ->
+                val port =
+                    facade.quickEntryTemplates
+                        ?: return@leasedRead DarkQuickEntryOneTapOutcome.Unavailable("当前暂不支持模板记账")
+                val coordinator =
+                    facade.quickEntryOneTap
+                        ?: return@leasedRead DarkQuickEntryOneTapOutcome.Unavailable("当前暂不支持一键记账")
+                val intent =
+                    port.findOneTapIntent(facade.ledgerId, intentId)
+                        ?: return@leasedRead DarkQuickEntryOneTapOutcome.Rejected("这条一键记账记录已不存在")
+                darkOneTapOutcome(
+                    outcome = coordinator.abandonIntent(facade.ledgerId, intent),
+                    templateId = intent.templateId,
+                )
+            }
+        if (outcome is DarkQuickEntryOneTapOutcome.Committed) {
+            invalidateOptionsCache()
+            onWriteSuccess()
+        }
+        return outcome
+    }
+
+    private fun darkOneTapOutcome(
+        outcome: QuickEntryOneTapOutcome,
+        templateId: String,
+    ): DarkQuickEntryOneTapOutcome =
+        when (outcome) {
+            is QuickEntryOneTapOutcome.Committed ->
+                DarkQuickEntryOneTapOutcome.Committed(templateId, outcome.intent.resultingTransactionId)
+            is QuickEntryOneTapOutcome.UnknownCommit ->
+                DarkQuickEntryOneTapOutcome.UnknownCommit(
+                    outcome.intent,
+                    "结果未确认，请点击「核查结果」或「处理待核查」",
+                )
+            is QuickEntryOneTapOutcome.BlockedByUnresolvedIntent ->
+                DarkQuickEntryOneTapOutcome.BlockedByUnresolvedIntent(
+                    outcome.intent,
+                    "这笔一键记账待核查，请先点击「核查结果」",
+                )
+            is QuickEntryOneTapOutcome.NeedsEdit ->
+                DarkQuickEntryOneTapOutcome.NeedsEdit(
+                    templateId,
+                    darkQuickEntryTemplateIssuesMessage(outcome.issues),
+                )
+            is QuickEntryOneTapOutcome.Rejected ->
+                DarkQuickEntryOneTapOutcome.Rejected(domainViolationMessage(outcome.violation))
+            is QuickEntryOneTapOutcome.FailedDefinite ->
+                DarkQuickEntryOneTapOutcome.FailedDefinite(
+                    outcome.intent,
+                    "这次一键记账没有成功，请重新保存模板后再试",
+                )
+            is QuickEntryOneTapOutcome.Failed -> DarkQuickEntryOneTapOutcome.Unavailable(outcome.message)
+            is QuickEntryOneTapOutcome.NeedsReconfirmation ->
+                DarkQuickEntryOneTapOutcome.NeedsReconfirmation(
+                    outcome.intent,
+                    "模板已停用、删除或撤销一键授权，系统不会自动补写，请确认按原请求重试或放弃",
+                )
+            is QuickEntryOneTapOutcome.IdentityConflict ->
+                DarkQuickEntryOneTapOutcome.IdentityConflict(
+                    outcome.intent,
+                    "记录标识不一致，请刷新后重试",
+                )
+            is QuickEntryOneTapOutcome.Abandoned ->
+                DarkQuickEntryOneTapOutcome.Abandoned(
+                    outcome.intent,
+                    "已放弃待核查记录，模板已解除阻塞",
+                )
+        }
+
+    private fun darkOneTapRecheckOutcome(
+        checked: QuickEntryOneTapRecheckOutcome,
+    ): DarkQuickEntryOneTapRecheckOutcome =
+        when (checked) {
+            is QuickEntryOneTapRecheckOutcome.Committed ->
+                DarkQuickEntryOneTapRecheckOutcome.Committed(checked.intent)
+            is QuickEntryOneTapRecheckOutcome.Unresolved ->
+                DarkQuickEntryOneTapRecheckOutcome.StillUnresolved(
+                    checked.intent,
+                    "暂未查到结果，请稍后再核查，系统不会自动重试",
+                )
+            is QuickEntryOneTapRecheckOutcome.FailedDefinite ->
+                DarkQuickEntryOneTapRecheckOutcome.FailedDefinite(
+                    checked.intent,
+                    "这次一键记账没有成功，请重新保存模板后再试",
+                )
+            is QuickEntryOneTapRecheckOutcome.SnapshotConflict ->
+                DarkQuickEntryOneTapRecheckOutcome.Conflict(
+                    checked.intent,
+                    "记录与冻结内容不一致，请核对账户明细",
+                )
+            is QuickEntryOneTapRecheckOutcome.Unavailable ->
+                DarkQuickEntryOneTapRecheckOutcome.Unavailable(
+                    checked.intent,
+                    "暂时无法核查，请稍后再试",
+                )
+            is QuickEntryOneTapRecheckOutcome.IdentityConflict ->
+                DarkQuickEntryOneTapRecheckOutcome.IdentityConflict(
+                    checked.intent,
+                    "记录标识不一致，请刷新后重试",
+                )
+        }
 
     private suspend fun <T> leasedRead(
         notReady: () -> T,

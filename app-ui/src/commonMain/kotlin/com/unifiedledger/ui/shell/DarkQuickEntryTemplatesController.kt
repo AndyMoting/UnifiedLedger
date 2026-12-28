@@ -84,6 +84,8 @@ internal class DarkQuickEntryTemplatesController(
 
     fun prefillFor(template: QuickEntryTemplate): DarkQuickEntryPrefill = darkQuickEntryPrefillFromTemplate(template)
 
+    fun prefillForIntent(intent: QuickEntryOneTapIntent): DarkQuickEntryPrefill = darkQuickEntryPrefillFromIntent(intent)
+
     suspend fun executeOneTap(template: QuickEntryTemplate): DarkQuickEntryOneTapOutcome {
         val gw = gateway ?: return DarkQuickEntryOneTapOutcome.Unavailable("当前暂不支持一键记账")
         if (!gw.quickEntryTemplatesAvailable) {
@@ -111,6 +113,10 @@ internal class DarkQuickEntryTemplatesController(
                     unresolvedIntents = upsertUnresolved(outcome.intent)
                 is DarkQuickEntryOneTapOutcome.FailedDefinite ->
                     unresolvedIntents = unresolvedIntents.filterNot { it.templateId == template.templateId }
+                is DarkQuickEntryOneTapOutcome.NeedsReconfirmation ->
+                    unresolvedIntents = upsertUnresolved(outcome.intent)
+                is DarkQuickEntryOneTapOutcome.Abandoned ->
+                    unresolvedIntents = unresolvedIntents.filterNot { it.intentId == outcome.intent.intentId }
                 else -> Unit
             }
             return outcome
@@ -142,6 +148,8 @@ internal class DarkQuickEntryTemplatesController(
                     unresolvedIntents = upsertUnresolved(outcome.intent)
                 is DarkQuickEntryOneTapRecheckOutcome.Missing ->
                     unresolvedIntents = unresolvedIntents.filterNot { it.intentId == intent.intentId }
+                is DarkQuickEntryOneTapRecheckOutcome.IdentityConflict ->
+                    applyIdentityConflict(outcome.intent, intent)
                 else -> Unit
             }
             return outcome
@@ -151,32 +159,68 @@ internal class DarkQuickEntryTemplatesController(
         }
     }
 
-    suspend fun recoverPendingIntent(intent: QuickEntryOneTapIntent): DarkQuickEntryOneTapOutcome {
+    suspend fun recoverPendingIntent(intent: QuickEntryOneTapIntent): DarkQuickEntryOneTapOutcome =
+        runRecoveryAction(intent) { gw, intentId ->
+            gw.recoverPendingQuickEntryOneTapIntent(intentId)
+        }
+
+    suspend fun reconfirmIntent(intent: QuickEntryOneTapIntent): DarkQuickEntryOneTapOutcome =
+        runRecoveryAction(intent) { gw, intentId ->
+            gw.reconfirmQuickEntryOneTapIntent(intentId)
+        }
+
+    suspend fun abandonIntent(intent: QuickEntryOneTapIntent): DarkQuickEntryOneTapOutcome =
+        runRecoveryAction(intent) { gw, intentId ->
+            gw.abandonQuickEntryOneTapIntent(intentId)
+        }
+
+    private suspend fun runRecoveryAction(
+        intent: QuickEntryOneTapIntent,
+        invoke: suspend (DarkEntryGateway, String) -> DarkQuickEntryOneTapOutcome,
+    ): DarkQuickEntryOneTapOutcome {
         val gw = gateway ?: return DarkQuickEntryOneTapOutcome.Unavailable("当前暂不支持一键记账")
-        if (!gw.quickEntryTemplatesAvailable) return DarkQuickEntryOneTapOutcome.Unavailable("当前暂不支持一键记账")
+        if (!gw.quickEntryTemplatesAvailable) {
+            return DarkQuickEntryOneTapOutcome.Unavailable("当前暂不支持一键记账")
+        }
         if (recheckInFlightIntentId != null || !recheckMutex.tryLock()) {
             return DarkQuickEntryOneTapOutcome.Busy
         }
         try {
             recheckInFlightIntentId = intent.intentId
-            val outcome = gw.recoverPendingQuickEntryOneTapIntent(intent.intentId)
-            when (outcome) {
-                is DarkQuickEntryOneTapOutcome.Committed ->
-                    unresolvedIntents = unresolvedIntents.filterNot { it.intentId == intent.intentId }
-                is DarkQuickEntryOneTapOutcome.UnknownCommit ->
-                    unresolvedIntents = upsertUnresolved(outcome.intent)
-                is DarkQuickEntryOneTapOutcome.BlockedByUnresolvedIntent ->
-                    unresolvedIntents = upsertUnresolved(outcome.intent)
-                is DarkQuickEntryOneTapOutcome.Rejected ->
-                    unresolvedIntents = unresolvedIntents.filterNot { it.intentId == intent.intentId }
-                is DarkQuickEntryOneTapOutcome.FailedDefinite ->
-                    unresolvedIntents = unresolvedIntents.filterNot { it.intentId == intent.intentId }
-                else -> Unit
-            }
+            val outcome = invoke(gw, intent.intentId)
+            applyRecoveryOutcome(intent, outcome)
             return outcome
         } finally {
             recheckInFlightIntentId = null
             recheckMutex.unlock()
+        }
+    }
+
+    private fun applyRecoveryOutcome(
+        intent: QuickEntryOneTapIntent,
+        outcome: DarkQuickEntryOneTapOutcome,
+    ) {
+        when (outcome) {
+            is DarkQuickEntryOneTapOutcome.Committed ->
+                unresolvedIntents = unresolvedIntents.filterNot { it.intentId == intent.intentId }
+            is DarkQuickEntryOneTapOutcome.UnknownCommit ->
+                unresolvedIntents = upsertUnresolved(outcome.intent)
+            is DarkQuickEntryOneTapOutcome.BlockedByUnresolvedIntent ->
+                unresolvedIntents = upsertUnresolved(outcome.intent)
+            is DarkQuickEntryOneTapOutcome.NeedsReconfirmation ->
+                unresolvedIntents = upsertUnresolved(outcome.intent)
+            is DarkQuickEntryOneTapOutcome.IdentityConflict ->
+                applyIdentityConflict(outcome.intent, intent)
+            is DarkQuickEntryOneTapOutcome.Rejected ->
+                unresolvedIntents = unresolvedIntents.filterNot { it.intentId == intent.intentId }
+            is DarkQuickEntryOneTapOutcome.FailedDefinite ->
+                unresolvedIntents = unresolvedIntents.filterNot { it.intentId == intent.intentId }
+            is DarkQuickEntryOneTapOutcome.Abandoned ->
+                unresolvedIntents = unresolvedIntents.filterNot { it.intentId == outcome.intent.intentId }
+            is DarkQuickEntryOneTapOutcome.NeedsEdit,
+            is DarkQuickEntryOneTapOutcome.Unavailable,
+            DarkQuickEntryOneTapOutcome.Busy,
+            -> Unit
         }
     }
 
@@ -254,6 +298,17 @@ internal class DarkQuickEntryTemplatesController(
                 current + intent
             }
         return next.sortedWith(compareBy({ it.createdAt.toString() }, { it.intentId }))
+    }
+
+    private fun applyIdentityConflict(
+        authoritative: QuickEntryOneTapIntent,
+        requested: QuickEntryOneTapIntent,
+    ) {
+        if (!authoritative.isUnresolved) {
+            unresolvedIntents = unresolvedIntents.filterNot { it.intentId == authoritative.intentId }
+        } else if (authoritative.intentId == requested.intentId) {
+            unresolvedIntents = upsertUnresolved(authoritative)
+        }
     }
 
     private fun sortTemplates(list: List<QuickEntryTemplate>): List<QuickEntryTemplate> = list.sortedWith(compareBy({ it.sortOrder }, { it.templateId }))

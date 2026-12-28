@@ -129,6 +129,58 @@ interface QuickEntryTemplatePort {
         resultingTransactionId: TransactionId?,
         updatedAt: Instant,
     ): QuickEntryOneTapIntent?
+
+    /**
+     * Runs [block] inside one storage transaction when the backend supports transactions.
+     * The one-tap dispatch claim, the confirmed manual expense/income write (which nests its own
+     * transaction) and the intent outcome update therefore commit or roll back together.
+     */
+    fun <T> runOneTapTransaction(block: () -> T): T = block()
+
+    /**
+     * Atomically claims one still-unresolved intent for dispatch. Matching the full frozen
+     * identity, the expected state and the expected persisted version (updated_at) guarantees
+     * that at most one concurrent dispatcher wins the claim; the winner moves the row to
+     * [QuickEntryOneTapIntentState.UNKNOWN_COMMIT] while it owns the write.
+     */
+    fun claimOneTapIntentForDispatch(
+        ledgerId: LedgerId,
+        intent: QuickEntryOneTapIntent,
+        expectedState: QuickEntryOneTapIntentState,
+        claimedAt: Instant,
+    ): Boolean = true
+
+    /**
+     * Guarded state update used by the coordinator. The persisted row must still match the
+     * supplied frozen identity, expected state and (for a FAILED_DEFINITE target) have no
+     * committed accounting receipt for its request id. Returns the authoritative persisted row.
+     */
+    fun updateOneTapIntentStateGuarded(
+        ledgerId: LedgerId,
+        expected: QuickEntryOneTapIntent,
+        expectedState: QuickEntryOneTapIntentState,
+        state: QuickEntryOneTapIntentState,
+        resultingTransactionId: TransactionId?,
+        updatedAt: Instant,
+    ): QuickEntryOneTapIntent? =
+        updateOneTapIntentState(
+            ledgerId = ledgerId,
+            intentId = expected.intentId,
+            state = state,
+            resultingTransactionId = resultingTransactionId,
+            updatedAt = updatedAt,
+        )
+
+    /**
+     * Looks up the real committed accounting receipt transaction id for a one-tap request id.
+     * Used only as a vocabulary-independent receipt existence check (for example when the
+     * catalog no longer resolves the frozen snapshot).
+     */
+    fun findOneTapIntentReceiptTransactionId(
+        ledgerId: LedgerId,
+        requestId: RequestId,
+        entryKind: QuickEntryKind,
+    ): TransactionId? = null
 }
 
 sealed interface QuickEntryOneTapOutcome {
@@ -159,6 +211,22 @@ sealed interface QuickEntryOneTapOutcome {
     data class Failed(
         val message: String,
     ) : QuickEntryOneTapOutcome
+
+    /** The frozen pending intent still needs an explicit manual confirmation before any write. */
+    data class NeedsReconfirmation(
+        val intent: QuickEntryOneTapIntent,
+        val issues: List<QuickEntryTemplateIssue>,
+    ) : QuickEntryOneTapOutcome
+
+    /** The caller supplied an intent snapshot that does not match its persisted identity. */
+    data class IdentityConflict(
+        val intent: QuickEntryOneTapIntent,
+    ) : QuickEntryOneTapOutcome
+
+    /** The user explicitly abandoned the frozen pending/unknown intent; the row is terminal. */
+    data class Abandoned(
+        val intent: QuickEntryOneTapIntent,
+    ) : QuickEntryOneTapOutcome
 }
 
 sealed interface QuickEntryOneTapRecheckOutcome {
@@ -179,6 +247,11 @@ sealed interface QuickEntryOneTapRecheckOutcome {
     ) : QuickEntryOneTapRecheckOutcome
 
     data class Unavailable(
+        val intent: QuickEntryOneTapIntent,
+    ) : QuickEntryOneTapRecheckOutcome
+
+    /** The caller's intent id/request id/frozen snapshot does not match the persisted row. */
+    data class IdentityConflict(
         val intent: QuickEntryOneTapIntent,
     ) : QuickEntryOneTapRecheckOutcome
 }

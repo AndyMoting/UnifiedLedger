@@ -175,4 +175,10 @@ interface DarkEntryGateway {
     suspend fun recheckQuickEntryOneTapIntent(intentId: String): DarkQuickEntryOneTapRecheckOutcome = DarkQuickEntryOneTapRecheckOutcome.NotSupported
 
     suspend fun recoverPendingQuickEntryOneTapIntent(intentId: String): DarkQuickEntryOneTapOutcome = DarkQuickEntryOneTapOutcome.Unavailable("当前暂不支持一键记账")
+
+    /** Explicit user reconfirmation of a frozen pending/unknown intent with its original request id. */
+    suspend fun reconfirmQuickEntryOneTapIntent(intentId: String): DarkQuickEntryOneTapOutcome = DarkQuickEntryOneTapOutcome.Unavailable("当前暂不支持一键记账")
+
+    /** Explicit user abandonment of a pending/unknown intent so the template becomes unblocked. */
+    suspend fun abandonQuickEntryOneTapIntent(intentId: String): DarkQuickEntryOneTapOutcome = DarkQuickEntryOneTapOutcome.Unavailable("当前暂不支持一键记账")
 }

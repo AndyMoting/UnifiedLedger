@@ -34,6 +34,7 @@ import com.unifiedledger.ui.LocalAmountMask
 import com.unifiedledger.ui.formatMinorUnits
 import com.unifiedledger.ui.maskAmountText
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import ui.feice.mochi.basic.MochiSurface
 
@@ -49,6 +50,7 @@ internal fun DarkQuickEntryTemplateManagerDialog(
     var mutating by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf<QuickEntryTemplate?>(null) }
+    var recoveryPrompt by remember { mutableStateOf<DarkQuickEntryRecoveryPrompt?>(null) }
     val recheckBusy = controller.recheckInFlightIntentId != null
 
     fun launchAction(block: suspend () -> Unit) {
@@ -105,6 +107,7 @@ internal fun DarkQuickEntryTemplateManagerDialog(
                                         is DarkQuickEntryOneTapRecheckOutcome.Unavailable -> message = outcome.message
                                         is DarkQuickEntryOneTapRecheckOutcome.FailedDefinite -> message = outcome.message
                                         is DarkQuickEntryOneTapRecheckOutcome.Missing -> message = "这条待核查记录已不存在"
+                                        is DarkQuickEntryOneTapRecheckOutcome.IdentityConflict -> message = outcome.message
                                         else -> Unit
                                     }
                                 }
@@ -122,10 +125,17 @@ internal fun DarkQuickEntryTemplateManagerDialog(
                                         is DarkQuickEntryOneTapOutcome.Rejected -> message = outcome.message
                                         is DarkQuickEntryOneTapOutcome.FailedDefinite -> message = outcome.message
                                         is DarkQuickEntryOneTapOutcome.Unavailable -> message = outcome.message
+                                        is DarkQuickEntryOneTapOutcome.NeedsReconfirmation -> {
+                                            message = outcome.message
+                                            recoveryPrompt = DarkQuickEntryRecoveryPrompt(outcome.intent, outcome.message)
+                                        }
+                                        is DarkQuickEntryOneTapOutcome.IdentityConflict -> message = outcome.message
+                                        is DarkQuickEntryOneTapOutcome.Abandoned -> message = outcome.message
                                         DarkQuickEntryOneTapOutcome.Busy -> Unit
                                     }
                                 }
                             },
+                            onOpenRecovery = { recoveryPrompt = DarkQuickEntryRecoveryPrompt(intent) },
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -220,6 +230,209 @@ internal fun DarkQuickEntryTemplateManagerDialog(
                 message = "已保存模板「${saved.name}」"
             },
         )
+    }
+    recoveryPrompt?.let { prompt ->
+        val templateName = controller.templates.firstOrNull { it.templateId == prompt.intent.templateId }?.name
+        DarkQuickEntryOneTapRecoveryDialog(
+            prompt = prompt,
+            templateName = templateName,
+            options = state.options,
+            masked = masked,
+            controller = controller,
+            scope = scope,
+            onDismiss = { recoveryPrompt = null },
+            onCommitted = {
+                recoveryPrompt = null
+                state.onCommitted()
+            },
+            onOpenPrefill = { prefill ->
+                recoveryPrompt = null
+                state.onOpenPrefill(prefill)
+            },
+        )
+    }
+}
+
+@Composable
+internal fun DarkQuickEntryOneTapRecoveryDialog(
+    prompt: DarkQuickEntryRecoveryPrompt,
+    templateName: String?,
+    options: DarkEntryOptions,
+    masked: Boolean,
+    controller: DarkQuickEntryTemplatesController,
+    scope: CoroutineScope,
+    onDismiss: () -> Unit,
+    onCommitted: () -> Unit,
+    onOpenPrefill: (DarkQuickEntryPrefill) -> Unit,
+) {
+    val colors = DarkLedgerTheme.colors
+    val intent = prompt.intent
+    var busy by remember(intent.intentId, intent.updatedAt) { mutableStateOf(false) }
+    var message by remember(intent.intentId, prompt.message) {
+        mutableStateOf(prompt.message ?: darkQuickEntryRecoveryGuidance(intent, prompt.issues))
+    }
+
+    fun launchAction(block: suspend () -> Unit) {
+        if (busy) return
+        scope.launch {
+            busy = true
+            try {
+                block()
+            } finally {
+                busy = false
+            }
+        }
+    }
+    Dialog(onDismissRequest = { if (!busy) onDismiss() }) {
+        MochiSurface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(DarkLedgerTheme.style.cardCornerRadius),
+            color = colors.surface,
+            contentColor = colors.ink,
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "待核查一键记账",
+                    color = colors.ink,
+                    style = DarkLedgerTheme.textStyles.titleLarge,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Text(
+                    text = darkQuickEntryRecoverySummary(intent, templateName, options, masked),
+                    color = colors.muted,
+                    fontSize = 12.sp,
+                )
+                Text(text = message, color = colors.ink2, fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    DarkEntryActionText(
+                        text = "核查结果",
+                        enabled = !busy,
+                        onClick = {
+                            launchAction {
+                                when (val outcome = controller.recheckIntent(intent)) {
+                                    is DarkQuickEntryOneTapRecheckOutcome.Committed -> {
+                                        onCommitted()
+                                        onDismiss()
+                                    }
+                                    is DarkQuickEntryOneTapRecheckOutcome.StillUnresolved -> message = outcome.message
+                                    is DarkQuickEntryOneTapRecheckOutcome.Conflict -> message = outcome.message
+                                    is DarkQuickEntryOneTapRecheckOutcome.IdentityConflict -> message = outcome.message
+                                    is DarkQuickEntryOneTapRecheckOutcome.Unavailable -> message = outcome.message
+                                    is DarkQuickEntryOneTapRecheckOutcome.FailedDefinite -> message = outcome.message
+                                    DarkQuickEntryOneTapRecheckOutcome.Busy -> Unit
+                                    DarkQuickEntryOneTapRecheckOutcome.Missing ->
+                                        message = "这条待核查记录已不存在"
+                                    DarkQuickEntryOneTapRecheckOutcome.NotSupported ->
+                                        message = "当前暂不支持核查"
+                                }
+                            }
+                        },
+                    )
+                    DarkEntryActionText(
+                        text = DARK_QUICK_ENTRY_RECONFIRM_ACTION_LABEL,
+                        enabled = !busy,
+                        onClick = {
+                            launchAction {
+                                when (val outcome = controller.reconfirmIntent(intent)) {
+                                    is DarkQuickEntryOneTapOutcome.Committed -> {
+                                        onCommitted()
+                                        onDismiss()
+                                    }
+                                    is DarkQuickEntryOneTapOutcome.NeedsEdit -> message = outcome.reason
+                                    is DarkQuickEntryOneTapOutcome.BlockedByUnresolvedIntent -> message = outcome.message
+                                    is DarkQuickEntryOneTapOutcome.UnknownCommit -> message = outcome.message
+                                    is DarkQuickEntryOneTapOutcome.Rejected -> {
+                                        message = outcome.message
+                                        onDismiss()
+                                    }
+                                    is DarkQuickEntryOneTapOutcome.FailedDefinite -> {
+                                        message = outcome.message
+                                        onDismiss()
+                                    }
+                                    is DarkQuickEntryOneTapOutcome.NeedsReconfirmation -> message = outcome.message
+                                    is DarkQuickEntryOneTapOutcome.IdentityConflict -> message = outcome.message
+                                    is DarkQuickEntryOneTapOutcome.Abandoned -> {
+                                        message = outcome.message
+                                        onDismiss()
+                                    }
+                                    is DarkQuickEntryOneTapOutcome.Unavailable -> message = outcome.message
+                                    DarkQuickEntryOneTapOutcome.Busy -> Unit
+                                }
+                            }
+                        },
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    DarkEntryActionText(
+                        text = DARK_QUICK_ENTRY_DRAFT_ACTION_LABEL,
+                        enabled = !busy,
+                        onClick = {
+                            launchAction {
+                                when (val outcome = controller.abandonIntent(intent)) {
+                                    is DarkQuickEntryOneTapOutcome.Abandoned -> {
+                                        onOpenPrefill(controller.prefillForIntent(intent).copy(notice = "已转为草稿，未自动记账"))
+                                        onDismiss()
+                                    }
+                                    is DarkQuickEntryOneTapOutcome.FailedDefinite -> {
+                                        onOpenPrefill(controller.prefillForIntent(intent).copy(notice = "已转为草稿，未自动记账"))
+                                        onDismiss()
+                                    }
+                                    is DarkQuickEntryOneTapOutcome.Committed -> {
+                                        onCommitted()
+                                        onDismiss()
+                                    }
+                                    is DarkQuickEntryOneTapOutcome.UnknownCommit -> message = outcome.message
+                                    is DarkQuickEntryOneTapOutcome.NeedsReconfirmation -> message = outcome.message
+                                    is DarkQuickEntryOneTapOutcome.BlockedByUnresolvedIntent -> message = outcome.message
+                                    is DarkQuickEntryOneTapOutcome.Rejected -> {
+                                        message = outcome.message
+                                        onDismiss()
+                                    }
+                                    is DarkQuickEntryOneTapOutcome.NeedsEdit -> message = outcome.reason
+                                    is DarkQuickEntryOneTapOutcome.IdentityConflict -> message = outcome.message
+                                    is DarkQuickEntryOneTapOutcome.Unavailable -> message = outcome.message
+                                    DarkQuickEntryOneTapOutcome.Busy -> Unit
+                                }
+                            }
+                        },
+                    )
+                    DarkEntryActionText(
+                        text = DARK_QUICK_ENTRY_ABANDON_ACTION_LABEL,
+                        enabled = !busy,
+                        destructive = true,
+                        onClick = {
+                            launchAction {
+                                when (val outcome = controller.abandonIntent(intent)) {
+                                    is DarkQuickEntryOneTapOutcome.Abandoned -> onDismiss()
+                                    is DarkQuickEntryOneTapOutcome.Committed -> {
+                                        onCommitted()
+                                        onDismiss()
+                                    }
+                                    is DarkQuickEntryOneTapOutcome.FailedDefinite -> onDismiss()
+                                    is DarkQuickEntryOneTapOutcome.UnknownCommit -> message = outcome.message
+                                    is DarkQuickEntryOneTapOutcome.NeedsReconfirmation -> message = outcome.message
+                                    is DarkQuickEntryOneTapOutcome.BlockedByUnresolvedIntent -> message = outcome.message
+                                    is DarkQuickEntryOneTapOutcome.Rejected -> {
+                                        message = outcome.message
+                                        onDismiss()
+                                    }
+                                    is DarkQuickEntryOneTapOutcome.NeedsEdit -> message = outcome.reason
+                                    is DarkQuickEntryOneTapOutcome.IdentityConflict -> message = outcome.message
+                                    is DarkQuickEntryOneTapOutcome.Unavailable -> message = outcome.message
+                                    DarkQuickEntryOneTapOutcome.Busy -> Unit
+                                }
+                            }
+                        },
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    DarkEntryActionText(text = "关闭", enabled = !busy, onClick = onDismiss)
+                }
+            }
+        }
     }
 }
 

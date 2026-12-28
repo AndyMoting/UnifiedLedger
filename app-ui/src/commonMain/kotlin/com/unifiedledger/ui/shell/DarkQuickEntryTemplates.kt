@@ -90,6 +90,21 @@ sealed interface DarkQuickEntryOneTapOutcome {
         val message: String,
     ) : DarkQuickEntryOneTapOutcome
 
+    data class NeedsReconfirmation(
+        val intent: QuickEntryOneTapIntent,
+        val message: String,
+    ) : DarkQuickEntryOneTapOutcome
+
+    data class IdentityConflict(
+        val intent: QuickEntryOneTapIntent,
+        val message: String,
+    ) : DarkQuickEntryOneTapOutcome
+
+    data class Abandoned(
+        val intent: QuickEntryOneTapIntent,
+        val message: String,
+    ) : DarkQuickEntryOneTapOutcome
+
     data class Unavailable(
         val message: String,
     ) : DarkQuickEntryOneTapOutcome
@@ -118,6 +133,11 @@ sealed interface DarkQuickEntryOneTapRecheckOutcome {
     ) : DarkQuickEntryOneTapRecheckOutcome
 
     data class FailedDefinite(
+        val intent: QuickEntryOneTapIntent,
+        val message: String,
+    ) : DarkQuickEntryOneTapRecheckOutcome
+
+    data class IdentityConflict(
         val intent: QuickEntryOneTapIntent,
         val message: String,
     ) : DarkQuickEntryOneTapRecheckOutcome
@@ -170,6 +190,17 @@ internal fun darkQuickEntryPrefillStableKey(prefill: DarkQuickEntryPrefill?): St
 
 internal const val DARK_QUICK_ENTRY_RECOVERY_ACTION_LABEL = "按原请求补写"
 internal const val DARK_QUICK_ENTRY_RECOVERY_ACTION_ACCESSIBILITY = "按原请求补写（会写入一笔账）"
+internal const val DARK_QUICK_ENTRY_UNKNOWN_RECOVERY_ACTION_LABEL = "处理待核查"
+internal const val DARK_QUICK_ENTRY_UNKNOWN_RECOVERY_ACTION_ACCESSIBILITY = "处理待核查记录（可重试或放弃）"
+internal const val DARK_QUICK_ENTRY_RECONFIRM_ACTION_LABEL = "按原请求重试"
+internal const val DARK_QUICK_ENTRY_DRAFT_ACTION_LABEL = "转为草稿"
+internal const val DARK_QUICK_ENTRY_ABANDON_ACTION_LABEL = "放弃并解除阻塞"
+
+internal data class DarkQuickEntryRecoveryPrompt(
+    val intent: QuickEntryOneTapIntent,
+    val message: String? = null,
+    val issues: List<QuickEntryTemplateIssue> = emptyList(),
+)
 
 internal data class DarkQuickEntryPrefillResolution(
     val kind: DarkEntryKind,
@@ -326,6 +357,17 @@ internal fun darkQuickEntryPrefillFromTemplate(template: QuickEntryTemplate): Da
         note = template.note,
     )
 
+internal fun darkQuickEntryPrefillFromIntent(intent: QuickEntryOneTapIntent): DarkQuickEntryPrefill =
+    DarkQuickEntryPrefill(
+        kind = darkQuickEntryKindOf(intent.entryKind),
+        sourceAccountId = intent.accountId,
+        destinationAccountId = null,
+        categoryId = intent.categoryId,
+        amountMinor = intent.amountMinor,
+        currencyCode = intent.currencyCode,
+        note = intent.note,
+    )
+
 internal fun darkResolveQuickEntryPrefill(
     prefill: DarkQuickEntryPrefill,
     options: DarkEntryOptions,
@@ -472,7 +514,34 @@ internal fun darkQuickEntryUnresolvedIntentAmountText(
 ): String {
     val precision = if (intent.currencyCode == options.currency.code) options.currency.precision else 2
     val raw = "${formatMinorUnits(intent.amountMinor, precision)} ${intent.currencyCode}"
-    return if (masked) maskAmountText(raw) else raw
+    return darkDisplayAmount(raw, masked)
+}
+
+internal fun darkQuickEntryRecoverySummary(
+    intent: QuickEntryOneTapIntent,
+    templateName: String?,
+    options: DarkEntryOptions,
+    masked: Boolean,
+): String {
+    val kind = darkQuickEntryKindOf(intent.entryKind).label
+    val name = templateName ?: "已删除的模板"
+    val amount = darkQuickEntryUnresolvedIntentAmountText(intent, options, masked)
+    return "$kind · $name · $amount"
+}
+
+internal fun darkQuickEntryRecoveryGuidance(
+    intent: QuickEntryOneTapIntent,
+    issues: List<QuickEntryTemplateIssue> = emptyList(),
+): String {
+    if (issues.isNotEmpty()) {
+        val reason = darkQuickEntryTemplateIssuesMessage(issues)
+        return "模板已停用、删除或撤销一键授权（$reason），系统不会自动补写。可按原请求重试，或转为草稿/放弃这笔记录。"
+    }
+    return if (intent.state == QuickEntryOneTapIntentState.PENDING_DISPATCH) {
+        "这笔一键记账尚未完成，系统不会自动补写。可按原请求重试，或转为草稿/放弃这笔记录。"
+    } else {
+        "上次一键记账结果未确认，系统不会自动重试。可按原请求重试，或转为草稿/放弃这笔记录。"
+    }
 }
 
 internal fun darkQuickEntryUnresolvedIntentSemanticLabel(
@@ -484,6 +553,12 @@ internal fun darkQuickEntryUnresolvedIntentSemanticLabel(
     val amount = darkQuickEntryUnresolvedIntentAmountText(intent, options, masked)
     val name = templateName ?: "已删除的模板"
     val recovery =
-        if (intent.state == QuickEntryOneTapIntentState.PENDING_DISPATCH) "，可$DARK_QUICK_ENTRY_RECOVERY_ACTION_LABEL（会写入一笔账）" else ""
+        when (intent.state) {
+            QuickEntryOneTapIntentState.PENDING_DISPATCH ->
+                "，可$DARK_QUICK_ENTRY_RECOVERY_ACTION_LABEL（会写入一笔账）"
+            QuickEntryOneTapIntentState.UNKNOWN_COMMIT ->
+                "，可$DARK_QUICK_ENTRY_UNKNOWN_RECOVERY_ACTION_LABEL（重试或放弃）"
+            else -> ""
+        }
     return "待核查一键记账，$name，$amount$recovery"
 }

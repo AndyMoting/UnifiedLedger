@@ -179,6 +179,19 @@ class SqlDelightQuickEntryTemplateAdapter(
             .selectQuickEntryOneTapIntentByRequest(ledgerId.value, requestId.value, ::mapQuickEntryOneTapIntent)
             .executeAsOneOrNull()
 
+    override fun findOneTapIntentReceiptTransactionId(
+        ledgerId: LedgerId,
+        requestId: RequestId,
+        entryKind: QuickEntryKind,
+    ): TransactionId? =
+        database.ledgerQueries
+            .selectQuickEntryOneTapReceiptByRequest(
+                ledger_id = ledgerId.value,
+                request_id = requestId.value,
+                entry_kind = entryKind.name,
+            ).executeAsOneOrNull()
+            ?.let(::TransactionId)
+
     override fun findUnresolvedOneTapIntentForTemplate(
         ledgerId: LedgerId,
         templateId: String,
@@ -336,22 +349,106 @@ class SqlDelightQuickEntryTemplateAdapter(
         updatedAt: Instant,
     ): QuickEntryOneTapIntent? =
         database.transactionWithResult {
-            val changed =
-                database.ledgerQueries
-                    .updateQuickEntryOneTapIntent(
-                        state.name,
-                        resultingTransactionId?.value,
-                        updatedAt.toString(),
-                        ledgerId.value,
-                        intentId,
-                    ).value
             val persisted =
                 database.ledgerQueries
                     .selectQuickEntryOneTapIntent(ledgerId.value, intentId, ::mapQuickEntryOneTapIntent)
                     .executeAsOneOrNull()
-            // A terminal row is immutable in SQL. A zero-row update therefore means the caller
-            // observed a stale snapshot: return the authoritative persisted row, not the request.
-            if (changed == 0L && persisted == null) null else persisted
+                    ?: return@transactionWithResult null
+            if (!persisted.isUnresolved) return@transactionWithResult persisted
+            updateOneTapIntentStateGuarded(
+                ledgerId = ledgerId,
+                expected = persisted,
+                expectedState = persisted.state,
+                state = state,
+                resultingTransactionId = resultingTransactionId,
+                updatedAt = updatedAt,
+            )
+        }
+
+    override fun <T> runOneTapTransaction(block: () -> T): T = database.transactionWithResult { block() }
+
+    override fun claimOneTapIntentForDispatch(
+        ledgerId: LedgerId,
+        intent: QuickEntryOneTapIntent,
+        expectedState: QuickEntryOneTapIntentState,
+        claimedAt: Instant,
+    ): Boolean =
+        database.transactionWithResult {
+            val claimToken =
+                if (claimedAt == intent.updatedAt) {
+                    Instant.fromEpochMilliseconds(intent.updatedAt.toEpochMilliseconds() + 1L)
+                } else {
+                    claimedAt
+                }
+            database.ledgerQueries.claimQuickEntryOneTapIntentDispatch(
+                claimed_at = claimToken.toString(),
+                ledger_id = ledgerId.value,
+                intent_id = intent.intentId,
+                template_id = intent.templateId,
+                request_id = intent.requestId.value,
+                entry_kind = intent.entryKind.name,
+                account_id = intent.accountId.value,
+                category_id = intent.categoryId.value,
+                amount_minor = intent.amountMinor,
+                currency_code = intent.currencyCode,
+                note = intent.note,
+                occurred_at = intent.occurredAt.toString(),
+                created_at = intent.createdAt.toString(),
+                expected_state = expectedState.name,
+                expected_updated_at = intent.updatedAt.toString(),
+            )
+            database.ledgerQueries.lastStatementChangedRowCount().executeAsOne() == 1L
+        }
+
+    override fun updateOneTapIntentStateGuarded(
+        ledgerId: LedgerId,
+        expected: QuickEntryOneTapIntent,
+        expectedState: QuickEntryOneTapIntentState,
+        state: QuickEntryOneTapIntentState,
+        resultingTransactionId: TransactionId?,
+        updatedAt: Instant,
+    ): QuickEntryOneTapIntent? =
+        database.transactionWithResult {
+            database.ledgerQueries.updateQuickEntryOneTapIntentGuarded(
+                next_state = state.name,
+                resulting_transaction_id = resultingTransactionId?.value,
+                updated_at = updatedAt.toString(),
+                ledger_id = ledgerId.value,
+                intent_id = expected.intentId,
+                template_id = expected.templateId,
+                request_id = expected.requestId.value,
+                entry_kind = expected.entryKind.name,
+                account_id = expected.accountId.value,
+                category_id = expected.categoryId.value,
+                amount_minor = expected.amountMinor,
+                currency_code = expected.currencyCode,
+                note = expected.note,
+                occurred_at = expected.occurredAt.toString(),
+                created_at = expected.createdAt.toString(),
+                expected_state = expectedState.name,
+            )
+            val changed = database.ledgerQueries.lastStatementChangedRowCount().executeAsOne()
+            if (changed == 0L && state == QuickEntryOneTapIntentState.COMMITTED && resultingTransactionId != null) {
+                database.ledgerQueries.repairQuickEntryOneTapIntentCommitted(
+                    resulting_transaction_id = resultingTransactionId.value,
+                    updated_at = updatedAt.toString(),
+                    ledger_id = ledgerId.value,
+                    intent_id = expected.intentId,
+                    template_id = expected.templateId,
+                    request_id = expected.requestId.value,
+                    entry_kind = expected.entryKind.name,
+                    account_id = expected.accountId.value,
+                    category_id = expected.categoryId.value,
+                    amount_minor = expected.amountMinor,
+                    currency_code = expected.currencyCode,
+                    note = expected.note,
+                    occurred_at = expected.occurredAt.toString(),
+                    created_at = expected.createdAt.toString(),
+                )
+            }
+            database.ledgerQueries
+                .selectQuickEntryOneTapIntent(ledgerId.value, expected.intentId, ::mapQuickEntryOneTapIntent)
+                .executeAsOneOrNull()
         }
 
     private fun loadCatalog(ledgerId: LedgerId): LedgerCatalog? {

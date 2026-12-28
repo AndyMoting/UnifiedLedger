@@ -14,6 +14,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -41,6 +45,7 @@ internal fun DarkQuickEntryTemplatesStrip(
     val controller = state.controller
     val masked = LocalAmountMask.current
     val message = controller.feedbackMessage
+    var recoveryPrompt by remember { mutableStateOf<DarkQuickEntryRecoveryPrompt?>(null) }
     Column(modifier = modifier) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -110,6 +115,7 @@ internal fun DarkQuickEntryTemplatesStrip(
                                     is DarkQuickEntryOneTapRecheckOutcome.Conflict -> controller.setFeedback(outcome.message)
                                     is DarkQuickEntryOneTapRecheckOutcome.Unavailable -> controller.setFeedback(outcome.message)
                                     is DarkQuickEntryOneTapRecheckOutcome.FailedDefinite -> controller.setFeedback(outcome.message)
+                                    is DarkQuickEntryOneTapRecheckOutcome.IdentityConflict -> controller.setFeedback(outcome.message)
                                     else -> Unit
                                 }
                             }
@@ -129,14 +135,35 @@ internal fun DarkQuickEntryTemplatesStrip(
                                     is DarkQuickEntryOneTapOutcome.Rejected -> controller.setFeedback(outcome.message)
                                     is DarkQuickEntryOneTapOutcome.FailedDefinite -> controller.setFeedback(outcome.message)
                                     is DarkQuickEntryOneTapOutcome.Unavailable -> controller.setFeedback(outcome.message)
+                                    is DarkQuickEntryOneTapOutcome.NeedsReconfirmation -> {
+                                        controller.setFeedback(outcome.message)
+                                        recoveryPrompt = DarkQuickEntryRecoveryPrompt(outcome.intent, outcome.message)
+                                    }
+                                    is DarkQuickEntryOneTapOutcome.IdentityConflict -> controller.setFeedback(outcome.message)
+                                    is DarkQuickEntryOneTapOutcome.Abandoned -> controller.setFeedback(outcome.message)
                                     DarkQuickEntryOneTapOutcome.Busy -> Unit
                                 }
                             }
                         }
                     },
+                    onOpenRecovery = { recoveryPrompt = DarkQuickEntryRecoveryPrompt(intent) },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+        }
+        recoveryPrompt?.let { prompt ->
+            val templateName = controller.templates.firstOrNull { it.templateId == prompt.intent.templateId }?.name
+            DarkQuickEntryOneTapRecoveryDialog(
+                prompt = prompt,
+                templateName = templateName,
+                options = state.options,
+                masked = masked,
+                controller = controller,
+                scope = state.actionScope,
+                onDismiss = { recoveryPrompt = null },
+                onCommitted = { state.onCommitted() },
+                onOpenPrefill = { prefill -> state.onOpenPrefill(prefill) },
+            )
         }
     }
 }
@@ -173,6 +200,9 @@ private fun DarkQuickEntryTemplateCard(
                             is DarkQuickEntryOneTapOutcome.Rejected -> onMessage(outcome.message)
                             is DarkQuickEntryOneTapOutcome.FailedDefinite -> onMessage(outcome.message)
                             is DarkQuickEntryOneTapOutcome.Unavailable -> onMessage(outcome.message)
+                            is DarkQuickEntryOneTapOutcome.NeedsReconfirmation -> onMessage(outcome.message)
+                            is DarkQuickEntryOneTapOutcome.IdentityConflict -> onMessage(outcome.message)
+                            is DarkQuickEntryOneTapOutcome.Abandoned -> onMessage(outcome.message)
                             DarkQuickEntryOneTapOutcome.Busy -> Unit
                         }
                     }
@@ -244,6 +274,7 @@ internal fun DarkUnresolvedOneTapRow(
     busy: Boolean,
     onRecheck: () -> Unit,
     onRecoverPending: (() -> Unit)? = null,
+    onOpenRecovery: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = DarkLedgerTheme.colors
@@ -282,6 +313,15 @@ internal fun DarkUnresolvedOneTapRow(
                     enabled = !busy,
                     onClick = onRecoverPending,
                     modifier = Modifier.semantics { contentDescription = DARK_QUICK_ENTRY_RECOVERY_ACTION_ACCESSIBILITY },
+                )
+                Spacer(Modifier.width(6.dp))
+            }
+            if (intent.state == QuickEntryOneTapIntentState.UNKNOWN_COMMIT && onOpenRecovery != null) {
+                DarkEntryActionText(
+                    text = DARK_QUICK_ENTRY_UNKNOWN_RECOVERY_ACTION_LABEL,
+                    enabled = !busy,
+                    onClick = onOpenRecovery,
+                    modifier = Modifier.semantics { contentDescription = DARK_QUICK_ENTRY_UNKNOWN_RECOVERY_ACTION_ACCESSIBILITY },
                 )
                 Spacer(Modifier.width(6.dp))
             }

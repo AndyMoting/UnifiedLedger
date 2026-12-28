@@ -1,5 +1,6 @@
 package com.unifiedledger.data
 
+import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.unifiedledger.application.ConfirmationId
 import com.unifiedledger.application.ConfirmedExpenseReceipt
@@ -18,6 +19,8 @@ import com.unifiedledger.application.DEFAULT_EXPENSE_LEAF_ID
 import com.unifiedledger.application.DEFAULT_MANAGEABLE_ACCOUNT_ID
 import com.unifiedledger.application.ExecuteConfirmedManualExpense
 import com.unifiedledger.application.ExecuteConfirmedManualIncome
+import com.unifiedledger.application.ExplicitManualSave
+import com.unifiedledger.application.ExplicitlyConfirmedManualExpense
 import com.unifiedledger.application.LedgerClock
 import com.unifiedledger.application.LedgerCurrentStateReadPort
 import com.unifiedledger.application.ManualExpenseCommitRecord
@@ -50,6 +53,8 @@ import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CategoryKind
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.DomainResult
+import com.unifiedledger.domain.DomainViolation
+import com.unifiedledger.domain.LedgerCatalog
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.Money
 import com.unifiedledger.domain.PostingId
@@ -62,6 +67,9 @@ import com.unifiedledger.domain.createAssetReceivedOrdinaryIncome
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Properties
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.io.path.absolutePathString
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -1461,13 +1469,1027 @@ class B12QuickEntryTemplateAdapterTest {
         }
     }
 
+    @Test
+    fun concurrentPendingDispatchRaceWithRealExpenseReceiptNeverSplitsBrain() {
+        runConcurrentPendingRace(income = false)
+    }
+
+    @Test
+    fun concurrentPendingDispatchRaceWithRealIncomeReceiptNeverSplitsBrain() {
+        runConcurrentPendingRace(income = true)
+    }
+
+    private fun runConcurrentPendingRace(income: Boolean) {
+        val path = Files.createTempFile("b12-one-tap-race-", ".db")
+        val driverB = JdbcSqliteDriver(urlOf(path), properties())
+        var driverA: JdbcSqliteDriver? = null
+        val executor = Executors.newFixedThreadPool(2)
+        val releaseB = CountDownLatch(1)
+        val releaseA = CountDownLatch(1)
+        try {
+            assertEquals("wal", readJournalMode(driverB, "PRAGMA journal_mode = WAL")?.lowercase())
+            LedgerDatabase.Schema.create(driverB)
+            val databaseB = LedgerDatabase(driverB)
+            val seed = if (income) incomeCatalogSeed() else defaultCatalogSeed()
+            SqlDelightCatalogStore(databaseB, driverB).bootstrap(ledgerId, seed)
+            val catalog = assertNotNull(SqlDelightCatalogStore(databaseB, driverB).load(ledgerId)).catalog
+            val adapterB = SqlDelightQuickEntryTemplateAdapter(databaseB)
+            val stamp = Instant.parse("2026-03-07T02:00:00Z")
+            val template =
+                assertIs<QuickEntryTemplateSaveResult.Saved>(
+                    adapterB.createTemplate(
+                        ledgerId,
+                        if (income) incomeOneTapDraft() else oneTapDraft(),
+                        "tpl-race",
+                        stamp,
+                    ),
+                ).template
+            val pending =
+                assertIs<QuickEntryOneTapReserveResult.Reserved>(
+                    adapterB.reserveOneTapIntent(raceIntent(income), template.revision),
+                ).intent
+
+            val driverA0 = JdbcSqliteDriver(urlOf(path), properties())
+            driverA = driverA0
+            assertEquals("wal", readJournalMode(driverA0, "PRAGMA journal_mode")?.lowercase())
+            val databaseA = LedgerDatabase(driverA0)
+            val adapterA = SqlDelightQuickEntryTemplateAdapter(databaseA)
+            val bAtCommit = CountDownLatch(1)
+            val aAtClaim = CountDownLatch(1)
+            val coordinatorB =
+                QuickEntryOneTapCoordinator(
+                    templates = adapterB,
+                    confirmedExpense =
+                        if (income) {
+                            forbidExpense()
+                        } else {
+                            realExpenseExecute(
+                                database = databaseB,
+                                driver = driverB,
+                                catalog = catalog,
+                                idPrefix = "race-b",
+                                beforeCommit = {
+                                    bAtCommit.countDown()
+                                    assertTrue(releaseB.await(15, TimeUnit.SECONDS), "dispatcher B release timed out")
+                                },
+                            )
+                        },
+                    confirmedIncome =
+                        if (income) {
+                            realIncomeExecute(
+                                database = databaseB,
+                                driver = driverB,
+                                catalog = catalog,
+                                idPrefix = "race-b",
+                                beforeCommit = {
+                                    bAtCommit.countDown()
+                                    assertTrue(releaseB.await(15, TimeUnit.SECONDS), "dispatcher B release timed out")
+                                },
+                            )
+                        } else {
+                            forbidIncome()
+                        },
+                    resolveExpense = ResolveManualExpenseCommitStatus(SqlDelightLedgerCurrentStateReadAdapter(databaseB)),
+                    resolveIncome = ResolveManualIncomeCommitStatus(SqlDelightLedgerCurrentStateReadAdapter(databaseB)),
+                    clock = LedgerClock { Instant.parse("2026-03-07T04:00:00Z") },
+                    nextIntentId = { error("dispatcher B must not mint intent ids") },
+                    nextRequestId = { error("dispatcher B must not mint request ids") },
+                )
+            val portA =
+                object : QuickEntryTemplatePort by adapterA {
+                    override fun claimOneTapIntentForDispatch(
+                        ledgerId: LedgerId,
+                        intent: QuickEntryOneTapIntent,
+                        expectedState: QuickEntryOneTapIntentState,
+                        claimedAt: Instant,
+                    ): Boolean {
+                        aAtClaim.countDown()
+                        assertTrue(releaseA.await(15, TimeUnit.SECONDS), "dispatcher A release timed out")
+                        return adapterA.claimOneTapIntentForDispatch(ledgerId, intent, expectedState, claimedAt)
+                    }
+                }
+            val coordinatorA =
+                QuickEntryOneTapCoordinator(
+                    templates = portA,
+                    confirmedExpense =
+                        if (income) {
+                            forbidExpense()
+                        } else {
+                            realExpenseExecute(
+                                database = databaseA,
+                                driver = driverA0,
+                                catalog = catalog,
+                                idPrefix = "race-a",
+                                failFactory = true,
+                            )
+                        },
+                    confirmedIncome =
+                        if (income) {
+                            realIncomeExecute(
+                                database = databaseA,
+                                driver = driverA0,
+                                catalog = catalog,
+                                idPrefix = "race-a",
+                                failFactory = true,
+                            )
+                        } else {
+                            forbidIncome()
+                        },
+                    resolveExpense = ResolveManualExpenseCommitStatus(SqlDelightLedgerCurrentStateReadAdapter(databaseA)),
+                    resolveIncome = ResolveManualIncomeCommitStatus(SqlDelightLedgerCurrentStateReadAdapter(databaseA)),
+                    clock = LedgerClock { Instant.parse("2026-03-07T04:00:00Z") },
+                    nextIntentId = { error("dispatcher A must not mint intent ids") },
+                    nextRequestId = { error("dispatcher A must not mint request ids") },
+                )
+
+            val futureB = executor.submit<QuickEntryOneTapOutcome> { coordinatorB.recoverPending(ledgerId, pending, catalog) }
+            assertTrue(bAtCommit.await(15, TimeUnit.SECONDS), "dispatcher B never reached its real accounting commit")
+            val futureA = executor.submit<QuickEntryOneTapOutcome> { coordinatorA.recoverPending(ledgerId, pending, catalog) }
+            assertTrue(aAtClaim.await(15, TimeUnit.SECONDS), "dispatcher A never reached its dispatch claim")
+            releaseB.countDown()
+            val outcomeB = futureB.get(30, TimeUnit.SECONDS)
+            releaseA.countDown()
+            val outcomeA = futureA.get(30, TimeUnit.SECONDS)
+
+            val committedB = assertIs<QuickEntryOneTapOutcome.Committed>(outcomeB)
+            assertEquals(TransactionId("tx-race-b"), committedB.intent.resultingTransactionId)
+            assertFalse(outcomeA is QuickEntryOneTapOutcome.FailedDefinite, "dispatcher A must not report FAILED_DEFINITE after the real receipt landed")
+            val committedA = assertIs<QuickEntryOneTapOutcome.Committed>(outcomeA)
+            assertEquals(TransactionId("tx-race-b"), committedA.intent.resultingTransactionId)
+
+            val persisted = assertNotNull(adapterB.findOneTapIntent(ledgerId, pending.intentId))
+            assertEquals(QuickEntryOneTapIntentState.COMMITTED, persisted.state)
+            assertEquals(TransactionId("tx-race-b"), persisted.resultingTransactionId)
+            assertTrue(adapterB.listUnresolvedOneTapIntents(ledgerId).isEmpty())
+            assertEquals(1L, queryCount(driverA0, "SELECT count(*) FROM ledger_transaction WHERE ledger_id = '${ledgerId.value}'"))
+            val receiptTable = if (income) "confirmed_income_receipt" else "confirmed_expense_receipt"
+            assertEquals(
+                1L,
+                queryCount(
+                    driverA0,
+                    "SELECT count(*) FROM $receiptTable WHERE ledger_id = '${ledgerId.value}' AND request_id = '${pending.requestId.value}' AND transaction_id = 'tx-race-b'",
+                ),
+            )
+            assertEquals(
+                0L,
+                queryCount(
+                    driverA0,
+                    "SELECT count(*) FROM quick_entry_one_tap_intent WHERE ledger_id = '${ledgerId.value}' AND state = 'FAILED_DEFINITE'",
+                ),
+            )
+        } finally {
+            releaseB.countDown()
+            releaseA.countDown()
+            executor.shutdownNow()
+            executor.awaitTermination(5, TimeUnit.SECONDS)
+            driverA?.close()
+            driverB.close()
+            Files.deleteIfExists(path)
+            Files.deleteIfExists(path.resolveSibling(path.fileName.toString() + "-wal"))
+            Files.deleteIfExists(path.resolveSibling(path.fileName.toString() + "-shm"))
+        }
+    }
+
+    @Test
+    fun realReceiptAlwaysWinsOverFailedDefiniteTransition() {
+        withAdapter { database, driver, adapter ->
+            val stamp = Instant.parse("2026-03-07T02:00:00Z")
+            val template =
+                assertIs<QuickEntryTemplateSaveResult.Saved>(
+                    adapter.createTemplate(ledgerId, oneTapDraft(), "tpl-1", stamp),
+                ).template
+            val pending =
+                assertIs<QuickEntryOneTapReserveResult.Reserved>(
+                    adapter.reserveOneTapIntent(
+                        validIntent(intentId = "intent-receipt-guard", requestId = "request-receipt-guard"),
+                        template.revision,
+                    ),
+                ).intent
+            val catalog = assertNotNull(SqlDelightCatalogStore(database, driver).load(ledgerId)).catalog
+            val executed =
+                realExpenseExecute(database, driver, catalog, "receipt-guard").execute(
+                    expenseRequestFor(pending, catalog),
+                )
+            assertIs<ConfirmedManualExpenseResult.Created>(executed)
+
+            val refused =
+                assertNotNull(
+                    adapter.updateOneTapIntentState(
+                        ledgerId,
+                        pending.intentId,
+                        QuickEntryOneTapIntentState.FAILED_DEFINITE,
+                        null,
+                        stamp,
+                    ),
+                )
+            assertEquals(QuickEntryOneTapIntentState.PENDING_DISPATCH, refused.state)
+            val guardedRefused =
+                assertNotNull(
+                    adapter.updateOneTapIntentStateGuarded(
+                        ledgerId = ledgerId,
+                        expected = pending,
+                        expectedState = QuickEntryOneTapIntentState.PENDING_DISPATCH,
+                        state = QuickEntryOneTapIntentState.FAILED_DEFINITE,
+                        resultingTransactionId = null,
+                        updatedAt = stamp,
+                    ),
+                )
+            assertEquals(QuickEntryOneTapIntentState.PENDING_DISPATCH, guardedRefused.state)
+            assertEquals(pending, adapter.findOneTapIntent(ledgerId, pending.intentId))
+
+            var commitCalls = 0
+            val coordinator =
+                QuickEntryOneTapCoordinator(
+                    templates = adapter,
+                    confirmedExpense = forbidExpense { commitCalls += 1 },
+                    confirmedIncome = forbidIncome { commitCalls += 1 },
+                    resolveExpense = ResolveManualExpenseCommitStatus(SqlDelightLedgerCurrentStateReadAdapter(database)),
+                    resolveIncome = ResolveManualIncomeCommitStatus(SqlDelightLedgerCurrentStateReadAdapter(database)),
+                    clock = LedgerClock { Instant.parse("2026-03-07T04:00:00Z") },
+                    nextIntentId = { error("receipt recovery must not mint intent ids") },
+                    nextRequestId = { error("receipt recovery must not mint request ids") },
+                )
+            val recovered =
+                assertIs<QuickEntryOneTapOutcome.Committed>(
+                    coordinator.recoverPending(ledgerId, pending, emptyCatalog()),
+                )
+            assertEquals(TransactionId("tx-receipt-guard"), recovered.intent.resultingTransactionId)
+            assertEquals(QuickEntryOneTapIntentState.COMMITTED, recovered.intent.state)
+            assertEquals(0, commitCalls)
+            assertEquals(1L, queryCount(driver, "SELECT count(*) FROM ledger_transaction WHERE ledger_id = '${ledgerId.value}'"))
+            assertEquals(1L, queryCount(driver, "SELECT count(*) FROM confirmed_expense_receipt WHERE ledger_id = '${ledgerId.value}' AND request_id = 'request-receipt-guard'"))
+
+            driver.execute(
+                null,
+                "UPDATE quick_entry_one_tap_intent SET state = 'FAILED_DEFINITE', resulting_transaction_id = NULL WHERE ledger_id = '${ledgerId.value}' AND intent_id = 'intent-receipt-guard'",
+                0,
+            )
+            val legacy = assertNotNull(adapter.findOneTapIntent(ledgerId, pending.intentId))
+            assertEquals(QuickEntryOneTapIntentState.FAILED_DEFINITE, legacy.state)
+            val repaired = assertIs<QuickEntryOneTapRecheckOutcome.Committed>(coordinator.recheck(ledgerId, legacy, catalog))
+            assertEquals(QuickEntryOneTapIntentState.COMMITTED, repaired.intent.state)
+            assertEquals(TransactionId("tx-receipt-guard"), repaired.intent.resultingTransactionId)
+            assertEquals(QuickEntryOneTapIntentState.COMMITTED, adapter.findOneTapIntent(ledgerId, pending.intentId)?.state)
+            assertEquals(1L, queryCount(driver, "SELECT count(*) FROM ledger_transaction WHERE ledger_id = '${ledgerId.value}'"))
+        }
+    }
+
+    @Test
+    fun committedReceiptStillRecoversAfterTemplateDisableRevokeAndDelete() {
+        for (mode in 0..2) {
+            withAdapter { database, driver, adapter ->
+                val stamp = Instant.parse("2026-03-07T02:00:00Z")
+                val template =
+                    assertIs<QuickEntryTemplateSaveResult.Saved>(
+                        adapter.createTemplate(ledgerId, oneTapDraft(), "tpl-1", stamp),
+                    ).template
+                val pending =
+                    assertIs<QuickEntryOneTapReserveResult.Reserved>(
+                        adapter.reserveOneTapIntent(
+                            validIntent(intentId = "intent-receipt-$mode", requestId = "request-receipt-$mode"),
+                            template.revision,
+                        ),
+                    ).intent
+                val catalog = assertNotNull(SqlDelightCatalogStore(database, driver).load(ledgerId)).catalog
+                val executed =
+                    realExpenseExecute(database, driver, catalog, "receipt-$mode").execute(
+                        expenseRequestFor(pending, catalog),
+                    )
+                assertIs<ConfirmedManualExpenseResult.Created>(executed)
+                when (mode) {
+                    0 ->
+                        assertIs<QuickEntryTemplateSaveResult.Saved>(
+                            adapter.updateTemplate(
+                                ledgerId,
+                                "tpl-1",
+                                template.toDraft().copy(enabled = false),
+                                expectedRevision = template.revision,
+                                now = stamp,
+                            ),
+                        )
+                    1 ->
+                        assertIs<QuickEntryTemplateSaveResult.Saved>(
+                            adapter.updateTemplate(
+                                ledgerId,
+                                "tpl-1",
+                                template.toDraft().copy(
+                                    executionMode = QuickEntryExecutionMode.PREFILL,
+                                    oneTapAuthorized = false,
+                                ),
+                                expectedRevision = template.revision,
+                                now = stamp,
+                            ),
+                        )
+                    else -> assertTrue(adapter.deleteTemplate(ledgerId, "tpl-1"))
+                }
+                var commitCalls = 0
+                val coordinator =
+                    QuickEntryOneTapCoordinator(
+                        templates = adapter,
+                        confirmedExpense = forbidExpense { commitCalls += 1 },
+                        confirmedIncome = forbidIncome { commitCalls += 1 },
+                        resolveExpense = ResolveManualExpenseCommitStatus(SqlDelightLedgerCurrentStateReadAdapter(database)),
+                        resolveIncome = ResolveManualIncomeCommitStatus(SqlDelightLedgerCurrentStateReadAdapter(database)),
+                        clock = LedgerClock { Instant.parse("2026-03-07T04:00:00Z") },
+                        nextIntentId = { error("receipt recovery must not mint intent ids") },
+                        nextRequestId = { error("receipt recovery must not mint request ids") },
+                    )
+                val recovered = assertIs<QuickEntryOneTapOutcome.Committed>(coordinator.recoverPending(ledgerId, pending, catalog))
+                assertEquals(TransactionId("tx-receipt-$mode"), recovered.intent.resultingTransactionId)
+                assertEquals(QuickEntryOneTapIntentState.COMMITTED, assertNotNull(adapter.findOneTapIntent(ledgerId, pending.intentId)).state)
+                assertEquals(0, commitCalls)
+                assertEquals(1L, queryCount(driver, "SELECT count(*) FROM ledger_transaction WHERE ledger_id = '${ledgerId.value}'"))
+                assertEquals(1L, queryCount(driver, "SELECT count(*) FROM confirmed_expense_receipt WHERE ledger_id = '${ledgerId.value}' AND request_id = 'request-receipt-$mode'"))
+            }
+        }
+    }
+
+    @Test
+    fun uncommittedPendingDoesNotWriteAfterTemplateRevokeDisableOrDelete() {
+        for (mode in 0..2) {
+            withAdapter { database, driver, adapter ->
+                val stamp = Instant.parse("2026-03-07T02:00:00Z")
+                val template =
+                    assertIs<QuickEntryTemplateSaveResult.Saved>(
+                        adapter.createTemplate(ledgerId, oneTapDraft(), "tpl-1", stamp),
+                    ).template
+                val pending =
+                    assertIs<QuickEntryOneTapReserveResult.Reserved>(
+                        adapter.reserveOneTapIntent(
+                            validIntent(intentId = "intent-revoked-$mode", requestId = "request-revoked-$mode"),
+                            template.revision,
+                        ),
+                    ).intent
+                when (mode) {
+                    0 ->
+                        assertIs<QuickEntryTemplateSaveResult.Saved>(
+                            adapter.updateTemplate(
+                                ledgerId,
+                                "tpl-1",
+                                template.toDraft().copy(enabled = false),
+                                expectedRevision = template.revision,
+                                now = stamp,
+                            ),
+                        )
+                    1 ->
+                        assertIs<QuickEntryTemplateSaveResult.Saved>(
+                            adapter.updateTemplate(
+                                ledgerId,
+                                "tpl-1",
+                                template.toDraft().copy(
+                                    executionMode = QuickEntryExecutionMode.PREFILL,
+                                    oneTapAuthorized = false,
+                                ),
+                                expectedRevision = template.revision,
+                                now = stamp,
+                            ),
+                        )
+                    else -> assertTrue(adapter.deleteTemplate(ledgerId, "tpl-1"))
+                }
+                val catalog = assertNotNull(SqlDelightCatalogStore(database, driver).load(ledgerId)).catalog
+                var commitCalls = 0
+                val coordinator =
+                    QuickEntryOneTapCoordinator(
+                        templates = adapter,
+                        confirmedExpense = forbidExpense { commitCalls += 1 },
+                        confirmedIncome = forbidIncome { commitCalls += 1 },
+                        resolveExpense = ResolveManualExpenseCommitStatus(SqlDelightLedgerCurrentStateReadAdapter(database)),
+                        resolveIncome = ResolveManualIncomeCommitStatus(SqlDelightLedgerCurrentStateReadAdapter(database)),
+                        clock = LedgerClock { Instant.parse("2026-03-07T04:00:00Z") },
+                        nextIntentId = { error("revoked recovery must not mint intent ids") },
+                        nextRequestId = { error("revoked recovery must not mint request ids") },
+                    )
+                val blocked = assertIs<QuickEntryOneTapOutcome.NeedsReconfirmation>(coordinator.recoverPending(ledgerId, pending, catalog))
+                assertEquals(pending.intentId, blocked.intent.intentId)
+                assertTrue(
+                    when (mode) {
+                        0 -> QuickEntryTemplateIssue.TEMPLATE_DISABLED in blocked.issues
+                        1 ->
+                            QuickEntryTemplateIssue.ONE_TAP_NOT_AUTHORIZED in blocked.issues ||
+                                QuickEntryTemplateIssue.ONE_TAP_KIND_UNSUPPORTED in blocked.issues
+                        else -> QuickEntryTemplateIssue.TEMPLATE_NOT_FOUND in blocked.issues
+                    },
+                )
+                assertEquals(0, commitCalls)
+                assertEquals(QuickEntryOneTapIntentState.PENDING_DISPATCH, assertNotNull(adapter.findOneTapIntent(ledgerId, pending.intentId)).state)
+                assertIs<QuickEntryOneTapRecheckOutcome.Unresolved>(coordinator.recheck(ledgerId, pending, catalog))
+                assertEquals(0, commitCalls)
+                assertEquals(0L, queryCount(driver, "SELECT count(*) FROM ledger_transaction WHERE ledger_id = '${ledgerId.value}'"))
+                assertEquals(0L, queryCount(driver, "SELECT count(*) FROM confirmed_expense_receipt WHERE ledger_id = '${ledgerId.value}'"))
+                assertEquals(0L, queryCount(driver, "SELECT count(*) FROM manual_expense_request WHERE ledger_id = '${ledgerId.value}'"))
+
+                val abandoned = assertIs<QuickEntryOneTapOutcome.Abandoned>(coordinator.abandonIntent(ledgerId, pending))
+                assertEquals(QuickEntryOneTapIntentState.FAILED_DEFINITE, abandoned.intent.state)
+                assertEquals(QuickEntryOneTapIntentState.FAILED_DEFINITE, assertNotNull(adapter.findOneTapIntent(ledgerId, pending.intentId)).state)
+                assertTrue(adapter.listUnresolvedOneTapIntents(ledgerId).isEmpty())
+                assertNull(adapter.findUnresolvedOneTapIntentForTemplate(ledgerId, "tpl-1"))
+                assertEquals(0, commitCalls)
+            }
+        }
+    }
+
+    @Test
+    fun explicitReconfirmAfterTemplateRevocationOrDeletionUsesOriginalFrozenRequest() {
+        for (mode in 1..2) {
+            withAdapter { database, driver, adapter ->
+                val stamp = Instant.parse("2026-03-07T02:00:00Z")
+                val template =
+                    assertIs<QuickEntryTemplateSaveResult.Saved>(
+                        adapter.createTemplate(ledgerId, oneTapDraft(), "tpl-1", stamp),
+                    ).template
+                val pending =
+                    assertIs<QuickEntryOneTapReserveResult.Reserved>(
+                        adapter.reserveOneTapIntent(
+                            validIntent(intentId = "intent-explicit-$mode", requestId = "request-explicit-$mode"),
+                            template.revision,
+                        ),
+                    ).intent
+                if (mode == 1) {
+                    assertIs<QuickEntryTemplateSaveResult.Saved>(
+                        adapter.updateTemplate(
+                            ledgerId,
+                            "tpl-1",
+                            template.toDraft().copy(
+                                executionMode = QuickEntryExecutionMode.PREFILL,
+                                oneTapAuthorized = false,
+                            ),
+                            expectedRevision = template.revision,
+                            now = stamp,
+                        ),
+                    )
+                } else {
+                    assertTrue(adapter.deleteTemplate(ledgerId, "tpl-1"))
+                }
+                val catalog = assertNotNull(SqlDelightCatalogStore(database, driver).load(ledgerId)).catalog
+                var commitCalls = 0
+                val coordinator =
+                    QuickEntryOneTapCoordinator(
+                        templates = adapter,
+                        confirmedExpense =
+                            realExpenseExecute(
+                                database = database,
+                                driver = driver,
+                                catalog = catalog,
+                                idPrefix = "explicit-$mode",
+                                onCommitInvocation = { commitCalls += 1 },
+                            ),
+                        confirmedIncome = forbidIncome(),
+                        resolveExpense = ResolveManualExpenseCommitStatus(SqlDelightLedgerCurrentStateReadAdapter(database)),
+                        resolveIncome = ResolveManualIncomeCommitStatus(SqlDelightLedgerCurrentStateReadAdapter(database)),
+                        clock = LedgerClock { Instant.parse("2026-03-07T04:00:00Z") },
+                        nextIntentId = { error("explicit reconfirm must not mint intent ids") },
+                        nextRequestId = { error("explicit reconfirm must not mint request ids") },
+                    )
+                val committed = assertIs<QuickEntryOneTapOutcome.Committed>(coordinator.reconfirmIntent(ledgerId, pending, catalog))
+                assertEquals("request-explicit-$mode", committed.intent.requestId.value)
+                assertEquals(QuickEntryOneTapIntentState.COMMITTED, committed.intent.state)
+                assertEquals(TransactionId("tx-explicit-$mode"), committed.intent.resultingTransactionId)
+                assertEquals(1, commitCalls)
+                assertEquals(1L, queryCount(driver, "SELECT count(*) FROM ledger_transaction WHERE ledger_id = '${ledgerId.value}'"))
+                assertEquals(1L, queryCount(driver, "SELECT count(*) FROM confirmed_expense_receipt WHERE ledger_id = '${ledgerId.value}' AND request_id = 'request-explicit-$mode'"))
+                assertEquals(
+                    1L,
+                    queryCount(
+                        driver,
+                        "SELECT count(*) FROM manual_expense_request WHERE ledger_id = '${ledgerId.value}' AND request_id = 'request-explicit-$mode' AND amount_minor = 3580 AND note = '豆浆'",
+                    ),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun recheckRejectsMismatchedIdentityAndSnapshotWithoutCorruptingPersistedState() {
+        withAdapter { database, driver, adapter ->
+            val stamp = Instant.parse("2026-03-07T02:00:00Z")
+            val template =
+                assertIs<QuickEntryTemplateSaveResult.Saved>(
+                    adapter.createTemplate(ledgerId, oneTapDraft(), "tpl-1", stamp),
+                ).template
+            val pending =
+                assertIs<QuickEntryOneTapReserveResult.Reserved>(
+                    adapter.reserveOneTapIntent(
+                        validIntent(intentId = "intent-identity", requestId = "request-identity"),
+                        template.revision,
+                    ),
+                ).intent
+            val catalog = assertNotNull(SqlDelightCatalogStore(database, driver).load(ledgerId)).catalog
+            val realRead = SqlDelightLedgerCurrentStateReadAdapter(database)
+            var resolverCalls = 0
+            val readPort =
+                object : LedgerCurrentStateReadPort by realRead {
+                    override fun findManualExpenseByRequest(
+                        ledgerId: LedgerId,
+                        requestId: RequestId,
+                    ): ManualExpenseCommitRecord? {
+                        resolverCalls += 1
+                        return realRead.findManualExpenseByRequest(ledgerId, requestId)
+                    }
+                }
+            val coordinator =
+                QuickEntryOneTapCoordinator(
+                    templates = adapter,
+                    confirmedExpense = forbidExpense(),
+                    confirmedIncome = forbidIncome(),
+                    resolveExpense = ResolveManualExpenseCommitStatus(readPort),
+                    resolveIncome = ResolveManualIncomeCommitStatus(realRead),
+                    clock = LedgerClock { Instant.parse("2026-03-07T04:00:00Z") },
+                    nextIntentId = { error("identity conflict must not mint intent ids") },
+                    nextRequestId = { error("identity conflict must not mint request ids") },
+                )
+            val mismatches =
+                listOf(
+                    pending.copy(intentId = "intent-other"),
+                    pending.copy(requestId = RequestId("request-other")),
+                    pending.copy(amountMinor = 9_999L, note = "篡改"),
+                )
+            for (mismatch in mismatches) {
+                val conflict = assertIs<QuickEntryOneTapRecheckOutcome.IdentityConflict>(coordinator.recheck(ledgerId, mismatch, catalog))
+                if (mismatch.intentId == pending.intentId) {
+                    assertEquals(pending, conflict.intent)
+                } else {
+                    assertEquals(mismatch, conflict.intent)
+                }
+                assertEquals(pending, adapter.findOneTapIntent(ledgerId, pending.intentId))
+            }
+            assertEquals(0, resolverCalls)
+            assertEquals(pending, assertNotNull(adapter.findOneTapIntent(ledgerId, pending.intentId)))
+
+            val wrongRequest = pending.copy(requestId = RequestId("request-other"))
+            val guardedWrongRequest =
+                assertNotNull(
+                    adapter.updateOneTapIntentStateGuarded(
+                        ledgerId = ledgerId,
+                        expected = wrongRequest,
+                        expectedState = QuickEntryOneTapIntentState.PENDING_DISPATCH,
+                        state = QuickEntryOneTapIntentState.COMMITTED,
+                        resultingTransactionId = TransactionId("tx-should-not-write"),
+                        updatedAt = stamp,
+                    ),
+                )
+            assertEquals(pending, guardedWrongRequest)
+            val guardedWrongState =
+                assertNotNull(
+                    adapter.updateOneTapIntentStateGuarded(
+                        ledgerId = ledgerId,
+                        expected = pending,
+                        expectedState = QuickEntryOneTapIntentState.UNKNOWN_COMMIT,
+                        state = QuickEntryOneTapIntentState.COMMITTED,
+                        resultingTransactionId = TransactionId("tx-should-not-write"),
+                        updatedAt = stamp,
+                    ),
+                )
+            assertEquals(pending, guardedWrongState)
+            assertEquals(pending, adapter.findOneTapIntent(ledgerId, pending.intentId))
+
+            database.ledgerQueries.insertTransaction("tx-identity-committed", ledgerId.value, "EXPENSE")
+            val committed =
+                assertNotNull(
+                    adapter.updateOneTapIntentState(
+                        ledgerId,
+                        pending.intentId,
+                        QuickEntryOneTapIntentState.COMMITTED,
+                        TransactionId("tx-identity-committed"),
+                        stamp,
+                    ),
+                )
+            assertEquals(QuickEntryOneTapIntentState.COMMITTED, committed.state)
+            val conflictAfterCommit =
+                assertIs<QuickEntryOneTapRecheckOutcome.IdentityConflict>(
+                    coordinator.recheck(ledgerId, committed.copy(requestId = RequestId("request-other")), catalog),
+                )
+            assertEquals(committed, conflictAfterCommit.intent)
+            assertEquals(committed, adapter.findOneTapIntent(ledgerId, pending.intentId))
+            assertEquals(0, resolverCalls)
+        }
+    }
+
+    @Test
+    fun unknownCommitNeverAutoRetriesAndExplicitReconfirmUsesOriginalRequest() {
+        withAdapter { database, driver, adapter ->
+            val stamp = Instant.parse("2026-03-07T02:00:00Z")
+            val template =
+                assertIs<QuickEntryTemplateSaveResult.Saved>(
+                    adapter.createTemplate(ledgerId, oneTapDraft(), "tpl-1", stamp),
+                ).template
+            val catalog = assertNotNull(SqlDelightCatalogStore(database, driver).load(ledgerId)).catalog
+            val realRead = SqlDelightLedgerCurrentStateReadAdapter(database)
+            val stranded =
+                QuickEntryOneTapCoordinator(
+                    templates = adapter,
+                    confirmedExpense =
+                        ExecuteConfirmedManualExpense(
+                            commitPort =
+                                ConfirmedManualExpenseCommitPort { _, _, _, _ ->
+                                    throw IllegalStateException("simulated exception followed by rollback")
+                                },
+                            idSource = ConfirmedManualExpenseIdSource { error("stranded dispatch must not mint ids") },
+                            createFormalTransaction = ConfirmedExpenseTransactionFactory { _, _ -> error("stranded dispatch must not build") },
+                        ),
+                    confirmedIncome = forbidIncome(),
+                    resolveExpense = ResolveManualExpenseCommitStatus(realRead),
+                    resolveIncome = ResolveManualIncomeCommitStatus(realRead),
+                    clock = LedgerClock { Instant.parse("2026-03-07T03:00:00Z") },
+                    nextIntentId = { "intent-unknown" },
+                    nextRequestId = { RequestId("request-unknown") },
+                )
+            val unknownOutcome = assertIs<QuickEntryOneTapOutcome.UnknownCommit>(stranded.execute(ledgerId, template, catalog))
+            assertEquals("intent-unknown", unknownOutcome.intent.intentId)
+            assertEquals("request-unknown", unknownOutcome.intent.requestId.value)
+            assertEquals(QuickEntryOneTapIntentState.UNKNOWN_COMMIT, assertNotNull(adapter.findOneTapIntent(ledgerId, "intent-unknown")).state)
+            assertEquals(0L, queryCount(driver, "SELECT count(*) FROM ledger_transaction WHERE ledger_id = '${ledgerId.value}'"))
+            assertEquals(0L, queryCount(driver, "SELECT count(*) FROM manual_expense_request WHERE ledger_id = '${ledgerId.value}'"))
+            assertEquals(1, adapter.listUnresolvedOneTapIntents(ledgerId).size)
+
+            var autoCommitCalls = 0
+            val auto =
+                QuickEntryOneTapCoordinator(
+                    templates = adapter,
+                    confirmedExpense = forbidExpense { autoCommitCalls += 1 },
+                    confirmedIncome = forbidIncome { autoCommitCalls += 1 },
+                    resolveExpense = ResolveManualExpenseCommitStatus(realRead),
+                    resolveIncome = ResolveManualIncomeCommitStatus(realRead),
+                    clock = LedgerClock { Instant.parse("2026-03-07T03:10:00Z") },
+                    nextIntentId = { error("auto recheck must not mint intent ids") },
+                    nextRequestId = { error("auto recheck must not mint request ids") },
+                )
+            assertIs<QuickEntryOneTapRecheckOutcome.Unresolved>(auto.recheck(ledgerId, unknownOutcome.intent, catalog))
+            assertIs<QuickEntryOneTapOutcome.UnknownCommit>(auto.recoverPending(ledgerId, unknownOutcome.intent, catalog))
+            assertEquals(0, autoCommitCalls)
+            assertEquals(QuickEntryOneTapIntentState.UNKNOWN_COMMIT, assertNotNull(adapter.findOneTapIntent(ledgerId, "intent-unknown")).state)
+            assertEquals(0L, queryCount(driver, "SELECT count(*) FROM ledger_transaction WHERE ledger_id = '${ledgerId.value}'"))
+
+            var reconfirmCalls = 0
+            val reconfirm =
+                QuickEntryOneTapCoordinator(
+                    templates = adapter,
+                    confirmedExpense =
+                        realExpenseExecute(
+                            database = database,
+                            driver = driver,
+                            catalog = catalog,
+                            idPrefix = "unknown-reconfirm",
+                            onCommitInvocation = { reconfirmCalls += 1 },
+                        ),
+                    confirmedIncome = forbidIncome(),
+                    resolveExpense = ResolveManualExpenseCommitStatus(realRead),
+                    resolveIncome = ResolveManualIncomeCommitStatus(realRead),
+                    clock = LedgerClock { Instant.parse("2026-03-07T03:20:00Z") },
+                    nextIntentId = { error("explicit reconfirm must not mint intent ids") },
+                    nextRequestId = { error("explicit reconfirm must not mint request ids") },
+                )
+            val committed = assertIs<QuickEntryOneTapOutcome.Committed>(reconfirm.reconfirmIntent(ledgerId, unknownOutcome.intent, catalog))
+            assertEquals("intent-unknown", committed.intent.intentId)
+            assertEquals("request-unknown", committed.intent.requestId.value)
+            assertEquals(QuickEntryOneTapIntentState.COMMITTED, committed.intent.state)
+            assertEquals(TransactionId("tx-unknown-reconfirm"), committed.intent.resultingTransactionId)
+            assertEquals(1, reconfirmCalls)
+            assertEquals(1L, queryCount(driver, "SELECT count(*) FROM ledger_transaction WHERE ledger_id = '${ledgerId.value}'"))
+            assertEquals(1L, queryCount(driver, "SELECT count(*) FROM confirmed_expense_receipt WHERE ledger_id = '${ledgerId.value}' AND request_id = 'request-unknown'"))
+            assertEquals(
+                1L,
+                queryCount(
+                    driver,
+                    "SELECT count(*) FROM manual_expense_request WHERE ledger_id = '${ledgerId.value}' AND request_id = 'request-unknown' AND amount_minor = 3580 AND note = '豆浆'",
+                ),
+            )
+            assertTrue(adapter.listUnresolvedOneTapIntents(ledgerId).isEmpty())
+            assertNull(adapter.findUnresolvedOneTapIntentForTemplate(ledgerId, "tpl-1"))
+
+            val again = assertIs<QuickEntryOneTapOutcome.Committed>(reconfirm.reconfirmIntent(ledgerId, committed.intent, catalog))
+            assertEquals(TransactionId("tx-unknown-reconfirm"), again.intent.resultingTransactionId)
+            assertEquals(1, reconfirmCalls)
+            assertEquals(1L, queryCount(driver, "SELECT count(*) FROM ledger_transaction WHERE ledger_id = '${ledgerId.value}'"))
+            val abandonAttempt = assertIs<QuickEntryOneTapOutcome.Committed>(reconfirm.abandonIntent(ledgerId, committed.intent))
+            assertEquals(TransactionId("tx-unknown-reconfirm"), abandonAttempt.intent.resultingTransactionId)
+            assertEquals(1L, queryCount(driver, "SELECT count(*) FROM ledger_transaction WHERE ledger_id = '${ledgerId.value}'"))
+        }
+    }
+
+    @Test
+    fun unknownCommitExplicitAbandonClearsBlockedIntentAndUnblocksTemplate() {
+        withAdapter { database, driver, adapter ->
+            val stamp = Instant.parse("2026-03-07T02:00:00Z")
+            val template =
+                assertIs<QuickEntryTemplateSaveResult.Saved>(
+                    adapter.createTemplate(ledgerId, oneTapDraft(), "tpl-1", stamp),
+                ).template
+            val pending =
+                assertIs<QuickEntryOneTapReserveResult.Reserved>(
+                    adapter.reserveOneTapIntent(
+                        validIntent(intentId = "intent-abandon", requestId = "request-abandon"),
+                        template.revision,
+                    ),
+                ).intent
+            val unknown =
+                assertNotNull(
+                    adapter.updateOneTapIntentState(
+                        ledgerId,
+                        pending.intentId,
+                        QuickEntryOneTapIntentState.UNKNOWN_COMMIT,
+                        null,
+                        stamp,
+                    ),
+                )
+            val catalog = assertNotNull(SqlDelightCatalogStore(database, driver).load(ledgerId)).catalog
+            val realRead = SqlDelightLedgerCurrentStateReadAdapter(database)
+            var commitCalls = 0
+            val coordinator =
+                QuickEntryOneTapCoordinator(
+                    templates = adapter,
+                    confirmedExpense = forbidExpense { commitCalls += 1 },
+                    confirmedIncome = forbidIncome { commitCalls += 1 },
+                    resolveExpense = ResolveManualExpenseCommitStatus(realRead),
+                    resolveIncome = ResolveManualIncomeCommitStatus(realRead),
+                    clock = LedgerClock { Instant.parse("2026-03-07T03:10:00Z") },
+                    nextIntentId = { error("auto retry must not mint intent ids") },
+                    nextRequestId = { error("auto retry must not mint request ids") },
+                )
+            assertIs<QuickEntryOneTapRecheckOutcome.Unresolved>(coordinator.recheck(ledgerId, unknown, catalog))
+            assertIs<QuickEntryOneTapOutcome.UnknownCommit>(coordinator.recoverPending(ledgerId, unknown, catalog))
+            assertEquals(0, commitCalls)
+            assertEquals(QuickEntryOneTapIntentState.UNKNOWN_COMMIT, assertNotNull(adapter.findOneTapIntent(ledgerId, unknown.intentId)).state)
+
+            val abandoned = assertIs<QuickEntryOneTapOutcome.Abandoned>(coordinator.abandonIntent(ledgerId, unknown))
+            assertEquals(QuickEntryOneTapIntentState.FAILED_DEFINITE, abandoned.intent.state)
+            assertEquals(QuickEntryOneTapIntentState.FAILED_DEFINITE, assertNotNull(adapter.findOneTapIntent(ledgerId, unknown.intentId)).state)
+            assertTrue(adapter.listUnresolvedOneTapIntents(ledgerId).isEmpty())
+            assertNull(adapter.findUnresolvedOneTapIntentForTemplate(ledgerId, template.templateId))
+            assertEquals(0, commitCalls)
+            assertEquals(0L, queryCount(driver, "SELECT count(*) FROM ledger_transaction WHERE ledger_id = '${ledgerId.value}'"))
+            assertIs<QuickEntryOneTapReserveResult.Reserved>(
+                adapter.reserveOneTapIntent(
+                    validIntent(intentId = "intent-after-abandon", requestId = "request-after-abandon"),
+                    template.revision,
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun explicitReconfirmOfUnknownWithExistingReceiptNeverDoublePosts() {
+        withAdapter { database, driver, adapter ->
+            val stamp = Instant.parse("2026-03-07T02:00:00Z")
+            val template =
+                assertIs<QuickEntryTemplateSaveResult.Saved>(
+                    adapter.createTemplate(ledgerId, oneTapDraft(), "tpl-1", stamp),
+                ).template
+            val pending =
+                assertIs<QuickEntryOneTapReserveResult.Reserved>(
+                    adapter.reserveOneTapIntent(
+                        validIntent(intentId = "intent-already", requestId = "request-already"),
+                        template.revision,
+                    ),
+                ).intent
+            val unknown =
+                assertNotNull(
+                    adapter.updateOneTapIntentState(
+                        ledgerId,
+                        pending.intentId,
+                        QuickEntryOneTapIntentState.UNKNOWN_COMMIT,
+                        null,
+                        stamp,
+                    ),
+                )
+            val catalog = assertNotNull(SqlDelightCatalogStore(database, driver).load(ledgerId)).catalog
+            val executed = realExpenseExecute(database, driver, catalog, "already-committed").execute(expenseRequestFor(unknown, catalog))
+            assertIs<ConfirmedManualExpenseResult.Created>(executed)
+            var commitCalls = 0
+            val coordinator =
+                QuickEntryOneTapCoordinator(
+                    templates = adapter,
+                    confirmedExpense =
+                        realExpenseExecute(
+                            database = database,
+                            driver = driver,
+                            catalog = catalog,
+                            idPrefix = "should-not-run",
+                            onCommitInvocation = { commitCalls += 1 },
+                        ),
+                    confirmedIncome = forbidIncome(),
+                    resolveExpense = ResolveManualExpenseCommitStatus(SqlDelightLedgerCurrentStateReadAdapter(database)),
+                    resolveIncome = ResolveManualIncomeCommitStatus(SqlDelightLedgerCurrentStateReadAdapter(database)),
+                    clock = LedgerClock { Instant.parse("2026-03-07T03:30:00Z") },
+                    nextIntentId = { error("receipt resolution must not mint intent ids") },
+                    nextRequestId = { error("receipt resolution must not mint request ids") },
+                )
+            val committed = assertIs<QuickEntryOneTapOutcome.Committed>(coordinator.reconfirmIntent(ledgerId, unknown, catalog))
+            assertEquals(QuickEntryOneTapIntentState.COMMITTED, committed.intent.state)
+            assertEquals(TransactionId("tx-already-committed"), committed.intent.resultingTransactionId)
+            assertEquals(0, commitCalls)
+            assertEquals(1L, queryCount(driver, "SELECT count(*) FROM ledger_transaction WHERE ledger_id = '${ledgerId.value}'"))
+            assertEquals(1L, queryCount(driver, "SELECT count(*) FROM confirmed_expense_receipt WHERE ledger_id = '${ledgerId.value}' AND request_id = 'request-already'"))
+            val abandonAttempt = assertIs<QuickEntryOneTapOutcome.Committed>(coordinator.abandonIntent(ledgerId, committed.intent))
+            assertEquals(QuickEntryOneTapIntentState.COMMITTED, abandonAttempt.intent.state)
+            assertEquals(1L, queryCount(driver, "SELECT count(*) FROM ledger_transaction WHERE ledger_id = '${ledgerId.value}'"))
+        }
+    }
+
+    private fun forbidExpense(onCall: () -> Unit = {}): ExecuteConfirmedManualExpense =
+        ExecuteConfirmedManualExpense(
+            commitPort =
+                ConfirmedManualExpenseCommitPort { _, _, _, _ ->
+                    onCall()
+                    error("expense must not commit")
+                },
+            idSource = ConfirmedManualExpenseIdSource { error("expense ids must not be minted") },
+            createFormalTransaction = ConfirmedExpenseTransactionFactory { _, _ -> error("expense must not be built") },
+        )
+
+    private fun forbidIncome(onCall: () -> Unit = {}): ExecuteConfirmedManualIncome =
+        ExecuteConfirmedManualIncome(
+            commitPort =
+                ConfirmedManualIncomeCommitPort { _, _, _, _ ->
+                    onCall()
+                    error("income must not commit")
+                },
+            idSource = ConfirmedManualIncomeIdSource { error("income ids must not be minted") },
+            createFormalTransaction = ConfirmedIncomeTransactionFactory { _, _ -> error("income must not be built") },
+        )
+
+    private fun realExpenseExecute(
+        database: LedgerDatabase,
+        driver: JdbcSqliteDriver,
+        catalog: LedgerCatalog,
+        idPrefix: String,
+        beforeCommit: () -> Unit = {},
+        onCommitInvocation: () -> Unit = {},
+        failFactory: Boolean = false,
+    ): ExecuteConfirmedManualExpense {
+        val realPort = SqlDelightConfirmedManualExpenseCommitPort(database, driver)
+        return ExecuteConfirmedManualExpense(
+            commitPort =
+                ConfirmedManualExpenseCommitPort { identity, snapshot, createdAt, create ->
+                    onCommitInvocation()
+                    beforeCommit()
+                    realPort.commitOnce(identity, snapshot, createdAt, create)
+                },
+            idSource =
+                ConfirmedManualExpenseIdSource {
+                    ConfirmedManualExpenseCommitIds(
+                        ConfirmationId("confirmation-$idPrefix"),
+                        AssetPaidOrdinaryExpenseIds(
+                            TransactionId("tx-$idPrefix"),
+                            TransactionVersionId("version-$idPrefix"),
+                            PostingSetId("set-$idPrefix"),
+                            PostingId("posting-$idPrefix-expense"),
+                            PostingId("posting-$idPrefix-asset"),
+                        ),
+                    )
+                },
+            createFormalTransaction =
+                ConfirmedExpenseTransactionFactory { request, commitIds ->
+                    if (failFactory) {
+                        DomainResult.Failure(DomainViolation.InvalidCatalog)
+                    } else {
+                        when (
+                            val created =
+                                createAssetPaidOrdinaryExpense(
+                                    catalog = catalog,
+                                    command =
+                                        AssetPaidOrdinaryExpenseCommand(
+                                            ledgerId = request.ledgerId,
+                                            amount = request.amount,
+                                            categoryId = request.categoryId,
+                                            paymentAccountId = request.paymentAccountId,
+                                            times = TransactionTimes.collapsed(request.occurredAt),
+                                            note = request.note,
+                                        ),
+                                    ids = commitIds.expenseIds,
+                                )
+                        ) {
+                            is DomainResult.Failure -> created
+                            is DomainResult.Success ->
+                                DomainResult.Success(ConfirmedManualExpenseCommit(commitIds.confirmationId, created.value))
+                        }
+                    }
+                },
+        )
+    }
+
+    private fun realIncomeExecute(
+        database: LedgerDatabase,
+        driver: JdbcSqliteDriver,
+        catalog: LedgerCatalog,
+        idPrefix: String,
+        beforeCommit: () -> Unit = {},
+        onCommitInvocation: () -> Unit = {},
+        failFactory: Boolean = false,
+    ): ExecuteConfirmedManualIncome {
+        val realPort = SqlDelightConfirmedManualIncomeCommitPort(database, driver)
+        return ExecuteConfirmedManualIncome(
+            commitPort =
+                ConfirmedManualIncomeCommitPort { identity, snapshot, createdAt, create ->
+                    onCommitInvocation()
+                    beforeCommit()
+                    realPort.commitOnce(identity, snapshot, createdAt, create)
+                },
+            idSource =
+                ConfirmedManualIncomeIdSource {
+                    ConfirmedManualIncomeCommitIds(
+                        ConfirmationId("confirmation-$idPrefix"),
+                        AssetReceivedOrdinaryIncomeIds(
+                            TransactionId("tx-$idPrefix"),
+                            TransactionVersionId("version-$idPrefix"),
+                            PostingSetId("set-$idPrefix"),
+                            PostingId("posting-$idPrefix-receiving"),
+                            PostingId("posting-$idPrefix-income"),
+                        ),
+                    )
+                },
+            createFormalTransaction =
+                ConfirmedIncomeTransactionFactory { request, commitIds ->
+                    if (failFactory) {
+                        DomainResult.Failure(DomainViolation.InvalidCatalog)
+                    } else {
+                        when (
+                            val created =
+                                createAssetReceivedOrdinaryIncome(
+                                    catalog = catalog,
+                                    command =
+                                        AssetReceivedOrdinaryIncomeCommand(
+                                            ledgerId = request.ledgerId,
+                                            amount = request.amount,
+                                            categoryId = request.categoryId,
+                                            receivingAccountId = request.receivingAccountId,
+                                            times = TransactionTimes.collapsed(request.occurredAt),
+                                            note = request.note,
+                                        ),
+                                    ids = commitIds.incomeIds,
+                                )
+                        ) {
+                            is DomainResult.Failure -> created
+                            is DomainResult.Success ->
+                                DomainResult.Success(ConfirmedManualIncomeCommit(commitIds.confirmationId, created.value))
+                        }
+                    }
+                },
+        )
+    }
+
+    private fun raceIntent(income: Boolean): QuickEntryOneTapIntent =
+        if (income) {
+            val stamp = Instant.parse("2026-03-07T03:00:00Z")
+            QuickEntryOneTapIntent(
+                ledgerId = ledgerId,
+                intentId = "intent-race",
+                templateId = "tpl-race",
+                requestId = RequestId("request-race"),
+                entryKind = QuickEntryKind.INCOME,
+                accountId = AccountId(DEFAULT_MANAGEABLE_ACCOUNT_ID),
+                categoryId = CategoryId(incomeCategoryId),
+                amountMinor = 88_000L,
+                currencyCode = "CNY",
+                note = "三月工资",
+                occurredAt = stamp,
+                state = QuickEntryOneTapIntentState.PENDING_DISPATCH,
+                resultingTransactionId = null,
+                createdAt = stamp,
+                updatedAt = stamp,
+            )
+        } else {
+            validIntent(intentId = "intent-race", requestId = "request-race", templateId = "tpl-race")
+        }
+
+    private fun emptyCatalog(): LedgerCatalog =
+        when (val created = LedgerCatalog.create(emptyList(), emptyList())) {
+            is DomainResult.Success -> created.value
+            is DomainResult.Failure -> error("empty catalog must be valid")
+        }
+
+    private fun catalogCurrency(
+        catalog: LedgerCatalog,
+        accountId: AccountId,
+    ): CurrencyUnit =
+        catalog.accounts.firstOrNull { it.id == accountId && it.ledgerId == ledgerId }?.currency
+            ?: error("missing catalog account for intent")
+
+    private fun expenseRequestFor(
+        intent: QuickEntryOneTapIntent,
+        catalog: LedgerCatalog,
+    ): ExplicitlyConfirmedManualExpense =
+        ExplicitlyConfirmedManualExpense(
+            ledgerId = intent.ledgerId,
+            requestId = intent.requestId,
+            amount = Money.ofMinor(intent.amountMinor, catalogCurrency(catalog, intent.accountId)),
+            categoryId = intent.categoryId,
+            paymentAccountId = intent.accountId,
+            occurredAt = intent.occurredAt,
+            note = intent.note.orEmpty(),
+            tagIds = emptySet(),
+            merchantId = null,
+            createdAt = intent.createdAt,
+            confirmation = ExplicitManualSave,
+        )
+
     private fun racingTemplatePort(adapter: SqlDelightQuickEntryTemplateAdapter): QuickEntryTemplatePort =
         object : QuickEntryTemplatePort by adapter {
             private var armed = true
 
-            override fun updateOneTapIntentState(
+            override fun updateOneTapIntentStateGuarded(
                 ledgerId: LedgerId,
-                intentId: String,
+                expected: QuickEntryOneTapIntent,
+                expectedState: QuickEntryOneTapIntentState,
                 state: QuickEntryOneTapIntentState,
                 resultingTransactionId: TransactionId?,
                 updatedAt: Instant,
@@ -1476,15 +2498,16 @@ class B12QuickEntryTemplateAdapterTest {
                     armed = false
                     adapter.updateOneTapIntentState(
                         ledgerId = ledgerId,
-                        intentId = intentId,
+                        intentId = expected.intentId,
                         state = QuickEntryOneTapIntentState.FAILED_DEFINITE,
                         resultingTransactionId = null,
                         updatedAt = updatedAt,
                     )
                 }
-                return adapter.updateOneTapIntentState(
+                return adapter.updateOneTapIntentStateGuarded(
                     ledgerId = ledgerId,
-                    intentId = intentId,
+                    expected = expected,
+                    expectedState = expectedState,
                     state = state,
                     resultingTransactionId = resultingTransactionId,
                     updatedAt = updatedAt,
@@ -1492,16 +2515,38 @@ class B12QuickEntryTemplateAdapterTest {
             }
         }
 
-    private fun withAdapter(block: (LedgerDatabase, JdbcSqliteDriver, SqlDelightQuickEntryTemplateAdapter) -> Unit) {
+    private fun withAdapter(
+        seed: CatalogSeed = defaultCatalogSeed(),
+        block: (LedgerDatabase, JdbcSqliteDriver, SqlDelightQuickEntryTemplateAdapter) -> Unit,
+    ) {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY, properties())
         try {
             LedgerDatabase.Schema.create(driver)
             val database = LedgerDatabase(driver)
-            SqlDelightCatalogStore(database, driver).bootstrap(ledgerId, defaultCatalogSeed())
+            SqlDelightCatalogStore(database, driver).bootstrap(ledgerId, seed)
             block(database, driver, SqlDelightQuickEntryTemplateAdapter(database))
         } finally {
             driver.close()
         }
+    }
+
+    private fun readJournalMode(
+        driver: JdbcSqliteDriver,
+        pragma: String,
+    ): String? {
+        var mode: String? = null
+        driver
+            .executeQuery(
+                null,
+                pragma,
+                { cursor ->
+                    if (cursor.next().value) mode = cursor.getString(0)
+                    QueryResult.Unit
+                },
+                0,
+                null,
+            ).value
+        return mode
     }
 
     private fun validDraft(): QuickEntryTemplateDraft =

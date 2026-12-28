@@ -15631,9 +15631,136 @@ INSERT INTO quick_entry_one_tap_intent(
   created_at, updated_at
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
--- Terminal states are immutable: only a still-unresolved row may be advanced.
+-- Terminal states are immutable: only a still-unresolved row may be advanced, and a
+-- FAILED_DEFINITE transition is refused while any committed accounting receipt exists for the
+-- same request id (the SQL-side split-brain guard).
 updateQuickEntryOneTapIntent:
 UPDATE quick_entry_one_tap_intent
 SET state = ?, resulting_transaction_id = ?, updated_at = ?
 WHERE ledger_id = ? AND intent_id = ?
+  AND state IN ('PENDING_DISPATCH', 'UNKNOWN_COMMIT')
+  AND (
+    ? <> 'FAILED_DEFINITE'
+    OR (
+      NOT EXISTS (
+        SELECT 1 FROM confirmed_expense_receipt AS receipt
+        WHERE receipt.ledger_id = quick_entry_one_tap_intent.ledger_id
+          AND receipt.request_id = quick_entry_one_tap_intent.request_id
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM confirmed_income_receipt AS receipt
+        WHERE receipt.ledger_id = quick_entry_one_tap_intent.ledger_id
+          AND receipt.request_id = quick_entry_one_tap_intent.request_id
+      )
+    )
+  );
+
+-- Guarded write: verifies the full persisted frozen identity, the expected current state and
+-- (for FAILED_DEFINITE) the absence of a committed accounting receipt before advancing.
+updateQuickEntryOneTapIntentGuarded:
+UPDATE quick_entry_one_tap_intent
+SET state = :next_state,
+    resulting_transaction_id = :resulting_transaction_id,
+    updated_at = :updated_at
+WHERE ledger_id = :ledger_id
+  AND intent_id = :intent_id
+  AND template_id = :template_id
+  AND request_id = :request_id
+  AND entry_kind = :entry_kind
+  AND account_id = :account_id
+  AND category_id = :category_id
+  AND amount_minor = :amount_minor
+  AND currency_code = :currency_code
+  AND (note = :note OR (note IS NULL AND :note IS NULL))
+  AND occurred_at = :occurred_at
+  AND created_at = :created_at
+  AND state = :expected_state
+  AND state IN ('PENDING_DISPATCH', 'UNKNOWN_COMMIT')
+  AND (
+    :next_state <> 'FAILED_DEFINITE'
+    OR (
+      NOT EXISTS (
+        SELECT 1 FROM confirmed_expense_receipt AS receipt
+        WHERE receipt.ledger_id = quick_entry_one_tap_intent.ledger_id
+          AND receipt.request_id = quick_entry_one_tap_intent.request_id
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM confirmed_income_receipt AS receipt
+        WHERE receipt.ledger_id = quick_entry_one_tap_intent.ledger_id
+          AND receipt.request_id = quick_entry_one_tap_intent.request_id
+      )
+    )
+  );
+
+-- CAS dispatch claim: only one concurrent dispatcher matching the exact frozen row and current
+-- updated_at may move the unresolved row to UNKNOWN_COMMIT for the duration of its transaction.
+claimQuickEntryOneTapIntentDispatch:
+UPDATE quick_entry_one_tap_intent
+SET state = 'UNKNOWN_COMMIT',
+    updated_at = :claimed_at
+WHERE ledger_id = :ledger_id
+  AND intent_id = :intent_id
+  AND template_id = :template_id
+  AND request_id = :request_id
+  AND entry_kind = :entry_kind
+  AND account_id = :account_id
+  AND category_id = :category_id
+  AND amount_minor = :amount_minor
+  AND currency_code = :currency_code
+  AND (note = :note OR (note IS NULL AND :note IS NULL))
+  AND occurred_at = :occurred_at
+  AND created_at = :created_at
+  AND state = :expected_state
+  AND updated_at = :expected_updated_at
   AND state IN ('PENDING_DISPATCH', 'UNKNOWN_COMMIT');
+
+-- Receipt-aware repair: a real committed receipt always wins over a legacy FAILED_DEFINITE
+-- row carrying the same frozen identity.
+repairQuickEntryOneTapIntentCommitted:
+UPDATE quick_entry_one_tap_intent
+SET state = 'COMMITTED',
+    resulting_transaction_id = :resulting_transaction_id,
+    updated_at = :updated_at
+WHERE ledger_id = :ledger_id
+  AND intent_id = :intent_id
+  AND template_id = :template_id
+  AND request_id = :request_id
+  AND entry_kind = :entry_kind
+  AND account_id = :account_id
+  AND category_id = :category_id
+  AND amount_minor = :amount_minor
+  AND currency_code = :currency_code
+  AND (note = :note OR (note IS NULL AND :note IS NULL))
+  AND occurred_at = :occurred_at
+  AND created_at = :created_at
+  AND state = 'FAILED_DEFINITE'
+  AND (
+    (
+      quick_entry_one_tap_intent.entry_kind = 'EXPENSE'
+      AND EXISTS (
+        SELECT 1 FROM confirmed_expense_receipt AS receipt
+        WHERE receipt.ledger_id = quick_entry_one_tap_intent.ledger_id
+          AND receipt.request_id = quick_entry_one_tap_intent.request_id
+          AND receipt.transaction_id = :resulting_transaction_id
+      )
+    )
+    OR (
+      quick_entry_one_tap_intent.entry_kind = 'INCOME'
+      AND EXISTS (
+        SELECT 1 FROM confirmed_income_receipt AS receipt
+        WHERE receipt.ledger_id = quick_entry_one_tap_intent.ledger_id
+          AND receipt.request_id = quick_entry_one_tap_intent.request_id
+          AND receipt.transaction_id = :resulting_transaction_id
+      )
+    )
+  );
+
+-- Raw receipt existence probe keyed by the frozen request id and entry kind.
+selectQuickEntryOneTapReceiptByRequest:
+SELECT transaction_id
+FROM confirmed_expense_receipt
+WHERE ledger_id = :ledger_id AND request_id = :request_id AND :entry_kind = 'EXPENSE'
+UNION ALL
+SELECT transaction_id
+FROM confirmed_income_receipt
+WHERE ledger_id = :ledger_id AND request_id = :request_id AND :entry_kind = 'INCOME';

@@ -46,10 +46,13 @@ import com.unifiedledger.ui.shell.darkCodePointCount
 import com.unifiedledger.ui.shell.darkMathFieldMaskActive
 import com.unifiedledger.ui.shell.darkQuickEntryOneTapFormBlockers
 import com.unifiedledger.ui.shell.darkQuickEntryPrefillBlockers
+import com.unifiedledger.ui.shell.darkQuickEntryPrefillFromIntent
 import com.unifiedledger.ui.shell.darkQuickEntryPrefillFromSaveValues
 import com.unifiedledger.ui.shell.darkQuickEntryPrefillFromTemplate
 import com.unifiedledger.ui.shell.darkQuickEntryPrefillSaveValues
 import com.unifiedledger.ui.shell.darkQuickEntryPrefillStableKey
+import com.unifiedledger.ui.shell.darkQuickEntryRecoveryGuidance
+import com.unifiedledger.ui.shell.darkQuickEntryRecoverySummary
 import com.unifiedledger.ui.shell.darkQuickEntryRevalidateSelection
 import com.unifiedledger.ui.shell.darkQuickEntryTemplateAccountLabel
 import com.unifiedledger.ui.shell.darkQuickEntryTemplateAmountText
@@ -644,6 +647,161 @@ class B12QuickEntryTemplateUiTest {
             assertEquals(1, gateway.executeCalls)
         }
 
+    @Test
+    fun reconfirmAndAbandonForwardIntentIdAndClearOrKeepUnresolvedIntents() =
+        runBlocking {
+            val gateway = FakeQuickEntryGateway(options)
+            val pending = intent(QuickEntryOneTapIntentState.PENDING_DISPATCH)
+            val unknown = intent(QuickEntryOneTapIntentState.UNKNOWN_COMMIT)
+            gateway.unresolvedResult = DarkQuickEntryOneTapIntentsResult.Loaded(listOf(pending))
+            val controller = DarkQuickEntryTemplatesController(gateway)
+            controller.refresh()
+
+            val frozen = controller.prefillForIntent(unknown)
+            assertEquals(DarkEntryKind.EXPENSE, frozen.kind)
+            assertEquals(accountCash, frozen.sourceAccountId)
+            assertEquals(expenseCategory, frozen.categoryId)
+            assertEquals(3_580L, frozen.amountMinor)
+            assertEquals("CNY", frozen.currencyCode)
+            assertEquals("豆浆", frozen.note)
+            assertEquals(0, gateway.recheckCalls)
+            assertEquals(0, gateway.reconfirmCalls)
+            assertEquals(0, gateway.abandonCalls)
+
+            gateway.reconfirmOutcome = DarkQuickEntryOneTapOutcome.Committed(pending.templateId, TransactionId("tx-reconfirm-ui"))
+            val confirmed = assertIs<DarkQuickEntryOneTapOutcome.Committed>(controller.reconfirmIntent(pending))
+            assertEquals(TransactionId("tx-reconfirm-ui"), confirmed.transactionId)
+            assertEquals(1, gateway.reconfirmCalls)
+            assertEquals(pending.intentId, gateway.lastReconfirmedIntentId)
+            assertTrue(controller.unresolvedIntents.isEmpty())
+            assertEquals(0, gateway.abandonCalls)
+            assertEquals(0, gateway.recoverCalls)
+
+            gateway.unresolvedResult = DarkQuickEntryOneTapIntentsResult.Loaded(listOf(pending))
+            controller.refresh()
+            gateway.reconfirmOutcome = DarkQuickEntryOneTapOutcome.UnknownCommit(unknown, "结果仍未确认")
+            assertIs<DarkQuickEntryOneTapOutcome.UnknownCommit>(controller.reconfirmIntent(pending))
+            assertEquals(2, gateway.reconfirmCalls)
+            assertEquals(listOf(unknown), controller.unresolvedIntents)
+            assertEquals(0, gateway.abandonCalls)
+
+            gateway.abandonOutcome =
+                DarkQuickEntryOneTapOutcome.Abandoned(
+                    unknown.copy(state = QuickEntryOneTapIntentState.FAILED_DEFINITE),
+                    "已放弃这笔记录",
+                )
+            assertIs<DarkQuickEntryOneTapOutcome.Abandoned>(controller.abandonIntent(unknown))
+            assertEquals(1, gateway.abandonCalls)
+            assertEquals(unknown.intentId, gateway.lastAbandonedIntentId)
+            assertTrue(controller.unresolvedIntents.isEmpty())
+            assertEquals(2, gateway.reconfirmCalls)
+
+            gateway.unresolvedResult = DarkQuickEntryOneTapIntentsResult.Loaded(listOf(pending))
+            controller.refresh()
+            gateway.abandonOutcome = DarkQuickEntryOneTapOutcome.Committed(pending.templateId, TransactionId("tx-abandon-committed"))
+            assertIs<DarkQuickEntryOneTapOutcome.Committed>(controller.abandonIntent(pending))
+            assertTrue(controller.unresolvedIntents.isEmpty())
+            assertEquals(0, gateway.submitCalls)
+        }
+
+    @Test
+    fun recheckAndPendingRecoveryNeverAutoReconfirmOrAbandon() =
+        runBlocking {
+            val gateway = FakeQuickEntryGateway(options)
+            val pending = intent(QuickEntryOneTapIntentState.PENDING_DISPATCH)
+            gateway.unresolvedResult = DarkQuickEntryOneTapIntentsResult.Loaded(listOf(pending))
+            val controller = DarkQuickEntryTemplatesController(gateway)
+            controller.refresh()
+
+            gateway.recheckOutcome = DarkQuickEntryOneTapRecheckOutcome.StillUnresolved(pending, "仍在核查")
+            assertIs<DarkQuickEntryOneTapRecheckOutcome.StillUnresolved>(controller.recheckIntent(pending))
+            assertEquals(1, gateway.recheckCalls)
+            assertEquals(0, gateway.reconfirmCalls)
+            assertEquals(0, gateway.abandonCalls)
+            assertEquals(listOf(pending), controller.unresolvedIntents)
+
+            gateway.recoverOutcome =
+                DarkQuickEntryOneTapOutcome.NeedsReconfirmation(
+                    pending,
+                    "模板已停用或撤销一键授权，请确认是否按原请求重试",
+                )
+            assertIs<DarkQuickEntryOneTapOutcome.NeedsReconfirmation>(controller.recoverPendingIntent(pending))
+            assertEquals(1, gateway.recoverCalls)
+            assertEquals(0, gateway.reconfirmCalls)
+            assertEquals(0, gateway.abandonCalls)
+            assertEquals(listOf(pending), controller.unresolvedIntents)
+
+            gateway.recoverOutcome = DarkQuickEntryOneTapOutcome.IdentityConflict(pending, "请求身份与记录不一致")
+            assertIs<DarkQuickEntryOneTapOutcome.IdentityConflict>(controller.recoverPendingIntent(pending))
+            assertEquals(0, gateway.reconfirmCalls)
+            assertEquals(0, gateway.abandonCalls)
+            assertEquals(listOf(pending), controller.unresolvedIntents)
+
+            gateway.recheckOutcome = DarkQuickEntryOneTapRecheckOutcome.IdentityConflict(pending, "请求身份与记录不一致")
+            assertIs<DarkQuickEntryOneTapRecheckOutcome.IdentityConflict>(controller.recheckIntent(pending))
+            assertEquals(0, gateway.reconfirmCalls)
+            assertEquals(0, gateway.abandonCalls)
+            assertEquals(listOf(pending), controller.unresolvedIntents)
+
+            gateway.recoverOutcome =
+                DarkQuickEntryOneTapOutcome.Abandoned(
+                    pending.copy(state = QuickEntryOneTapIntentState.FAILED_DEFINITE),
+                    "已放弃这笔记录",
+                )
+            assertIs<DarkQuickEntryOneTapOutcome.Abandoned>(controller.recoverPendingIntent(pending))
+            assertTrue(controller.unresolvedIntents.isEmpty())
+            assertEquals(0, gateway.reconfirmCalls)
+            assertEquals(0, gateway.abandonCalls)
+            assertEquals(2, gateway.recheckCalls)
+        }
+
+    @Test
+    fun recoveryCopyAndOverlaysMaskAmountsWithoutLeakingRawDigits() {
+        val unknown = intent(QuickEntryOneTapIntentState.UNKNOWN_COMMIT, amountMinor = 987_654L)
+        val rawSummary = darkQuickEntryRecoverySummary(unknown, "早餐", options, masked = false)
+        assertTrue(rawSummary.contains("9876.54"))
+        val maskedSummary = darkQuickEntryRecoverySummary(unknown, "早餐", options, masked = true)
+        val rawAmount = darkQuickEntryUnresolvedIntentAmountText(unknown, options, masked = false)
+        assertTrue(rawAmount.contains("9876.54"))
+        assertEquals(maskAmountText(rawAmount), darkQuickEntryUnresolvedIntentAmountText(unknown, options, masked = true))
+        assertTrue(maskedSummary.contains("••••"))
+        assertFalse(maskedSummary.contains("9876.54"))
+        assertFalse(maskedSummary.contains("987654"))
+        assertTrue(maskedSummary.contains("早餐"))
+        val deletedSummary = darkQuickEntryRecoverySummary(unknown, null, options, masked = true)
+        assertTrue(deletedSummary.contains("已删除的模板"))
+        assertFalse(deletedSummary.contains("9876.54"))
+
+        val unknownGuidance = darkQuickEntryRecoveryGuidance(unknown)
+        assertTrue(unknownGuidance.contains("不会自动重试"))
+        assertTrue(unknownGuidance.contains("按原请求重试"))
+        assertTrue(unknownGuidance.contains("放弃"))
+        val pendingGuidance =
+            darkQuickEntryRecoveryGuidance(
+                intent(QuickEntryOneTapIntentState.PENDING_DISPATCH),
+                listOf(QuickEntryTemplateIssue.TEMPLATE_DISABLED),
+            )
+        assertTrue(pendingGuidance.contains("不会自动补写"))
+        assertTrue(pendingGuidance.contains("停用"))
+        assertTrue(pendingGuidance.contains("按原请求重试"))
+
+        val semantic = darkQuickEntryUnresolvedIntentSemanticLabel(unknown, "早餐", options, masked = true)
+        assertTrue(semantic.contains("处理待核查"))
+        assertTrue(semantic.contains("重试或放弃"))
+        assertFalse(semantic.contains("按原请求补写"))
+        assertTrue(semantic.contains("••••"))
+        assertFalse(semantic.contains("9876.54"))
+        assertFalse(semantic.contains("987654"))
+
+        val prefill = darkQuickEntryPrefillFromIntent(unknown)
+        assertEquals(DarkEntryKind.EXPENSE, prefill.kind)
+        assertEquals(accountCash, prefill.sourceAccountId)
+        assertEquals(expenseCategory, prefill.categoryId)
+        assertEquals(987_654L, prefill.amountMinor)
+        assertEquals("CNY", prefill.currencyCode)
+        assertEquals("豆浆", prefill.note)
+    }
+
     private fun catalog(): LedgerCatalog {
         val accounts =
             listOf(
@@ -758,10 +916,16 @@ class B12QuickEntryTemplateUiTest {
         var executeCalls = 0
         var recheckCalls = 0
         var recoverCalls = 0
+        var reconfirmCalls = 0
+        var abandonCalls = 0
         var submitCalls = 0
         var lastExpectedTemplateRevision: Long? = null
         var lastRecoveredIntentId: String? = null
         var recoverOutcome: DarkQuickEntryOneTapOutcome = DarkQuickEntryOneTapOutcome.Unavailable("unset")
+        var lastReconfirmedIntentId: String? = null
+        var reconfirmOutcome: DarkQuickEntryOneTapOutcome = DarkQuickEntryOneTapOutcome.Unavailable("unset")
+        var lastAbandonedIntentId: String? = null
+        var abandonOutcome: DarkQuickEntryOneTapOutcome = DarkQuickEntryOneTapOutcome.Unavailable("unset")
 
         fun started(): CompletableDeferred<Unit> = requireNotNull(oneTapStarted)
 
@@ -812,6 +976,18 @@ class B12QuickEntryTemplateUiTest {
             recoverCalls += 1
             lastRecoveredIntentId = intentId
             return recoverOutcome
+        }
+
+        override suspend fun reconfirmQuickEntryOneTapIntent(intentId: String): DarkQuickEntryOneTapOutcome {
+            reconfirmCalls += 1
+            lastReconfirmedIntentId = intentId
+            return reconfirmOutcome
+        }
+
+        override suspend fun abandonQuickEntryOneTapIntent(intentId: String): DarkQuickEntryOneTapOutcome {
+            abandonCalls += 1
+            lastAbandonedIntentId = intentId
+            return abandonOutcome
         }
     }
 }
