@@ -797,9 +797,10 @@ class DarkEntryFrozenSnapshotTest {
         assertTrue(encoded.startsWith("L3"))
         assertEquals(frozen, DarkEntryFrozenSnapshot.decodeOrNull(encoded))
 
-        // Older L2 snapshots have no trailing original-amount field: decode them honestly with null
-        // instead of treating the missing field as malformed or copying an unrelated value.
-        val legacy = "L2" + encoded.removePrefix("L3").removeSuffix("|0")
+        // Older L2 snapshots have no trailing original-amount field: drop the L3 field and decode
+        // them honestly with null instead of treating the missing field as malformed or copying an
+        // unrelated value.
+        val legacy = "L2" + encoded.removePrefix("L3").substringBeforeLast("|")
         val decodedLegacy =
             assertIs<DarkEntryFrozenSnapshot.Lending>(DarkEntryFrozenSnapshot.decodeOrNull(legacy))
         assertNull(decodedLegacy.snapshot.originalAmountInfo)

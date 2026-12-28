@@ -95,8 +95,8 @@ class DarkTransactionDetailAnnotationFlowComposeTest {
             }
         try {
             settle(scene)
-            val row = assertNotNull(scene.findText("原币附注"), "detail must expose the original-amount annotation row")
-            assertTrue(row.boundsInRoot.height > 0f)
+            assertNotNull(scene.findText("原币附注"), "detail must expose the original-amount annotation row")
+            assertNotNull(scene.findText("已填写"), "detail must mark the existing original-amount annotation as filled")
             scene.clickText("原币附注")
             settle(scene)
             assertNotNull(scene.findText("确认修改"), "the annotation editor must be reachable from the detail row")
