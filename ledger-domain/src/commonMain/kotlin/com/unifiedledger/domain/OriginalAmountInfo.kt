@@ -48,11 +48,22 @@ const val ORIGINAL_AMOUNT_REFERENCE_ID_MAX_LENGTH: Int = 128
 
 private val originalAmountDefaultSettlementCurrency = CurrencyUnit("CNY", 2)
 
+sealed interface OriginalAmountResult<out T> {
+    data class Success<out T>(
+        val value: T,
+    ) : OriginalAmountResult<T>
+
+    data class Failure(
+        val violation: OriginalAmountViolation,
+    ) : OriginalAmountResult<Nothing>
+}
+
 /**
- * Typed validation failures for the original-currency annotation. They extend [DomainViolation]
- * so a caller can carry them through the standard [DomainResult.Failure] path.
+ * Typed validation failures for the original-currency annotation. They are carried by the
+ * standalone [OriginalAmountResult.Failure] path and intentionally do not extend [DomainViolation],
+ * so exhaustive `when` statements over the shared hierarchy stay closed.
  */
-sealed interface OriginalAmountViolation : DomainViolation {
+sealed interface OriginalAmountViolation {
     data object InvalidOriginalAmountText : OriginalAmountViolation
 
     data object OriginalAmountPrecisionExceeded : OriginalAmountViolation
@@ -285,48 +296,48 @@ fun validateOriginalAmountInput(
     note: String? = null,
     referenceId: String? = null,
     settlementCurrency: CurrencyUnit = originalAmountDefaultSettlementCurrency,
-): DomainResult<OriginalAmountInfo> {
+): OriginalAmountResult<OriginalAmountInfo> {
     val originalText = originalMinorUnitsText.trim()
     if (!originalAmountDecimalGrammar.matches(originalText)) {
-        return DomainResult.Failure(OriginalAmountViolation.InvalidOriginalAmountText)
+        return OriginalAmountResult.Failure(OriginalAmountViolation.InvalidOriginalAmountText)
     }
     val fractionText = originalText.substringAfter('.', "")
     if (fractionText.length > originalCurrency.precision &&
         fractionText.substring(originalCurrency.precision).any { it != '0' }
     ) {
-        return DomainResult.Failure(OriginalAmountViolation.OriginalAmountPrecisionExceeded)
+        return OriginalAmountResult.Failure(OriginalAmountViolation.OriginalAmountPrecisionExceeded)
     }
     val originalMinor =
         parseExactDecimalLenient(originalText, originalCurrency.precision)
-            ?: return DomainResult.Failure(OriginalAmountViolation.InvalidOriginalAmountText)
+            ?: return OriginalAmountResult.Failure(OriginalAmountViolation.InvalidOriginalAmountText)
     if (originalMinor <= 0L) {
-        return DomainResult.Failure(OriginalAmountViolation.OriginalAmountMustBePositive)
+        return OriginalAmountResult.Failure(OriginalAmountViolation.OriginalAmountMustBePositive)
     }
     // A pending annotation stores no settlement currency, so canonical decoding can only use
     // the fixed CNY settlement default. Apply that same rule here for exact round-trips.
     val effectiveSettlementCurrency =
         if (settlementMinorOrNull == null) originalAmountDefaultSettlementCurrency else settlementCurrency
     if (originalAmountCurrencyCodeEquals(originalCurrency, effectiveSettlementCurrency)) {
-        return DomainResult.Failure(OriginalAmountViolation.SameCurrencyNotAllowed)
+        return OriginalAmountResult.Failure(OriginalAmountViolation.SameCurrencyNotAllowed)
     }
     val normalizedChannel = normalizeOriginalAmountOptionalText(channel)
     if (normalizedChannel != null && normalizedChannel.length > ORIGINAL_AMOUNT_CHANNEL_MAX_LENGTH) {
-        return DomainResult.Failure(OriginalAmountViolation.ChannelTooLong)
+        return OriginalAmountResult.Failure(OriginalAmountViolation.ChannelTooLong)
     }
     val normalizedNote = normalizeOriginalAmountOptionalText(note)
     if (normalizedNote != null && normalizedNote.length > ORIGINAL_AMOUNT_NOTE_MAX_LENGTH) {
-        return DomainResult.Failure(OriginalAmountViolation.NoteTooLong)
+        return OriginalAmountResult.Failure(OriginalAmountViolation.NoteTooLong)
     }
     val normalizedReferenceId = normalizeOriginalAmountOptionalText(referenceId)
     if (normalizedReferenceId != null && normalizedReferenceId.length > ORIGINAL_AMOUNT_REFERENCE_ID_MAX_LENGTH) {
-        return DomainResult.Failure(OriginalAmountViolation.ReferenceIdTooLong)
+        return OriginalAmountResult.Failure(OriginalAmountViolation.ReferenceIdTooLong)
     }
     val settlementAmount =
         if (settlementMinorOrNull == null) {
             null
         } else {
             if (settlementMinorOrNull <= 0L) {
-                return DomainResult.Failure(OriginalAmountViolation.SettlementAmountMustBePositive)
+                return OriginalAmountResult.Failure(OriginalAmountViolation.SettlementAmountMustBePositive)
             }
             Money.ofMinor(settlementMinorOrNull, effectiveSettlementCurrency)
         }
@@ -336,7 +347,7 @@ fun validateOriginalAmountInput(
             null
         } else {
             ExactDecimalRate.parse(normalizedRateText)
-                ?: return DomainResult.Failure(OriginalAmountViolation.InvalidQuotedRateText)
+                ?: return OriginalAmountResult.Failure(OriginalAmountViolation.InvalidQuotedRateText)
         }
     val directionResult =
         validateOriginalAmountRateDirection(
@@ -347,10 +358,10 @@ fun validateOriginalAmountInput(
         )
     val canonicalDirection =
         when (directionResult) {
-            is DomainResult.Success -> directionResult.value
-            is DomainResult.Failure -> return DomainResult.Failure(directionResult.violation)
+            is OriginalAmountResult.Success -> directionResult.value
+            is OriginalAmountResult.Failure -> return OriginalAmountResult.Failure(directionResult.violation)
         }
-    return DomainResult.Success(
+    return OriginalAmountResult.Success(
         OriginalAmountInfo(
             originalAmount = Money.ofMinor(originalMinor, originalCurrency),
             sourceReportedSettlementAmount = settlementAmount,
@@ -367,17 +378,17 @@ fun validateOriginalAmountInput(
 /**
  * Re-checks the structural invariants of an already-built annotation (defensive read path).
  */
-fun validateOriginalAmountInfo(info: OriginalAmountInfo): DomainResult<Unit> {
+fun validateOriginalAmountInfo(info: OriginalAmountInfo): OriginalAmountResult<Unit> {
     if (info.originalAmount.minorUnits <= 0L) {
-        return DomainResult.Failure(OriginalAmountViolation.OriginalAmountMustBePositive)
+        return OriginalAmountResult.Failure(OriginalAmountViolation.OriginalAmountMustBePositive)
     }
     val settlement = info.sourceReportedSettlementAmount
     val settlementCurrency = settlement?.currency ?: originalAmountDefaultSettlementCurrency
     if (originalAmountCurrencyCodeEquals(info.originalAmount.currency, settlementCurrency)) {
-        return DomainResult.Failure(OriginalAmountViolation.SameCurrencyNotAllowed)
+        return OriginalAmountResult.Failure(OriginalAmountViolation.SameCurrencyNotAllowed)
     }
     if (settlement != null && settlement.minorUnits <= 0L) {
-        return DomainResult.Failure(OriginalAmountViolation.SettlementAmountMustBePositive)
+        return OriginalAmountResult.Failure(OriginalAmountViolation.SettlementAmountMustBePositive)
     }
     if (info.channel != null &&
         (
@@ -386,13 +397,13 @@ fun validateOriginalAmountInfo(info: OriginalAmountInfo): DomainResult<Unit> {
                 info.channel.length > ORIGINAL_AMOUNT_CHANNEL_MAX_LENGTH
         )
     ) {
-        return DomainResult.Failure(OriginalAmountViolation.ChannelTooLong)
+        return OriginalAmountResult.Failure(OriginalAmountViolation.ChannelTooLong)
     }
     if (info.note != null && info.note.length > ORIGINAL_AMOUNT_NOTE_MAX_LENGTH) {
-        return DomainResult.Failure(OriginalAmountViolation.NoteTooLong)
+        return OriginalAmountResult.Failure(OriginalAmountViolation.NoteTooLong)
     }
     if (info.referenceId != null && info.referenceId.length > ORIGINAL_AMOUNT_REFERENCE_ID_MAX_LENGTH) {
-        return DomainResult.Failure(OriginalAmountViolation.ReferenceIdTooLong)
+        return OriginalAmountResult.Failure(OriginalAmountViolation.ReferenceIdTooLong)
     }
     val directionResult =
         validateOriginalAmountRateDirection(
@@ -401,10 +412,10 @@ fun validateOriginalAmountInfo(info: OriginalAmountInfo): DomainResult<Unit> {
             originalCurrency = info.originalAmount.currency,
             settlementCurrency = settlementCurrency,
         )
-    if (directionResult is DomainResult.Failure) {
-        return DomainResult.Failure(directionResult.violation)
+    if (directionResult is OriginalAmountResult.Failure) {
+        return OriginalAmountResult.Failure(directionResult.violation)
     }
-    return DomainResult.Success(Unit)
+    return OriginalAmountResult.Success(Unit)
 }
 
 /**
@@ -419,15 +430,15 @@ fun validateOriginalAmountInfo(info: OriginalAmountInfo): DomainResult<Unit> {
 fun deriveReferenceRate(
     originalAmount: Money,
     postedSettlementAmount: Money,
-): DomainResult<ExactDecimalRate> {
+): OriginalAmountResult<ExactDecimalRate> {
     if (originalAmount.minorUnits <= 0L) {
-        return DomainResult.Failure(OriginalAmountViolation.OriginalAmountMustBePositive)
+        return OriginalAmountResult.Failure(OriginalAmountViolation.OriginalAmountMustBePositive)
     }
     if (postedSettlementAmount.minorUnits <= 0L) {
-        return DomainResult.Failure(OriginalAmountViolation.SettlementAmountMustBePositive)
+        return OriginalAmountResult.Failure(OriginalAmountViolation.SettlementAmountMustBePositive)
     }
     if (originalAmountCurrencyCodeEquals(originalAmount.currency, postedSettlementAmount.currency)) {
-        return DomainResult.Failure(OriginalAmountViolation.SameCurrencyNotAllowed)
+        return OriginalAmountResult.Failure(OriginalAmountViolation.SameCurrencyNotAllowed)
     }
     val numeratorDigits =
         postedSettlementAmount.minorUnits.toString() +
@@ -437,8 +448,8 @@ fun deriveReferenceRate(
             "0".repeat(postedSettlementAmount.currency.precision)
     val rate =
         ExactDecimalRate.fromDigitRatio(numeratorDigits, denominatorDigits)
-            ?: return DomainResult.Failure(OriginalAmountViolation.InvalidOriginalAmountText)
-    return DomainResult.Success(rate)
+            ?: return OriginalAmountResult.Failure(OriginalAmountViolation.InvalidOriginalAmountText)
+    return OriginalAmountResult.Success(rate)
 }
 
 /** One visible rate observation; [source] keeps a channel quote distinct from a derived rate. */
@@ -483,7 +494,7 @@ fun originalAmountRateObservations(
     }
     if (postedSettlementAmount != null) {
         val derived = deriveReferenceRate(info.originalAmount, postedSettlementAmount)
-        if (derived is DomainResult.Success) {
+        if (derived is OriginalAmountResult.Success) {
             observations.add(
                 ExchangeRateObservation(
                     rate = derived.value,
@@ -625,7 +636,7 @@ fun decodeOriginalAmountCanonical(encoded: String?): OriginalAmountInfo? {
             note = note,
             referenceId = referenceId,
         )
-    return if (validateOriginalAmountInfo(info) is DomainResult.Success) info else null
+    return if (validateOriginalAmountInfo(info) is OriginalAmountResult.Success) info else null
 }
 
 /** Canonical equality: two snapshots compare equal only when their canonical encodings match. */
@@ -803,38 +814,38 @@ private fun validateOriginalAmountRateDirection(
     quotedRateDirection: String?,
     originalCurrency: CurrencyUnit,
     settlementCurrency: CurrencyUnit,
-): DomainResult<String?> {
+): OriginalAmountResult<String?> {
     val normalizedDirection = normalizeOriginalAmountOptionalText(quotedRateDirection)
     if (quotedRate == null) {
         if (normalizedDirection != null) {
-            return DomainResult.Failure(OriginalAmountViolation.QuotedRateDirectionWithoutQuotedRate)
+            return OriginalAmountResult.Failure(OriginalAmountViolation.QuotedRateDirectionWithoutQuotedRate)
         }
-        return DomainResult.Success(null)
+        return OriginalAmountResult.Success(null)
     }
     if (normalizedDirection == null) {
-        return DomainResult.Failure(OriginalAmountViolation.QuotedRateDirectionRequired)
+        return OriginalAmountResult.Failure(OriginalAmountViolation.QuotedRateDirectionRequired)
     }
     val parsedDirection =
         parseOriginalAmountRateDirection(normalizedDirection)
-            ?: return DomainResult.Failure(OriginalAmountViolation.InvalidQuotedRateDirection)
+            ?: return OriginalAmountResult.Failure(OriginalAmountViolation.InvalidQuotedRateDirection)
     if (parsedDirection.baseCurrencyCode != originalCurrency.code.uppercase() ||
         parsedDirection.quoteCurrencyCode != settlementCurrency.code.uppercase()
     ) {
-        return DomainResult.Failure(OriginalAmountViolation.QuotedRateDirectionCurrencyMismatch)
+        return OriginalAmountResult.Failure(OriginalAmountViolation.QuotedRateDirectionCurrencyMismatch)
     }
     if (parsedDirection.rateText != null) {
         val directionRate =
             ExactDecimalRate.parse(parsedDirection.rateText)
-                ?: return DomainResult.Failure(OriginalAmountViolation.InvalidQuotedRateDirection)
+                ?: return OriginalAmountResult.Failure(OriginalAmountViolation.InvalidQuotedRateDirection)
         if (directionRate != quotedRate) {
-            return DomainResult.Failure(OriginalAmountViolation.QuotedRateDirectionRateMismatch)
+            return OriginalAmountResult.Failure(OriginalAmountViolation.QuotedRateDirectionRateMismatch)
         }
     }
     val canonicalDirection =
         "1 " + originalCurrency.code.uppercase() + " = " +
             (parsedDirection.rateText ?: quotedRate.toExactString()) + " " +
             settlementCurrency.code.uppercase()
-    return DomainResult.Success(canonicalDirection)
+    return OriginalAmountResult.Success(canonicalDirection)
 }
 
 private fun originalAmountCurrencyCodeEquals(

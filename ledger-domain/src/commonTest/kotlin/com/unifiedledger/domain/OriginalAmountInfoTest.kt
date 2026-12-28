@@ -2,6 +2,7 @@ package com.unifiedledger.domain
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -554,3 +555,7 @@ class OriginalAmountInfoTest {
         assertNull(decodeOriginalAmountCanonical(encoded.replace("quotedRate=1447/200", "quotedRate=1/0")))
     }
 }
+
+private inline fun <reified T> success(result: OriginalAmountResult<T>): T = assertIs<OriginalAmountResult.Success<T>>(result).value
+
+private fun failure(result: OriginalAmountResult<*>): OriginalAmountViolation = assertIs<OriginalAmountResult.Failure>(result).violation
