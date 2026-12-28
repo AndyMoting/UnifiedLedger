@@ -98,7 +98,13 @@ internal fun mapConfirmedExpense(result: ConfirmedManualExpenseResult): DarkEntr
         is ConfirmedManualExpenseResult.Rejected ->
             DarkEntrySubmitResult.Rejected(domainViolationMessage(result.violation))
         is ConfirmedManualExpenseResult.OccurrenceClaimConflict ->
-            DarkEntrySubmitResult.Rejected("这一期周期账单已被其他记录占用或关联")
+            DarkEntrySubmitResult.Rejected(
+                if (result.claim.suggestionTarget != null) {
+                    "周期账单已处理、被占用或与本次填写不一致。请核对账单；若是另一笔，请重新打开普通记账。"
+                } else {
+                    "这一期周期账单已被其他记录占用或关联"
+                },
+            )
     }
 
 internal fun mapConfirmedIncome(result: ConfirmedManualIncomeResult): DarkEntrySubmitResult =

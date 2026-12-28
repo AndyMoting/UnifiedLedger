@@ -147,6 +147,13 @@ data class RecurringBillAutoPostGuard(
     val expectedPaymentAccountId: AccountId,
 )
 
+/** Identity captured from a due-soon suggestion, not an authorization to post. */
+data class RecurringBillSuggestionTarget(
+    val occurrenceKey: RecurringBillOccurrenceKey,
+    val scheduledDate: RecurringBillDate,
+    val expectedPlanRevision: Int,
+)
+
 /**
  * The single cross-entry occurrence claim descriptor attached to manual, import, and auto-post
  * confirmations. The callers must pass a deterministic claim id for replay-stable crash recovery.
@@ -158,7 +165,20 @@ data class RecurringBillOccurrenceClaimRef(
     val claimId: String,
     val matchCandidateId: String? = null,
     val autoPostGuard: RecurringBillAutoPostGuard? = null,
+    val suggestionTarget: RecurringBillSuggestionTarget? = null,
 )
+
+fun recurringBillSuggestionClaimRef(
+    target: RecurringBillSuggestionTarget,
+    requestId: RequestId,
+): RecurringBillOccurrenceClaimRef =
+    RecurringBillOccurrenceClaimRef(
+        planId = target.occurrenceKey.planId,
+        occurrenceKey = target.occurrenceKey,
+        claimantKind = RecurringBillOccurrenceClaimantKind.MANUAL,
+        claimId = "recurring-bill-suggestion-claim:v1:" + requestId.value,
+        suggestionTarget = target,
+    )
 
 fun recurringBillAutoPostRequestId(occurrenceKey: RecurringBillOccurrenceKey): RequestId = RequestId("recurring-bill-auto:v1:" + occurrenceKey.value)
 
@@ -327,6 +347,12 @@ data class RecurringBillMatchCandidateRecord(
     val createdAt: Instant,
     val decidedAt: Instant?,
 )
+
+/** A suspected repeat of an already linked posting is a review hint, never a link command. */
+const val RECURRING_BILL_SETTLED_IMPORT_REVIEW_PREFIX: String = "recurring-bill-settled-import-review:v1:"
+
+val RecurringBillMatchCandidateRecord.isSettledImportReview: Boolean
+    get() = evidenceRef?.startsWith(RECURRING_BILL_SETTLED_IMPORT_REVIEW_PREFIX) == true
 
 data class RecurringBillDraftRecord(
     val ledgerId: LedgerId,

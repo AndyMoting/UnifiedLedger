@@ -530,8 +530,23 @@ class SqlDelightImportSpineStore private constructor(
         allocateIds: () -> ImportCommitIds,
         catalog: com.unifiedledger.domain.LedgerCatalog,
         createFormalTransaction: (input: ImportCandidateFormalizationInput, ids: ImportCommitIds) -> DomainResult<ImportFormalCommit>,
-    ): ImportCandidateDecisionResult {
-        return rollbackTypedRejection {
+    ): ImportCandidateDecisionResult =
+        try {
+            commitClaimedImport(identity, snapshot, allocateIds, catalog, createFormalTransaction)
+        } catch (_: SettledRecurringBillImportReviewRequired) {
+            // The append-only confirm request was rolled back. A separate short transaction
+            // revalidates source/route and persists only review hints, not a formal receipt or claim.
+            persistSettledImportReviews(identity, snapshot, catalog)
+        }
+
+    private fun commitClaimedImport(
+        identity: ImportRequestIdentity,
+        snapshot: ImportCandidateDecisionSnapshot,
+        allocateIds: () -> ImportCommitIds,
+        catalog: com.unifiedledger.domain.LedgerCatalog,
+        createFormalTransaction: (input: ImportCandidateFormalizationInput, ids: ImportCommitIds) -> DomainResult<ImportFormalCommit>,
+    ): ImportCandidateDecisionResult =
+        rollbackTypedRejection {
             database.transactionWithResult {
                 database.ledgerQueries.claimImportRequest(identity.ledgerId.value, identity.requestId.value, "confirm_candidate")
                 if (database.ledgerQueries.lastStatementChangedRowCount().executeAsOne() != 1L) {
@@ -549,7 +564,7 @@ class SqlDelightImportSpineStore private constructor(
                 // facts and stored trusted rows inside this confirm transaction, before the
                 // injected claim failure point and before any formal ID allocation/factory
                 // callback. Any later failure rolls these rows back with the receipt.
-                val recurring = prepareImportRecurringBillLink(identity, snapshot, prepared)
+                val recurring = prepareImportRecurringBillLink(identity, snapshot, prepared, catalog)
                 failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_RECURRING_BILL_CLAIM)
                 completeImportConfirm(
                     identity = identity,
@@ -562,24 +577,79 @@ class SqlDelightImportSpineStore private constructor(
                 )
             }
         }
-    }
+
+    private fun persistSettledImportReviews(
+        identity: ImportRequestIdentity,
+        snapshot: ImportCandidateDecisionSnapshot,
+        catalog: com.unifiedledger.domain.LedgerCatalog,
+    ): ImportCandidateDecisionResult =
+        rollbackTypedRejection {
+            database.transactionWithResult {
+                val route = validateImportConfirmRoute(identity, snapshot, catalog)
+                val prepared = validateImportConfirmFactsAndBuildInput(identity, snapshot, catalog, route)
+                val facts = recurringImportFacts(identity, snapshot, prepared)
+                if (facts != null) {
+                    val store = SqlDelightRecurringBillStore(database)
+                    val reviews =
+                        settledRecurringBillImportReviews(
+                            database,
+                            store,
+                            facts,
+                            catalog,
+                            snapshot.explicitConfirmedAt ?: prepared.resolved.occurredAt,
+                        )
+                    for (review in reviews) {
+                        val prior = store.loadMatchCandidate(identity.ledgerId, review.candidateId)
+                        if (prior == null) {
+                            store.insertMatchCandidate(review)
+                        } else if (prior.state == RecurringBillMatchCandidateState.STALE) {
+                            check(
+                                store.updateMatchCandidateState(
+                                    ledgerId = identity.ledgerId,
+                                    candidateId = review.candidateId,
+                                    state = RecurringBillMatchCandidateState.PENDING,
+                                    decidedAt = review.createdAt,
+                                    transactionId = review.transactionId,
+                                ),
+                            ) { "Settled import review disappeared during recheck" }
+                        }
+                    }
+                }
+                ImportCandidateDecisionResult.Rejected(SpineDiagnostics.recurringBillSettledImportReviewRequired(snapshot.candidateId))
+            }
+        }
+
+    private fun recurringImportFacts(
+        identity: ImportRequestIdentity,
+        snapshot: ImportCandidateDecisionSnapshot,
+        prepared: PreparedImportConfirm,
+    ) = recurringBillImportMatchFacts(
+        ledgerId = identity.ledgerId,
+        importSourceId = prepared.sourceId,
+        importCandidateId = snapshot.candidateId.value,
+        resolved = prepared.resolved,
+        decisionFields = prepared.decisionFields,
+        routeKind = prepared.routeKind,
+        candidateKind = prepared.candidateKind,
+    )
 
     private fun prepareImportRecurringBillLink(
         identity: ImportRequestIdentity,
         snapshot: ImportCandidateDecisionSnapshot,
         prepared: PreparedImportConfirm,
+        catalog: com.unifiedledger.domain.LedgerCatalog,
     ): ImportRecurringPreparation {
-        val facts =
-            recurringBillImportMatchFacts(
-                ledgerId = identity.ledgerId,
-                importSourceId = prepared.sourceId,
-                importCandidateId = snapshot.candidateId.value,
-                resolved = prepared.resolved,
-                decisionFields = prepared.decisionFields,
-                routeKind = prepared.routeKind,
-                candidateKind = prepared.candidateKind,
-            ) ?: return ImportRecurringPreparation.None
+        val facts = recurringImportFacts(identity, snapshot, prepared) ?: return ImportRecurringPreparation.None
         val recurringBillStore = SqlDelightRecurringBillStore(database)
+        val settledReviews =
+            settledRecurringBillImportReviews(
+                database,
+                recurringBillStore,
+                facts,
+                catalog,
+                snapshot.explicitConfirmedAt ?: prepared.resolved.occurredAt,
+            )
+        if (settledReviews.isNotEmpty()) throw SettledRecurringBillImportReviewRequired()
         val plans = recurringBillStore.loadImportMatchPlans(identity.ledgerId)
         val occurrences =
             recurringBillStore.loadOccurrencesForLedger(identity.ledgerId).map { occurrence ->
@@ -2267,6 +2337,8 @@ class SqlDelightImportSpineStore private constructor(
         }
     }
 }
+
+private class SettledRecurringBillImportReviewRequired : RuntimeException()
 
 private class ImportSpineTypedRollback(
     val result: Any,

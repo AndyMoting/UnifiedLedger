@@ -1,5 +1,6 @@
 package com.unifiedledger.data
 
+import com.unifiedledger.application.RECURRING_BILL_SETTLED_IMPORT_REVIEW_PREFIX
 import com.unifiedledger.application.RecurringBillAutoPostAttemptRecord
 import com.unifiedledger.application.RecurringBillAutoPostAttemptState
 import com.unifiedledger.application.RecurringBillAutoPostGuard
@@ -23,6 +24,7 @@ import com.unifiedledger.application.RecurringBillPlanRecord
 import com.unifiedledger.application.RecurringBillPlanRevisionRecord
 import com.unifiedledger.application.RecurringBillReminderRecord
 import com.unifiedledger.application.RecurringBillTransactionPosting
+import com.unifiedledger.application.isSettledImportReview
 import com.unifiedledger.application.recurringBillDateFromIso
 import com.unifiedledger.data.db.LedgerDatabase
 import com.unifiedledger.domain.AccountId
@@ -231,6 +233,7 @@ class SqlDelightRecurringBillStore(
                 ledger_id = ledgerId.value,
                 plan_id = planId.value,
                 occurrence_key = occurrenceKeyValue,
+                settled_review_prefix = RECURRING_BILL_SETTLED_IMPORT_REVIEW_PREFIX,
             ) { ledger_id, plan_id, occurrence_key, scheduled_date, plan_revision, stage, auto_post_eligible, is_overdue_no_backfill, created_at, updated_at, pinned_cadence, protection_flag ->
                 MappedOccurrence(
                     occurrenceRecord(
@@ -259,6 +262,7 @@ class SqlDelightRecurringBillStore(
             .selectRecurringBillOccurrencesForPlan(
                 ledger_id = ledgerId.value,
                 plan_id = planId.value,
+                settled_review_prefix = RECURRING_BILL_SETTLED_IMPORT_REVIEW_PREFIX,
             ) { ledger_id, plan_id, occurrence_key, scheduled_date, plan_revision, stage, auto_post_eligible, is_overdue_no_backfill, created_at, updated_at, pinned_cadence, protection_flag ->
                 MappedOccurrence(
                     occurrenceRecord(
@@ -281,7 +285,10 @@ class SqlDelightRecurringBillStore(
 
     override fun loadOccurrencesForLedger(ledgerId: LedgerId): List<RecurringBillOccurrenceRecord> =
         database.ledgerQueries
-            .selectRecurringBillOccurrencesForLedger(ledger_id = ledgerId.value) {
+            .selectRecurringBillOccurrencesForLedger(
+                ledger_id = ledgerId.value,
+                settled_review_prefix = RECURRING_BILL_SETTLED_IMPORT_REVIEW_PREFIX,
+            ) {
                 ledger_id,
                 plan_id,
                 occurrence_key,
@@ -759,6 +766,7 @@ class SqlDelightRecurringBillStore(
                 .countRecurringBillPendingMatchCandidatesForPlan(
                     ledger_id = ledgerId.value,
                     plan_id = planId.value,
+                    settled_review_prefix = RECURRING_BILL_SETTLED_IMPORT_REVIEW_PREFIX,
                 ).executeAsOne()
         if (pendingMatchCandidates != 0L) {
             return RecurringBillClaimConflictReason.NOT_ELIGIBLE
@@ -1059,6 +1067,64 @@ class SqlDelightRecurringBillStore(
                     decided_at,
                 )
             }.executeAsList()
+            .filter { candidate -> !candidate.isSettledImportReview || settledReviewIsCurrent(candidate) }
+
+    /**
+     * A settled import review belongs to the currently linked transaction version and an
+     * unresolved source. Actual reconciliation resolves the source without pretending to
+     * accept a recurring occurrence claim. If reconciliation is revoked, review can reappear.
+     */
+    private fun settledReviewIsCurrent(candidate: RecurringBillMatchCandidateRecord): Boolean {
+        val importCandidateId = candidate.importCandidateId ?: return false
+        val source =
+            database.ledgerQueries.selectImportCandidateCurrentStatus(candidate.ledgerId.value, importCandidateId).executeAsOneOrNull()
+                ?: return false
+        if (source.status != "pending_confirmation" && source.status != "incomplete") return false
+        if (database.ledgerQueries.hasConfirmedDuplicateForSource(candidate.ledgerId.value, source.source_id).executeAsOne()) {
+            return false
+        }
+        val evidenceId =
+            database.ledgerQueries.selectImportEvidenceForSource(candidate.ledgerId.value, source.source_id).executeAsOneOrNull()
+                ?: return false
+        if (database.ledgerQueries
+                .selectP408ActiveLinksForEvidence(candidate.ledgerId.value, evidenceId)
+                .executeAsList()
+                .isNotEmpty()
+        ) {
+            return false
+        }
+        val key = RecurringBillOccurrenceKey.parse(candidate.occurrenceKey) ?: return false
+        val link = loadActiveLinkForOccurrence(candidate.ledgerId, candidate.planId, key) ?: return false
+        if (link.transactionId != candidate.transactionId || !isTransactionEffective(candidate.ledgerId, link.transactionId)) return false
+        val version =
+            database.ledgerQueries.selectCurrentVersionIdForTransaction(candidate.ledgerId.value, link.transactionId.value).executeAsOneOrNull()
+                ?: return false
+        val token = candidate.evidenceRef ?: return false
+        if (!token.endsWith(settledImportReviewSuffix(link.linkId, link.transactionId.value, version))) return false
+        val route =
+            database.ledgerQueries.selectImportLatestRouteRevision(candidate.ledgerId.value, importCandidateId).executeAsOneOrNull()
+        val routeKind = route?.route_kind ?: SETTLED_IMPORT_LEGACY_ROUTE
+        if (route != null) {
+            if (routeKind != "ordinary_expense" && routeKind != "ordinary_income") return false
+            val funding = route.funding_account_id ?: return false
+            if (!token.endsWith(settledImportReviewSuffix(routeKind, funding, link.linkId, link.transactionId.value, version))) {
+                return false
+            }
+        } else {
+            // An appended route is the confirm authority. The pre-route draft is advisory
+            // and may legitimately still contain an older account after a route revision.
+            val draft =
+                database.ledgerQueries.selectImportDecisionDraft(candidate.ledgerId.value, importCandidateId).executeAsOneOrNull()
+            if (draft != null) {
+                if (draft.decision_shape != "ordinary_flow") return false
+                val funding = draft.funding_account_id ?: return false
+                if (!token.endsWith(settledImportReviewSuffix(routeKind, funding, link.linkId, link.transactionId.value, version))) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
 
     override fun loadAcceptedMatchCandidateForImport(
         ledgerId: LedgerId,
@@ -1167,6 +1233,7 @@ class SqlDelightRecurringBillStore(
             ledger_id = ledgerId.value,
             plan_id = planId.value,
             occurrence_key = occurrenceKey.value,
+            settled_review_prefix = RECURRING_BILL_SETTLED_IMPORT_REVIEW_PREFIX,
         )
         return database.ledgerQueries.lastStatementChangedRowCount().executeAsOne() >= 1L
     }
@@ -1464,6 +1531,7 @@ class SqlDelightRecurringBillStore(
                 .countRecurringBillPendingMatchCandidatesForPlan(
                     ledger_id = ledgerId.value,
                     plan_id = planId.value,
+                    settled_review_prefix = RECURRING_BILL_SETTLED_IMPORT_REVIEW_PREFIX,
                 ).executeAsOne()
         return RecurringBillAutoPostReadiness(
             fixedAmountReady = fixedReady,

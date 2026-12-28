@@ -72,6 +72,7 @@ class SqlDelightConfirmedManualExpenseCommitPort private constructor(
                         ledgerId = identity.ledgerId,
                         requestId = identity.requestId.value,
                         claimedAt = createdAt,
+                        expenseSnapshot = requestSnapshot,
                     )
                 if (!occurrenceClaimed) {
                     database.ledgerQueries.deleteManualExpenseRequest(

@@ -78,6 +78,7 @@ sealed interface ManualEntrySaveInput {
 
     data class Expense(
         val input: ManualExpenseSaveInput,
+        val occurrenceClaim: RecurringBillOccurrenceClaimRef? = null,
     ) : ManualEntrySaveInput {
         override val ledgerId: LedgerId get() = input.ledgerId
 
@@ -228,7 +229,7 @@ class ExecuteManualEntrySubmission(
             }
         }
         return when (input) {
-            is ManualEntrySaveInput.Expense -> ManualEntrySubmissionResult.Expense(expense.submit(input.input))
+            is ManualEntrySaveInput.Expense -> ManualEntrySubmissionResult.Expense(expense.submit(input.input, input.occurrenceClaim))
             is ManualEntrySaveInput.Income -> ManualEntrySubmissionResult.Income(income.submit(input.input))
             is ManualEntrySaveInput.Transfer -> {
                 // P702IMPL-06: a missing delegate is a composition-root wiring bug and must fail

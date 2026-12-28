@@ -80,6 +80,7 @@ data class SuggestionPrefillCandidate(
     val suggestedAmountMinor: Long,
     val currencyCode: String,
     val explanation: String,
+    val recurringTarget: RecurringBillSuggestionTarget? = null,
 ) {
     init {
         require(suggestedAmountMinor >= 0L) { "suggested amount must be non-negative" }
@@ -167,6 +168,7 @@ data class SuggestionRecurringItem(
     val active: Boolean = true,
     /** Untrusted display text; kept inert and never copied into suggestion output. */
     val displayName: String = "",
+    val recurringTarget: RecurringBillSuggestionTarget? = null,
 )
 
 data class SuggestionCategorySpending(
@@ -461,6 +463,7 @@ private fun evaluateRecurringDueSoon(
             suggestedCategoryId = earliest.item.categoryId,
             suggestedAmountMinor = earliest.expectedAmountMinor,
             currencyCode = currency,
+            recurringTarget = earliest.item.recurringTarget,
             explanation = "周期性支出即将到期，可打开快速记一笔核对后确认。",
         )
     return RuleCandidate(

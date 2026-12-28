@@ -74,6 +74,7 @@ internal fun darkQuickEntrySubmitAction(
     writeBusy: Boolean,
     kind: DarkEntryKind,
     onSaved: () -> Unit,
+    recurringTarget: com.unifiedledger.application.RecurringBillSuggestionTarget? = null,
 ): () -> Unit =
     {
         if (!writeBusy) {
@@ -118,6 +119,7 @@ internal fun darkQuickEntrySubmitAction(
                             merchantId = draftState.selectedMerchantId?.let { MerchantId(it) },
                             refundRemainingMinorUnits = selectedRefundCandidate?.remaining?.minorUnits,
                             originalAmountInfo = originalAmountInfo,
+                            recurringTarget = recurringTarget,
                         )
                     when (outcome) {
                         DarkEntrySubmitOutcome.Success -> onSaved()

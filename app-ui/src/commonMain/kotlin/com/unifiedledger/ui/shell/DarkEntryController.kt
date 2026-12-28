@@ -280,6 +280,7 @@ class DarkEntryController(
         merchantId: MerchantId? = null,
         refundRemainingMinorUnits: Long? = null,
         originalAmountInfo: OriginalAmountInfo? = null,
+        recurringTarget: com.unifiedledger.application.RecurringBillSuggestionTarget? = null,
     ): DarkEntrySubmitOutcome {
         if (!submitMutex.tryLock()) return DarkEntrySubmitOutcome.Busy
         try {
@@ -290,6 +291,9 @@ class DarkEntryController(
             unknownCommitMessage?.let { return DarkEntrySubmitOutcome.UnknownCommit(it) }
             if (rechecking) return DarkEntrySubmitOutcome.Busy
             val currentOptions = options ?: return DarkEntrySubmitOutcome.Rejected(NOT_READY_MESSAGE)
+            if (recurringTarget != null && kind != DarkEntryKind.EXPENSE) {
+                return DarkEntrySubmitOutcome.Rejected("周期账单建议仅限确认该笔支出；如需其他类型，请重新打开普通记账。")
+            }
             if (originalAmountInfo != null) {
                 val validation = validateOriginalAmountInfo(originalAmountInfo)
                 if (validation is OriginalAmountResult.Failure) {
@@ -318,7 +322,7 @@ class DarkEntryController(
                         if (!isSelectableAccount(currentOptions, kind, accountId)) {
                             return DarkEntrySubmitOutcome.Rejected("请选择有效的账户")
                         }
-                        DarkEntrySubmitRequest.Expense(money, categoryId, accountId, note, tagIds, merchantId, originalAmountInfo)
+                        DarkEntrySubmitRequest.Expense(money, categoryId, accountId, note, tagIds, merchantId, originalAmountInfo, recurringTarget)
                     }
                     DarkEntryKind.INCOME -> {
                         if (categoryId == null || accountId == null) {

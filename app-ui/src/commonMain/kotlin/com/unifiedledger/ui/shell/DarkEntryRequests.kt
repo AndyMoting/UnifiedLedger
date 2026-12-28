@@ -1,5 +1,6 @@
 package com.unifiedledger.ui.shell
 
+import com.unifiedledger.application.RecurringBillSuggestionTarget
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.MerchantId
@@ -27,6 +28,7 @@ sealed interface DarkEntrySubmitRequest {
         override val tagIds: Set<TagId> = emptySet(),
         override val merchantId: MerchantId? = null,
         override val originalAmountInfo: OriginalAmountInfo? = null,
+        val recurringTarget: RecurringBillSuggestionTarget? = null,
     ) : DarkEntrySubmitRequest
 
     data class Income(

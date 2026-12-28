@@ -898,8 +898,12 @@ internal fun DarkRecurringBillMatchReviewScreen(
             )
             if (candidate.transactionId != null) {
                 Text(text = "对应流水：${candidate.transactionId.value}", color = colors.muted, fontSize = 12.sp)
-            } else if (candidate.importCandidateId != null) {
+            }
+            if (candidate.importCandidateId != null) {
                 Text(text = "对应导入候选：${candidate.importCandidateId}", color = colors.muted, fontSize = 12.sp)
+            }
+            if (candidate.isSettledImportReview) {
+                DarkMineNotice(text = "可能与已记账流水重复。若是同一笔，请到账户对账核对；只有确认是另一笔实际交易，才标记并重新导入。")
             }
             if (candidate.isAmountOnly) {
                 Text(text = "仅金额相近，必须由你核对后显式处理，不会被自动选中", color = colors.signal, fontSize = 12.sp)
@@ -915,7 +919,7 @@ internal fun DarkRecurringBillMatchReviewScreen(
                     modifier = Modifier.weight(1f),
                 )
                 DarkSecondaryButton(
-                    text = model.rejectActionLabel,
+                    text = if (candidate.isSettledImportReview) "确认是另一笔" else model.rejectActionLabel,
                     enabled = !busy && candidate.state == RecurringBillMatchCandidateState.PENDING,
                     onClick = { onRejectCandidate(candidate.candidateId) },
                     modifier = Modifier.weight(1f),
@@ -925,7 +929,7 @@ internal fun DarkRecurringBillMatchReviewScreen(
     }
     DarkSecondaryButton(
         text = model.rejectActionLabel,
-        enabled = !busy && model.candidates.any { it.state == RecurringBillMatchCandidateState.PENDING },
+        enabled = !busy && model.candidates.any { !it.isSettledImportReview && it.state == RecurringBillMatchCandidateState.PENDING },
         onClick = onRejectAll,
     )
     DarkSecondaryButton(text = "返回", enabled = true, onClick = onBack)

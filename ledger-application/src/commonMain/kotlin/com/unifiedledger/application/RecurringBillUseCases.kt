@@ -636,6 +636,9 @@ class LinkRecurringBillOccurrence(
         if (candidate.planId != request.planId || candidate.occurrenceKey != key.value) {
             return RecurringBillOperationResult.Rejected(RecurringBillFailure.CANDIDATE_NOT_FOUND)
         }
+        if (candidate.isSettledImportReview) {
+            return RecurringBillOperationResult.Rejected(RecurringBillFailure.CANDIDATE_NOT_REVIEWABLE)
+        }
         if (candidate.evidenceKind == RecurringBillEvidenceKind.AMOUNT_ONLY) {
             return RecurringBillOperationResult.Rejected(
                 RecurringBillFailure.AMOUNT_ONLY_CANDIDATE_CANNOT_BE_ACCEPTED,
@@ -961,6 +964,9 @@ class DecideRecurringBillMatchCandidate(
             val candidate =
                 store.loadMatchCandidate(ledgerId, candidateId)
                     ?: return@transaction RecurringBillOperationResult.Rejected(RecurringBillFailure.CANDIDATE_NOT_FOUND)
+            if (candidate.isSettledImportReview) {
+                return@transaction RecurringBillOperationResult.Rejected(RecurringBillFailure.CANDIDATE_NOT_REVIEWABLE)
+            }
             if (candidate.evidenceKind == RecurringBillEvidenceKind.AMOUNT_ONLY) {
                 return@transaction RecurringBillOperationResult.Rejected(
                     RecurringBillFailure.AMOUNT_ONLY_CANDIDATE_CANNOT_BE_ACCEPTED,
@@ -1009,6 +1015,14 @@ class DecideRecurringBillMatchCandidate(
                     ?: return@transaction RecurringBillOperationResult.Rejected(RecurringBillFailure.CANDIDATE_NOT_FOUND)
             if (candidate.state == RecurringBillMatchCandidateState.REJECTED) {
                 return@transaction RecurringBillOperationResult.Success(candidate)
+            }
+            if (candidate.isSettledImportReview) {
+                val key = RecurringBillOccurrenceKey.parse(candidate.occurrenceKey)
+                if (key == null ||
+                    store.loadMatchCandidatesForOccurrence(ledgerId, candidate.planId, key).none { it.candidateId == candidateId }
+                ) {
+                    return@transaction RecurringBillOperationResult.Rejected(RecurringBillFailure.CANDIDATE_NOT_REVIEWABLE)
+                }
             }
             if (candidate.state == RecurringBillMatchCandidateState.STALE) {
                 return@transaction RecurringBillOperationResult.Rejected(RecurringBillFailure.CANDIDATE_NOT_REVIEWABLE)

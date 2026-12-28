@@ -16461,6 +16461,7 @@ SELECT occurrence.ledger_id, occurrence.plan_id, occurrence.occurrence_key,
         AND candidate_row.plan_id = occurrence.plan_id
         AND candidate_row.occurrence_key = occurrence.occurrence_key
         AND candidate_row.state IN ('PENDING', 'ACCEPTED')
+        AND (candidate_row.evidence_ref IS NULL OR substr(candidate_row.evidence_ref, 1, length(:settled_review_prefix)) <> :settled_review_prefix)
     )
   THEN 1 ELSE 0 END AS protection_flag
 FROM recurring_bill_occurrence AS occurrence
@@ -16511,6 +16512,7 @@ SELECT occurrence.ledger_id, occurrence.plan_id, occurrence.occurrence_key,
         AND candidate_row.plan_id = occurrence.plan_id
         AND candidate_row.occurrence_key = occurrence.occurrence_key
         AND candidate_row.state IN ('PENDING', 'ACCEPTED')
+        AND (candidate_row.evidence_ref IS NULL OR substr(candidate_row.evidence_ref, 1, length(:settled_review_prefix)) <> :settled_review_prefix)
     )
   THEN 1 ELSE 0 END AS protection_flag
 FROM recurring_bill_occurrence AS occurrence
@@ -16561,6 +16563,7 @@ SELECT occurrence.ledger_id, occurrence.plan_id, occurrence.occurrence_key,
         AND candidate_row.plan_id = occurrence.plan_id
         AND candidate_row.occurrence_key = occurrence.occurrence_key
         AND candidate_row.state IN ('PENDING', 'ACCEPTED')
+        AND (candidate_row.evidence_ref IS NULL OR substr(candidate_row.evidence_ref, 1, length(:settled_review_prefix)) <> :settled_review_prefix)
     )
   THEN 1 ELSE 0 END AS protection_flag
 FROM recurring_bill_occurrence AS occurrence
@@ -16786,6 +16789,35 @@ INSERT INTO recurring_bill_match_candidate(
   :evidence_kind, :state, :evidence_ref, :created_at, :decided_at
 );
 
+-- Find only actual, effective, already-linked ordinary posting legs matching the import facts.
+-- Date comparison remains in the application's Asia/Shanghai natural-day calendar.
+selectSettledRecurringBillImportLegs:
+SELECT DISTINCT occurrence.plan_id, occurrence.occurrence_key, occurrence.scheduled_date,
+  link.link_id, link.transaction_id, current_version.current_version_id, version.occurred_at
+FROM recurring_bill_occurrence AS occurrence
+JOIN recurring_bill_occurrence_link AS link
+  ON link.ledger_id = occurrence.ledger_id AND link.plan_id = occurrence.plan_id
+ AND link.occurrence_key = occurrence.occurrence_key AND link.link_state = 'ACTIVE'
+JOIN ledger_transaction AS tx
+  ON tx.ledger_id = link.ledger_id AND tx.transaction_id = link.transaction_id
+JOIN ledger_transaction_current_version AS current_version
+  ON current_version.ledger_id = tx.ledger_id AND current_version.transaction_id = tx.transaction_id
+JOIN transaction_version AS version
+  ON version.ledger_id = current_version.ledger_id AND version.transaction_id = current_version.transaction_id
+ AND version.version_id = current_version.current_version_id
+JOIN posting AS leg ON leg.ledger_id = version.ledger_id AND leg.posting_set_id = version.posting_set_id
+JOIN transaction_effective_state AS effective
+  ON effective.ledger_id = tx.ledger_id AND effective.transaction_id = tx.transaction_id AND effective.is_effective = 1
+WHERE occurrence.ledger_id = :ledger_id AND occurrence.stage = 'LINKED_CONFIRMED'
+  AND COALESCE(tx.canonical_kind, tx.kind) = :transaction_kind
+  AND leg.account_id = :account_id AND leg.amount_minor = :amount_minor
+  AND leg.currency_code = :currency_code AND leg.currency_precision = :currency_precision
+  AND NOT EXISTS (
+    SELECT 1 FROM recurring_bill_occurrence_supersession AS supersession
+    WHERE supersession.ledger_id = occurrence.ledger_id AND supersession.plan_id = occurrence.plan_id
+      AND supersession.occurrence_key = occurrence.occurrence_key
+  );
+
 selectRecurringBillMatchCandidate:
 SELECT ledger_id, candidate_id, plan_id, occurrence_key, transaction_id, import_candidate_id,
   evidence_kind, state, evidence_ref, created_at, decided_at
@@ -16860,11 +16892,13 @@ rejectRecurringBillMatchCandidatesForOccurrence:
 UPDATE recurring_bill_match_candidate
 SET state = 'REJECTED', decided_at = :decided_at
 WHERE ledger_id = :ledger_id AND plan_id = :plan_id AND occurrence_key = :occurrence_key
-  AND state = 'PENDING';
+  AND state = 'PENDING'
+  AND (evidence_ref IS NULL OR substr(evidence_ref, 1, length(:settled_review_prefix)) <> :settled_review_prefix);
 
 countRecurringBillPendingMatchCandidatesForPlan:
 SELECT count(*) FROM recurring_bill_match_candidate
 WHERE ledger_id = :ledger_id AND plan_id = :plan_id AND state = 'PENDING'
+  AND (evidence_ref IS NULL OR substr(evidence_ref, 1, length(:settled_review_prefix)) <> :settled_review_prefix)
   AND NOT EXISTS (
     SELECT 1 FROM recurring_bill_occurrence_supersession AS supersession
     WHERE supersession.ledger_id = recurring_bill_match_candidate.ledger_id

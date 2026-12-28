@@ -9,6 +9,7 @@ import com.unifiedledger.application.RecurringBillMatchCandidateState
 import com.unifiedledger.application.RecurringBillOccurrenceView
 import com.unifiedledger.application.RecurringBillPlanRecord
 import com.unifiedledger.application.RecurringBillPlanRevisionRecord
+import com.unifiedledger.application.isSettledImportReview
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.Money
 import com.unifiedledger.domain.RecurringBillAmountKind
@@ -202,6 +203,7 @@ internal data class DarkRecurringBillCandidatePresentation(
     val selectableForLink: Boolean,
     val isAmountOnly: Boolean,
     val state: RecurringBillMatchCandidateState,
+    val isSettledImportReview: Boolean = false,
 )
 
 internal data class DarkRecurringBillMatchReviewPresentation(
@@ -232,16 +234,23 @@ internal fun darkRecurringBillMatchReview(
             }.map { candidate ->
                 DarkRecurringBillCandidatePresentation(
                     candidateId = candidate.candidateId,
-                    evidenceLabel = darkRecurringBillEvidenceLabel(candidate.evidenceKind),
+                    evidenceLabel =
+                        if (candidate.isSettledImportReview) {
+                            "已记流水时间窗与资金事实匹配"
+                        } else {
+                            darkRecurringBillEvidenceLabel(candidate.evidenceKind)
+                        },
                     transactionId = candidate.transactionId,
                     importCandidateId = candidate.importCandidateId,
                     selectableForLink =
-                        candidate.evidenceKind != RecurringBillEvidenceKind.AMOUNT_ONLY &&
+                        !candidate.isSettledImportReview &&
+                            candidate.evidenceKind != RecurringBillEvidenceKind.AMOUNT_ONLY &&
                             candidate.transactionId != null &&
                             candidate.state != RecurringBillMatchCandidateState.REJECTED &&
                             candidate.state != RecurringBillMatchCandidateState.STALE,
                     isAmountOnly = candidate.evidenceKind == RecurringBillEvidenceKind.AMOUNT_ONLY,
                     state = candidate.state,
+                    isSettledImportReview = candidate.isSettledImportReview,
                 )
             }
     return DarkRecurringBillMatchReviewPresentation(

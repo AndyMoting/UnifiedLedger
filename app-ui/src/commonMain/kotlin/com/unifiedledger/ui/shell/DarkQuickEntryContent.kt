@@ -240,6 +240,7 @@ internal fun DarkQuickEntryContent(
             writeBusy = writeBusy,
             kind = draftState.kind,
             onSaved = onSaved,
+            recurringTarget = prefillSuggestion?.recurringTarget,
         )
     val onSelectKind =
         darkQuickEntrySelectKindAction(
