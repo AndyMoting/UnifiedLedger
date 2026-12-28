@@ -482,6 +482,10 @@ class DesktopCatalogMigrationTest {
         // CURRENT schema, so both tables (and their indexes) go before the migration recreates them.
         driver.execute(null, "DROP TABLE IF EXISTS quick_entry_one_tap_intent", 0)
         driver.execute(null, "DROP TABLE IF EXISTS quick_entry_template", 0)
+        // ... and the B13 original-amount owners (44.sqm): the look-alike is built from the
+        // CURRENT schema, so both tables (and their guard triggers) go before 44.sqm recreates them.
+        driver.execute(null, "DROP TABLE IF EXISTS transaction_annotation_original_amount", 0)
+        driver.execute(null, "DROP TABLE IF EXISTS manual_create_request_original_amount", 0)
     }
 
     private fun JdbcSqliteDriver.hasTableForMigrationTest(table: String): Boolean {

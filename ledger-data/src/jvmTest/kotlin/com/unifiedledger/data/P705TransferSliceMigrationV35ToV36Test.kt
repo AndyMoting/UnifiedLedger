@@ -115,6 +115,9 @@ class P705TransferSliceMigrationV35ToV36Test {
         JdbcSqliteDriver(url, migrationProperties()).use { driver ->
             LedgerDatabase.Schema.create(driver)
             driver.execute(null, "PRAGMA foreign_keys = Off", 0)
+            // B13 original-amount owners were added at v45, after this simulated v35 surface.
+            driver.execute(null, "DROP TABLE transaction_annotation_original_amount", 0)
+            driver.execute(null, "DROP TABLE manual_create_request_original_amount", 0)
             driver.execute(null, "DROP TABLE transaction_correction_request", 0)
             driver.execute(null, v35CorrectionRequestDdl, 0)
             driver.execute(null, "PRAGMA foreign_keys = On", 0)

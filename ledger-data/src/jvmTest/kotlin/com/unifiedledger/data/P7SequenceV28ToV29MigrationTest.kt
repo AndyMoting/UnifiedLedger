@@ -50,6 +50,9 @@ class P7SequenceV28ToV29MigrationTest {
             JdbcSqliteDriver(url, migrationProperties()).use { driver ->
                 LedgerDatabase.Schema.create(driver)
                 driver.execute(null, "PRAGMA foreign_keys = OFF", 0)
+                // B13 original-amount owners were added at v45, after this simulated v28 surface.
+                driver.execute(null, "DROP TABLE transaction_annotation_original_amount", 0)
+                driver.execute(null, "DROP TABLE manual_create_request_original_amount", 0)
                 P7_V29_TABLES.forEach { table -> driver.execute(null, "DROP TABLE $table", 0) }
                 driver.execute(null, "PRAGMA user_version = 28", 0)
                 // Occupy the late sentinel slot so 28.sqm aborts after the tables were created.

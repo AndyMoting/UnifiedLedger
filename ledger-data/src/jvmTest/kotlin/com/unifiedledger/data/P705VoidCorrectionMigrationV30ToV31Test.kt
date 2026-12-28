@@ -219,6 +219,9 @@ class P705VoidCorrectionMigrationV30ToV31Test {
         JdbcSqliteDriver(url, migrationProperties()).use { driver ->
             LedgerDatabase.Schema.create(driver)
             driver.execute(null, "PRAGMA foreign_keys = OFF", 0)
+            // B13 original-amount owners were added at v45, after this simulated v30 surface.
+            driver.execute(null, "DROP TABLE transaction_annotation_original_amount", 0)
+            driver.execute(null, "DROP TABLE manual_create_request_original_amount", 0)
             driver.execute(null, "DROP VIEW transaction_effective_state", 0)
             driver.execute(null, "DROP TABLE transaction_void_fact", 0)
             driver.execute(null, "DROP TABLE transaction_void_receipt", 0)
