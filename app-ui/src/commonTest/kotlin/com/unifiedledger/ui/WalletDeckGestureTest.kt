@@ -288,18 +288,19 @@ class WalletDeckGestureTest {
         val layout = walletDeckLayout(cards(listOf("A", "B", "C")), AccountId("A"))
         assertEquals(
             WalletDeckGestureRegion.PEEL_FILM_HANDLE,
-            ctx.regionAt(340f, 20f),
+            ctx.regionAt(340f, 160f),
         )
-        assertEquals(WalletDeckGestureRegion.DECK, ctx.regionAt(300f, 20f))
+        assertEquals(WalletDeckGestureRegion.DECK, ctx.regionAt(300f, 160f))
+        assertEquals(WalletDeckGestureRegion.DECK, ctx.regionAt(340f, 20f))
 
         val recorder = Recorder(ctx)
-        val reservedDown = recorder.dispatch(WalletDeckGestureEvent.PointerDown(1L, 340f, 20f))
+        val reservedDown = recorder.dispatch(WalletDeckGestureEvent.PointerDown(1L, 340f, 160f))
         assertFalse(reservedDown.ownsPointer)
         assertEquals(WalletDeckGestureMode.IDLE, reservedDown.state.mode)
         assertTrue(reservedDown.effects.isEmpty())
         assertTrue(recorder.effects.isEmpty())
 
-        val deckDown = recorder.dispatch(WalletDeckGestureEvent.PointerDown(1L, 300f, 20f))
+        val deckDown = recorder.dispatch(WalletDeckGestureEvent.PointerDown(1L, 300f, 160f))
         assertTrue(deckDown.ownsPointer)
         assertEquals(WalletDeckGestureMode.PRESS, deckDown.state.mode)
         assertTrue(ctx.cardZones.first().let { it.accountId == AccountId("A") && it.top == 0f && it.bottom == 178f })

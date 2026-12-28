@@ -118,6 +118,43 @@ interface AppearancePreferences {
         }
 
     /**
+     * B08-T03: committed peel-film terminal state for one `(ledgerId, accountId)` card, stored as a
+     * device-local appearance preference. [CardPeelPreference.Missing] means no explicit choice so
+     * callers apply `DEFAULT_CARD_PEEL_REVEALED`; [CardPeelPreference.Corrupted] means storage held
+     * an unrecognized value and callers MUST fail closed to Covered. Intermediate drag progress is
+     * never persisted. Default methods keep existing platform wiring, fakes and tests
+     * source-compatible.
+     */
+    fun cardPeelPreference(
+        ledgerId: String,
+        accountId: String,
+    ): CardPeelPreference = CardPeelPreference.Missing
+
+    /**
+     * Convenience Boolean view of [cardPeelPreference]: `null` only for a genuinely missing key,
+     * while a corrupted stored token reads as `false` (fail closed to Covered).
+     */
+    fun cardPeelRevealed(
+        ledgerId: String,
+        accountId: String,
+    ): Boolean? =
+        when (val stored = cardPeelPreference(ledgerId, accountId)) {
+            is CardPeelPreference.Valid -> stored.revealed
+            CardPeelPreference.Corrupted -> false
+            CardPeelPreference.Missing -> null
+        }
+
+    /**
+     * Persists only the committed Covered/Revealed terminal state for the scoped card and reports
+     * whether the commit was verified by reading back the stored value.
+     */
+    fun setCardPeelRevealed(
+        ledgerId: String,
+        accountId: String,
+        revealed: Boolean,
+    ): Boolean = false
+
+    /**
      * Reduced-motion user preference (default off). Combined with the platform animation-scale
      * signal by [FeedbackPolicy]; buttons keep their static pressed state when active.
      */
@@ -169,6 +206,17 @@ enum class CardFaceCommitOutcome {
     Uncertain,
 }
 
+/** Decoded device-local peel preference; distinguishes a never-written key from corrupted storage. */
+sealed interface CardPeelPreference {
+    data object Missing : CardPeelPreference
+
+    data class Valid(
+        val revealed: Boolean,
+    ) : CardPeelPreference
+
+    data object Corrupted : CardPeelPreference
+}
+
 /**
  * Shared commit/rollback state machine for card-face preference helpers. [writeStored] writes the
  * encoded value (or removes the key when null) and returns whether the storage operation reported
@@ -216,6 +264,41 @@ fun cardFaceScopedPreferenceKey(
     accountId: String,
 ): String = CARD_FACE_SCOPED_KEY_PREFIX + stableCardFaceKeyHash(ledgerId) + "_" + stableCardFaceKeyHash(accountId)
 
+/** Prefix for ledger- and account-scoped committed peel-film state in the device-local store. */
+const val CARD_PEEL_SCOPED_KEY_PREFIX: String = "card_peel_scoped_v1_"
+
+/** Stored token for a committed revealed card peel. */
+const val CARD_PEEL_STORED_REVEALED: String = "revealed"
+
+/** Stored token for a committed covered card peel. */
+const val CARD_PEEL_STORED_COVERED: String = "covered"
+
+/**
+ * Deterministic device-local preference key for one `(ledgerId, accountId)` peel terminal state.
+ * Its isolated prefix and salted hashes keep it collision-free with card faces and inside the
+ * 80-character key limit of `java.util.prefs.Preferences`.
+ */
+fun cardPeelScopedPreferenceKey(
+    ledgerId: String,
+    accountId: String,
+): String =
+    CARD_PEEL_SCOPED_KEY_PREFIX +
+        stableCardFaceKeyHash("peel-ledger:$ledgerId") +
+        "_" +
+        stableCardFaceKeyHash("peel-account:$accountId")
+
+/** Encodes only the two committed terminal states; no intermediate progress is ever stored. */
+fun encodeCardPeelStored(revealed: Boolean): String = if (revealed) CARD_PEEL_STORED_REVEALED else CARD_PEEL_STORED_COVERED
+
+/** Decodes a stored terminal token without collapsing missing keys and corrupted values. */
+fun decodeCardPeelStored(stored: String?): CardPeelPreference =
+    when (stored) {
+        null -> CardPeelPreference.Missing
+        CARD_PEEL_STORED_REVEALED -> CardPeelPreference.Valid(true)
+        CARD_PEEL_STORED_COVERED -> CardPeelPreference.Valid(false)
+        else -> CardPeelPreference.Corrupted
+    }
+
 /**
  * The process-local default: no disk, no platform. The desktop root and every test keep it, so their
  * appearance stays "follow the system / no masking" without wiring anything.
@@ -243,6 +326,7 @@ class InMemoryAppearancePreferences(
     private var mountainAppearanceEncoded: String? by mutableStateOf(null)
     private val scopedCardFaces = mutableStateMapOf<String, String>()
     private var ambientModeValue: AmbientMode by mutableStateOf(ambientMode)
+    private val scopedCardPeel = mutableStateMapOf<String, Boolean>()
 
     override fun appearance(): AppearanceMode = appearanceMode
 
@@ -333,6 +417,26 @@ class InMemoryAppearancePreferences(
             scopedCardFaces[key] = encoded
         }
         return scopedCardFaces[key] == encoded
+    }
+
+    override fun cardPeelPreference(
+        ledgerId: String,
+        accountId: String,
+    ): CardPeelPreference {
+        if (ledgerId.isBlank() || accountId.isBlank()) return CardPeelPreference.Missing
+        val stored = scopedCardPeel[cardPeelScopedPreferenceKey(ledgerId, accountId)] ?: return CardPeelPreference.Missing
+        return CardPeelPreference.Valid(stored)
+    }
+
+    override fun setCardPeelRevealed(
+        ledgerId: String,
+        accountId: String,
+        revealed: Boolean,
+    ): Boolean {
+        if (ledgerId.isBlank() || accountId.isBlank()) return false
+        val key = cardPeelScopedPreferenceKey(ledgerId, accountId)
+        scopedCardPeel[key] = revealed
+        return scopedCardPeel[key] == revealed
     }
 }
 

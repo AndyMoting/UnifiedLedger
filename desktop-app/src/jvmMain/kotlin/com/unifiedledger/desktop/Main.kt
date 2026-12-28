@@ -234,7 +234,6 @@ import com.unifiedledger.ui.openGenerationForSelection
 import com.unifiedledger.ui.openStableStorageLedger
 import com.unifiedledger.ui.shell.LocalAccountCardImageStore
 import com.unifiedledger.ui.shell.LocalCardTiltProvider
-import com.unifiedledger.ui.shell.UnavailableCardTiltProvider
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import java.awt.KeyEventDispatcher
@@ -410,6 +409,7 @@ internal fun DesktopRoot(
     val appearancePreferences = remember { DesktopAppearancePreferences.forUser() }
     val cardFaceImageStore = remember { DesktopCardFaceImageStore() }
     Window(onCloseRequest = onExit, title = "UnifiedLedger Desktop") {
+        val windowFocusProvider = rememberDesktopWindowFocusTiltProvider(window)
         val appearanceMode = appearancePreferences.appearance()
         val darkTheme = isDarkAppearance(appearanceMode)
         val windowFocused = LocalWindowInfo.current.isWindowFocused
@@ -431,7 +431,7 @@ internal fun DesktopRoot(
             LocalAppearancePreferences provides appearancePreferences,
             LocalAppearanceMode provides appearanceMode,
             LocalAccountCardImageStore provides cardFaceImageStore,
-            LocalCardTiltProvider provides UnavailableCardTiltProvider,
+            LocalCardTiltProvider provides windowFocusProvider,
         ) {
             val ledger = controller.ledger
             when {

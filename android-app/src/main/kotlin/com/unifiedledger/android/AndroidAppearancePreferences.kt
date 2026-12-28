@@ -11,10 +11,15 @@ import com.unifiedledger.ui.AppearanceMode
 import com.unifiedledger.ui.AppearancePreferences
 import com.unifiedledger.ui.CARD_FACE_LEGACY_KEY_PREFIX
 import com.unifiedledger.ui.CARD_FACE_SCOPED_KEY_PREFIX
+import com.unifiedledger.ui.CARD_PEEL_SCOPED_KEY_PREFIX
 import com.unifiedledger.ui.CardFaceCommitOutcome
+import com.unifiedledger.ui.CardPeelPreference
 import com.unifiedledger.ui.UiStylePreset
 import com.unifiedledger.ui.cardFaceScopedPreferenceKey
+import com.unifiedledger.ui.cardPeelScopedPreferenceKey
 import com.unifiedledger.ui.commitCardFacePreference
+import com.unifiedledger.ui.decodeCardPeelStored
+import com.unifiedledger.ui.encodeCardPeelStored
 import com.unifiedledger.ui.resolveUnifiedTheme
 
 /**
@@ -30,11 +35,13 @@ import com.unifiedledger.ui.resolveUnifiedTheme
  * Fail-closed: an unknown or missing stored value resolves to the documented default (follow the system
  * / no masking) instead of guessing. 2026-12-11 界面修订（计划 D14）：玻璃档位不再是设置项。
  */
-class AndroidAppearancePreferences(
-    context: Context,
+class AndroidAppearancePreferences internal constructor(
+    private val store: SharedPreferences,
 ) : AppearancePreferences {
-    private val store: SharedPreferences =
-        context.applicationContext.getSharedPreferences(STORE_NAME, Context.MODE_PRIVATE)
+    constructor(context: Context) : this(
+        context.applicationContext.getSharedPreferences(STORE_NAME, Context.MODE_PRIVATE),
+    )
+
     private var appearanceMode: AppearanceMode by mutableStateOf(readAppearanceMode(store.getString(KEY_APPEARANCE, null)))
     private var masked: Boolean by mutableStateOf(store.getBoolean(KEY_AMOUNT_MASKED, false))
     private var stylePresetValue: UiStylePreset by mutableStateOf(
@@ -61,6 +68,15 @@ class AndroidAppearancePreferences(
             store.all.forEach { (key, value) ->
                 if (key.startsWith(CARD_FACE_SCOPED_KEY_PREFIX) && value is String) {
                     put(key, value)
+                }
+            }
+        }
+    private val scopedCardPeel =
+        mutableStateMapOf<String, CardPeelPreference>().apply {
+            store.all.keys.forEach { key ->
+                if (key.startsWith(CARD_PEEL_SCOPED_KEY_PREFIX)) {
+                    val decoded = readCardPeelPreference(key)
+                    if (decoded != CardPeelPreference.Missing) put(key, decoded)
                 }
             }
         }
@@ -174,6 +190,79 @@ class AndroidAppearancePreferences(
         encoded: String?,
     ): Boolean = commitAccountCardFace(ledgerId, accountId, encoded) == CardFaceCommitOutcome.ConfirmedSuccess
 
+    override fun cardPeelPreference(
+        ledgerId: String,
+        accountId: String,
+    ): CardPeelPreference {
+        if (ledgerId.isBlank() || accountId.isBlank()) return CardPeelPreference.Missing
+        return scopedCardPeel[cardPeelScopedPreferenceKey(ledgerId, accountId)] ?: CardPeelPreference.Missing
+    }
+
+    override fun setCardPeelRevealed(
+        ledgerId: String,
+        accountId: String,
+        revealed: Boolean,
+    ): Boolean {
+        if (ledgerId.isBlank() || accountId.isBlank()) return false
+        val key = cardPeelScopedPreferenceKey(ledgerId, accountId)
+        if (!commitCardPeelVerified(key, encodeCardPeelStored(revealed))) return false
+        scopedCardPeel[key] = CardPeelPreference.Valid(revealed)
+        return true
+    }
+
+    /**
+     * Reads one stored peel token, treating a wrong-typed stored value as
+     * [CardPeelPreference.Corrupted] because real [SharedPreferences.getString] throws
+     * [ClassCastException] for non-string values.
+     */
+    private fun readCardPeelPreference(key: String): CardPeelPreference =
+        try {
+            decodeCardPeelStored(store.getString(key, null))
+        } catch (wrongType: ClassCastException) {
+            CardPeelPreference.Corrupted
+        }
+
+    /** Reads a stored string or `null` for absent/wrong-typed values without aborting verified writes. */
+    private fun readStoredStringOrNull(key: String): String? =
+        try {
+            store.getString(key, null)
+        } catch (wrongType: ClassCastException) {
+            null
+        }
+
+    /**
+     * Verified peel commit that can recover a wrong-typed corrupted value: commits a valid String
+     * token over whatever is stored and verifies the read-back. A failed attempt restores the
+     * previous String value; a corrupted non-string value is never deleted (which would turn
+     * Corrupted into Missing) and is instead replaced by a verified Covered token when possible.
+     */
+    private fun commitCardPeelVerified(
+        key: String,
+        encoded: String,
+    ): Boolean {
+        val previous = readCardPeelPreference(key)
+        val committed =
+            runCatching {
+                store.edit().putString(key, encoded).commit() && readStoredStringOrNull(key) == encoded
+            }.getOrDefault(false)
+        if (committed) return true
+        runCatching {
+            when (previous) {
+                is CardPeelPreference.Valid -> {
+                    val previousEncoded = encodeCardPeelStored(previous.revealed)
+                    store.edit().putString(key, previousEncoded).commit() &&
+                        readStoredStringOrNull(key) == previousEncoded
+                }
+                CardPeelPreference.Corrupted -> {
+                    val covered = encodeCardPeelStored(false)
+                    store.edit().putString(key, covered).commit() && readStoredStringOrNull(key) == covered
+                }
+                CardPeelPreference.Missing -> store.edit().remove(key).commit() && readStoredStringOrNull(key) == null
+            }
+        }
+        return false
+    }
+
     /** Synchronous commit + authoritative read-back verification, including rollback. */
     private fun commitVerified(
         key: String,
@@ -181,7 +270,7 @@ class AndroidAppearancePreferences(
     ): CardFaceCommitOutcome =
         commitCardFacePreference(
             encoded = encoded,
-            readStored = { store.getString(key, null) },
+            readStored = { readStoredStringOrNull(key) },
             writeStored = { next ->
                 val editor = store.edit()
                 if (next == null) editor.remove(key) else editor.putString(key, next)

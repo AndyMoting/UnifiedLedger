@@ -248,4 +248,52 @@ class AppearancePreferencesTest {
         assertEquals(AppearanceMode.Dark, restored.appearance(), "ambient writes must not change appearance")
         assertTrue(restored.amountMasked(), "ambient writes must not change the privacy mask")
     }
+
+    @Test
+    fun ledgerScopedCardPeelPreferencesRoundTripIndependentlyAndAreSnapshotObservable() {
+        val preferences = InMemoryAppearancePreferences()
+        assertNull(preferences.cardPeelRevealed("ledger-a", "acc-1"))
+        assertEquals(CardPeelPreference.Missing, preferences.cardPeelPreference("ledger-a", "acc-1"))
+        var peelReads = 0
+        Snapshot.observe(readObserver = { peelReads++ }) { preferences.cardPeelRevealed("ledger-a", "acc-1") }
+        assertTrue(preferences.setCardPeelRevealed("ledger-a", "acc-1", false))
+        assertTrue(preferences.setCardPeelRevealed("ledger-a", "acc-2", true))
+        assertTrue(preferences.setCardPeelRevealed("ledger-b", "acc-1", true))
+        assertTrue(peelReads > 0)
+        assertEquals(false, preferences.cardPeelRevealed("ledger-a", "acc-1"))
+        assertEquals(true, preferences.cardPeelRevealed("ledger-a", "acc-2"))
+        assertEquals(true, preferences.cardPeelRevealed("ledger-b", "acc-1"))
+        assertEquals(CardPeelPreference.Valid(false), preferences.cardPeelPreference("ledger-a", "acc-1"))
+        assertEquals(CardPeelPreference.Valid(true), preferences.cardPeelPreference("ledger-a", "acc-2"))
+        assertNull(preferences.cardPeelRevealed("ledger-b", "acc-2"))
+        assertEquals(CardPeelPreference.Missing, preferences.cardPeelPreference("ledger-b", "acc-2"))
+        assertNull(preferences.accountCardFace("ledger-a", "acc-1"))
+        assertFalse(preferences.amountMasked())
+        assertTrue(preferences.setCardPeelRevealed("ledger-a", "acc-1", true))
+        assertTrue(preferences.cardPeelRevealed("ledger-a", "acc-1") == true)
+        assertEquals(true, preferences.cardPeelRevealed("ledger-a", "acc-2"))
+    }
+
+    @Test
+    fun cardPeelWritesFailClosedForBlankScopesAndUseAnIsolatedKeyPrefix() {
+        val preferences = InMemoryAppearancePreferences()
+        assertFalse(preferences.setCardPeelRevealed("", "acc-1", false))
+        assertFalse(preferences.setCardPeelRevealed("ledger-a", "", false))
+        assertFalse(preferences.setCardPeelRevealed("   ", "acc-1", false))
+        assertNull(preferences.cardPeelRevealed("", "acc-1"))
+        assertNull(preferences.cardPeelRevealed("ledger-a", ""))
+        assertEquals(CardPeelPreference.Missing, preferences.cardPeelPreference("", "acc-1"))
+        assertEquals(CardPeelPreference.Missing, preferences.cardPeelPreference("ledger-a", ""))
+        assertTrue(preferences.setCardPeelRevealed("ledger-a", "acc-1", false))
+        assertEquals(false, preferences.cardPeelRevealed("ledger-a", "acc-1"))
+        val key = cardPeelScopedPreferenceKey("ledger-a", "acc-1")
+        assertTrue(key.startsWith(CARD_PEEL_SCOPED_KEY_PREFIX))
+        assertFalse(key.startsWith(CARD_FACE_SCOPED_KEY_PREFIX))
+        assertTrue(key.length <= 80)
+        assertEquals(CardPeelPreference.Valid(true), decodeCardPeelStored(encodeCardPeelStored(true)))
+        assertEquals(CardPeelPreference.Valid(false), decodeCardPeelStored(encodeCardPeelStored(false)))
+        assertEquals(CardPeelPreference.Missing, decodeCardPeelStored(null))
+        assertEquals(CardPeelPreference.Corrupted, decodeCardPeelStored("legacy-or-invalid"))
+        assertEquals(CardPeelPreference.Corrupted, decodeCardPeelStored(""))
+    }
 }

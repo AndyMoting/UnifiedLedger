@@ -32,14 +32,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.ui.LocalAmountMask
+import com.unifiedledger.ui.LocalAppearancePreferences
+import com.unifiedledger.ui.LocalFeedbackPolicy
 import com.unifiedledger.ui.LocalUiStylePreset
+import com.unifiedledger.ui.rememberPlatformSoundFeedback
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -149,6 +155,38 @@ fun DarkAssetsTabScreen(
     }
     val activeAccountId = reconciledDeckState.activeAccountId
     val activeWalletAccount = walletAccounts.firstOrNull { it.account.accountId == activeAccountId }
+    val amountMasked = LocalAmountMask.current
+    val appearancePreferences = LocalAppearancePreferences.current
+    val feedbackPolicy = LocalFeedbackPolicy.current
+    val hapticFeedback = LocalHapticFeedback.current
+    val playSound = rememberPlatformSoundFeedback()
+    val peel =
+        remember(appearancePreferences, effectiveLedgerId, activeAccountId, ledgerGenerationKey) {
+            CardPeelController(
+                preferences = appearancePreferences,
+                ledgerId = effectiveLedgerId,
+                accountId = activeAccountId,
+                globalMasked = amountMasked,
+                reducedMotion = feedbackPolicy.reducedMotionActive,
+                feedbackPolicy = feedbackPolicy,
+                onHaptic = { hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress) },
+                onSound = playSound,
+            )
+        }
+    peel.updateEnvironment(
+        globalMasked = amountMasked,
+        reducedMotion = feedbackPolicy.reducedMotionActive,
+    )
+    peel.updateFeedback(
+        policy = feedbackPolicy,
+        onHaptic = { hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress) },
+        onSound = playSound,
+    )
+    CardPeelHostLifecycle(peel)
+    LaunchedEffect(peel, amountMasked, feedbackPolicy.reducedMotionActive) {
+        peel.refreshEnvironment()
+    }
+    CardPeelSettlingDriver(peel)
     val recentController = remember(readGateway) { DarkAssetRecentActivityController(readGateway) }
     LaunchedEffect(readGateway, ledgerScope, activeAccountId, dataVersion, currentSnapshot) {
         val accountId = activeAccountId ?: return@LaunchedEffect
@@ -297,6 +335,7 @@ fun DarkAssetsTabScreen(
                     onSelectAccount = onSelectAccount,
                     activeAccountId = activeAccountId,
                     recentState = recentState,
+                    peel = peel,
                     onSelectDeckAccount = { accountId ->
                         deckState = walletDeckSelectAccount(reconciledDeckState, accountId)
                     },
@@ -331,6 +370,7 @@ private fun DarkAssetsLoaded(
     onSelectAccount: (DarkAssetAccountItem) -> Unit = {},
     activeAccountId: AccountId? = null,
     recentState: RecentActivityState = RecentActivityState.Loading,
+    peel: CardPeelController,
     onSelectDeckAccount: (AccountId) -> Unit = {},
     onRetryRecent: () -> Unit = {},
     onOpenTransaction: (TransactionId) -> Unit = {},
@@ -342,6 +382,7 @@ private fun DarkAssetsLoaded(
 ) {
     val colors = DarkLedgerTheme.colors
     val hostTiltModality = LocalCardTiltModality.current
+    val peelPresentation = cardPeelPresentation(peel.state, globalMasked = LocalAmountMask.current)
     val walletAccounts = darkWalletCardAccounts(data)
     val activeWalletAccount = walletAccounts.firstOrNull { it.account.accountId == activeAccountId }
     var showAccountManager by remember { mutableStateOf(false) }
@@ -480,6 +521,7 @@ private fun DarkAssetsLoaded(
                                 if (target != null) darkOpenAssetAccountFlow(target, onSelectAccount)
                             },
                             availableHeightDp = availableDeckHeightDp,
+                            peel = peel,
                         )
                     }
                 }
@@ -492,6 +534,7 @@ private fun DarkAssetsLoaded(
                         onOpenTransaction = onOpenTransaction,
                         onRetry = onRetryRecent,
                         onViewAll = { darkOpenAssetAccountFlow(activeWalletAccount.account, onSelectAccount) },
+                        privacyHidden = peelPresentation.masksRecentActivity,
                     )
                 }
             }

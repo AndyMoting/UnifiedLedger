@@ -9,10 +9,15 @@ import com.unifiedledger.ui.AppearanceMode
 import com.unifiedledger.ui.AppearancePreferences
 import com.unifiedledger.ui.CARD_FACE_LEGACY_KEY_PREFIX
 import com.unifiedledger.ui.CARD_FACE_SCOPED_KEY_PREFIX
+import com.unifiedledger.ui.CARD_PEEL_SCOPED_KEY_PREFIX
 import com.unifiedledger.ui.CardFaceCommitOutcome
+import com.unifiedledger.ui.CardPeelPreference
 import com.unifiedledger.ui.UiStylePreset
 import com.unifiedledger.ui.cardFaceScopedPreferenceKey
+import com.unifiedledger.ui.cardPeelScopedPreferenceKey
 import com.unifiedledger.ui.commitCardFacePreference
+import com.unifiedledger.ui.decodeCardPeelStored
+import com.unifiedledger.ui.encodeCardPeelStored
 import com.unifiedledger.ui.resolveUnifiedTheme
 import java.util.prefs.Preferences
 
@@ -61,15 +66,30 @@ class DesktopAppearancePreferences(
     )
     private val cardFaces = mutableStateMapOf<String, String>()
     private val scopedCardFaces = mutableStateMapOf<String, String>()
+    private val scopedCardPeel = mutableStateMapOf<String, CardPeelPreference>()
+    private var peelKeysLoadFailed: Boolean = false
 
     init {
-        runCatching {
-            store.keys().forEach { key ->
-                val value = store.get(key, null) ?: return@forEach
+        val keys =
+            runCatching { store.keys() }.getOrElse {
+                peelKeysLoadFailed = true
+                null
+            }
+        if (keys != null) {
+            keys.forEach { key ->
                 if (key.startsWith(CARD_FACE_LEGACY_KEY_PREFIX)) {
+                    val value = runCatching { store.get(key, null) }.getOrNull() ?: return@forEach
                     cardFaces[key.removePrefix(CARD_FACE_LEGACY_KEY_PREFIX)] = value
                 } else if (key.startsWith(CARD_FACE_SCOPED_KEY_PREFIX)) {
+                    val value = runCatching { store.get(key, null) }.getOrNull() ?: return@forEach
                     scopedCardFaces[key] = value
+                } else if (key.startsWith(CARD_PEEL_SCOPED_KEY_PREFIX)) {
+                    val decoded =
+                        runCatching {
+                            val value = store.get(key, null)
+                            if (value == null) CardPeelPreference.Corrupted else decodeCardPeelStored(value)
+                        }.getOrElse { CardPeelPreference.Corrupted }
+                    if (decoded != CardPeelPreference.Missing) scopedCardPeel[key] = decoded
                 }
             }
         }
@@ -186,6 +206,27 @@ class DesktopAppearancePreferences(
         accountId: String,
         encoded: String?,
     ): Boolean = commitAccountCardFace(ledgerId, accountId, encoded) == CardFaceCommitOutcome.ConfirmedSuccess
+
+    override fun cardPeelPreference(
+        ledgerId: String,
+        accountId: String,
+    ): CardPeelPreference {
+        if (ledgerId.isBlank() || accountId.isBlank()) return CardPeelPreference.Missing
+        val key = cardPeelScopedPreferenceKey(ledgerId, accountId)
+        return scopedCardPeel[key] ?: if (peelKeysLoadFailed) CardPeelPreference.Corrupted else CardPeelPreference.Missing
+    }
+
+    override fun setCardPeelRevealed(
+        ledgerId: String,
+        accountId: String,
+        revealed: Boolean,
+    ): Boolean {
+        if (ledgerId.isBlank() || accountId.isBlank()) return false
+        val key = cardPeelScopedPreferenceKey(ledgerId, accountId)
+        if (commitVerified(key, encodeCardPeelStored(revealed)) != CardFaceCommitOutcome.ConfirmedSuccess) return false
+        scopedCardPeel[key] = CardPeelPreference.Valid(revealed)
+        return true
+    }
 
     private fun persist(write: () -> Unit) {
         runCatching {
