@@ -45,7 +45,28 @@ private const val COMPLETION_WAIT_MILLIS = 60_000L
 
 /** Bounded scroll budgets for the top/bottom trips and the stationary walk. */
 private const val SCROLL_REVEAL_ATTEMPTS = 240
-private const val WALK_SCAN_LIMIT = 800
+private const val WALK_SCAN_LIMIT = 1200
+
+/**
+ * Injected drag pacing: 8 move steps with a 12 ms real sleep each (~96 ms drag), then 3 stationary
+ * moves spaced 40 ms apart (~120 ms zero-velocity dwell) before release so `VelocityTracker` sees
+ * no fling.
+ */
+private const val GESTURE_MOVE_STEPS = 8
+private const val GESTURE_MOVE_SLEEP_MILLIS = 12L
+private const val GESTURE_DWELL_MOVES = 3
+private const val GESTURE_DWELL_SLEEP_MILLIS = 40L
+
+/**
+ * Pending-walk drag strides as a fraction of the scroll viewport height. Even with only two tall
+ * rows visible, 0.28 is under one row height, so each forward step keeps at least one row of
+ * overlap; a jump halves the forward stride down to [WALK_MIN_FORWARD_STRIDE] and clean overlaps
+ * restore it gently. Backtracking uses the smaller 0.18 stride.
+ */
+private const val WALK_FORWARD_STRIDE = 0.28f
+private const val WALK_BACKTRACK_STRIDE = 0.18f
+private const val WALK_MIN_FORWARD_STRIDE = 0.12f
+private const val WALK_STRIDE_RECOVERY_STEP = 0.02f
 
 /** Steps in each forward or backward leg of the initial pending-header sweep. */
 private const val INITIAL_SWEEP_STEPS = 8
@@ -277,9 +298,14 @@ class ImportReviewPagingInstrumentedTest {
     }
 
     /**
-     * One drag gesture over the scroll container's bounds, injected directly so it never calls
-     * `ui.settle()` (whose 180s budget exceeds the sweep deadline). The caller handles cache
-     * refresh and a bounded pause; this helper only injects and releases the gesture.
+     * One real-time drag gesture over the scroll container's bounds, injected directly so it never
+     * calls `ui.settle()` (whose 180s budget exceeds the sweep deadline). Every event stamps
+     * `SystemClock.uptimeMillis()` at injection time: 8 move steps paced by 12 ms real sleeps
+     * (~96 ms drag), then 3 stationary moves spaced 40 ms apart (~120 ms zero-velocity dwell) before
+     * releasing at `(x, finish)`. The monotonic timestamps plus the dwell keep `VelocityTracker`
+     * fling velocity near zero, so the list advances by the requested fraction instead of jumping
+     * past the visible rows. The caller handles cache refresh and a bounded pause; this helper only
+     * injects and releases the gesture.
      */
     private fun inputScrollGesture(
         ui: AndroidScaleUi,
@@ -294,48 +320,45 @@ class ImportReviewPagingInstrumentedTest {
         val center = bounds.centerY().toFloat()
         val start = center + (if (forward) distance / 2 else -distance / 2)
         val finish = center - (if (forward) distance / 2 else -distance / 2)
-        val down = SystemClock.uptimeMillis()
         val x = bounds.centerX().toFloat()
+        var downTime = 0L
         var pressed = false
         var released = false
-        try {
-            for (step in 0..12) {
-                val action = if (step == 0) MotionEvent.ACTION_DOWN else MotionEvent.ACTION_MOVE
-                val event =
-                    MotionEvent.obtain(down, down + step * 15, action, x, start + (finish - start) * step / 12, 0).apply {
-                        source = InputDevice.SOURCE_TOUCHSCREEN
-                    }
-                val injected =
-                    try {
-                        automation.injectInputEvent(event, true)
-                    } finally {
-                        event.recycle()
-                    }
-                if (!injected) return pressed
-                pressed = true
-            }
-            val up =
-                MotionEvent.obtain(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, finish, 0).apply {
+
+        fun inject(
+            action: Int,
+            y: Float,
+        ): Boolean {
+            val eventTime = SystemClock.uptimeMillis()
+            if (action == MotionEvent.ACTION_DOWN) downTime = eventTime
+            val event =
+                MotionEvent.obtain(downTime, eventTime, action, x, y, 0).apply {
                     source = InputDevice.SOURCE_TOUCHSCREEN
                 }
-            released =
-                try {
-                    automation.injectInputEvent(up, true)
-                } finally {
-                    up.recycle()
+            return try {
+                automation.injectInputEvent(event, true)
+            } finally {
+                event.recycle()
+            }
+        }
+        try {
+            if (!inject(MotionEvent.ACTION_DOWN, start)) return false
+            pressed = true
+            for (step in 1..GESTURE_MOVE_STEPS) {
+                SystemClock.sleep(GESTURE_MOVE_SLEEP_MILLIS)
+                if (!inject(MotionEvent.ACTION_MOVE, start + (finish - start) * step / GESTURE_MOVE_STEPS)) {
+                    return false
                 }
+            }
+            repeat(GESTURE_DWELL_MOVES) {
+                SystemClock.sleep(GESTURE_DWELL_SLEEP_MILLIS)
+                if (!inject(MotionEvent.ACTION_MOVE, finish)) return false
+            }
+            released = inject(MotionEvent.ACTION_UP, finish)
             return released
         } finally {
             if (pressed && !released) {
-                val up =
-                    MotionEvent.obtain(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, finish, 0).apply {
-                        source = InputDevice.SOURCE_TOUCHSCREEN
-                    }
-                try {
-                    runCatching { automation.injectInputEvent(up, true) }
-                } finally {
-                    up.recycle()
-                }
+                runCatching { inject(MotionEvent.ACTION_UP, finish) }
             }
         }
     }
@@ -393,11 +416,14 @@ class ImportReviewPagingInstrumentedTest {
     /**
      * Walks the static pending list top-down in small strides, merging each visible window into the
      * collected sequence by its unique contiguous overlap (amounts are unique per fixture, so the
-     * overlap length is unambiguous). Forward steps inject a 0.55-viewport non-settling gesture
-     * and fall back to the scroll container's own semantic action only when the gesture is refused;
-     * a window with no row already seen means the scroll jumped over a gap, so it backtracks with a
-     * 0.35-viewport backward gesture instead of accepting an incomplete traversal. The walk is bounded
-     * by [timeoutMillis] and [WALK_SCAN_LIMIT].
+     * overlap length is unambiguous). Forward steps inject a 0.28-viewport non-settling gesture
+     * (less than one row height even when only two rows fit the viewport, so a step always overlaps)
+     * and fall back to the scroll container's own semantic action only when the gesture is refused.
+     * A window with no row already seen, or one whose overlap is ambiguous, means the scroll jumped
+     * over a gap: the walk halves its forward stride down to a floor of 0.12 viewports and backtracks
+     * with a 0.18-viewport backward gesture instead of accepting an incomplete traversal; clean
+     * overlaps that append new rows restore the forward stride by 0.02 viewports up to 0.28. The
+     * walk is bounded by [timeoutMillis] and [WALK_SCAN_LIMIT].
      */
     private fun walkPreviewRows(
         ui: AndroidScaleUi,
@@ -410,6 +436,7 @@ class ImportReviewPagingInstrumentedTest {
         var stationary = 0
         var retries = 0
         var scans = 0
+        var forwardStride = WALK_FORWARD_STRIDE
         val deadline = SystemClock.elapsedRealtime() + timeoutMillis
         runCatching { ui.resetAutomationCache() }
         while (collected.size < targetRows &&
@@ -427,7 +454,7 @@ class ImportReviewPagingInstrumentedTest {
                     )
                 }
                 runCatching { ui.resetAutomationCache() }
-                walkForwardStep(ui)
+                walkForwardStep(ui, forwardStride)
                 continue
             }
             if (collected.isEmpty()) {
@@ -439,6 +466,7 @@ class ImportReviewPagingInstrumentedTest {
                         "traversal window jumped past the collected prefix " +
                             "(collected=${collected.size} window=${window.take(5)}..${window.takeLast(5)})"
                     }
+                    forwardStride = maxOf(WALK_MIN_FORWARD_STRIDE, forwardStride / 2f)
                     walkBacktrackStep(ui)
                     continue
                 }
@@ -451,11 +479,15 @@ class ImportReviewPagingInstrumentedTest {
                     val appended = window.drop(matches.single())
                     collected.addAll(appended)
                     seen.addAll(appended)
+                    if (appended.isNotEmpty()) {
+                        forwardStride = minOf(WALK_FORWARD_STRIDE, forwardStride + WALK_STRIDE_RECOVERY_STEP)
+                    }
                 } else {
                     val reason = if (matches.isEmpty()) "traversal window did not overlap" else "ambiguous traversal window"
                     check(++retries <= 8) {
                         "$reason (collected=${collected.size} window=${window.take(5)}..${window.takeLast(5)})"
                     }
+                    forwardStride = maxOf(WALK_MIN_FORWARD_STRIDE, forwardStride / 2f)
                     walkBacktrackStep(ui)
                     continue
                 }
@@ -468,7 +500,7 @@ class ImportReviewPagingInstrumentedTest {
             if (stationary >= 10) {
                 error("pending walk stalled at ${collected.size}/$targetRows rows without reaching the last expected row")
             }
-            walkForwardStep(ui)
+            walkForwardStep(ui, forwardStride)
         }
         if (collected.size < targetRows) {
             val expired = SystemClock.elapsedRealtime() >= deadline
@@ -482,16 +514,25 @@ class ImportReviewPagingInstrumentedTest {
         return collected
     }
 
-    /** One forward traversal step: a 0.55-viewport drag, with semantic scroll only as fallback. */
-    private fun walkForwardStep(ui: AndroidScaleUi) {
-        val moved = inputScrollGesture(ui, forward = true, fraction = 0.55f)
+    /**
+     * One forward traversal step: a 0.28-viewport drag by default (or the walk's adapted stride),
+     * with the container's semantic forward scroll only as a fallback when the gesture is refused.
+     */
+    private fun walkForwardStep(
+        ui: AndroidScaleUi,
+        fraction: Float = WALK_FORWARD_STRIDE,
+    ) {
+        val moved = inputScrollGesture(ui, forward = true, fraction = fraction)
         if (!moved) semanticScrollBatch(ui, forward = true, steps = 1, settleAfter = false)
         SystemClock.sleep(80)
     }
 
-    /** Backtracks a jumped-over gap with a short non-settling backward drag (semantic as fallback). */
+    /**
+     * Backtracks a jumped-over gap with a short 0.18-viewport non-settling backward drag, falling
+     * back to the container's semantic backward scroll only when the gesture is refused.
+     */
     private fun walkBacktrackStep(ui: AndroidScaleUi) {
-        val moved = inputScrollGesture(ui, forward = false, fraction = 0.35f)
+        val moved = inputScrollGesture(ui, forward = false, fraction = WALK_BACKTRACK_STRIDE)
         if (!moved) semanticScrollBatch(ui, forward = false, steps = 1, settleAfter = false)
         SystemClock.sleep(80)
     }
