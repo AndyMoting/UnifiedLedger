@@ -33,8 +33,8 @@ private const val IMPORT_SUBPAGE_MARKER = "选择账单文件导入"
  */
 private const val IMPORT_SUBPAGE_TOP_MARKER = "选择账单格式后挑选文件"
 
-/** A pending candidate row's exact amount text (`importCandidateAmountText`). */
-private val AMOUNT_TEXT_REGEX = Regex("^[0-9]+\\.[0-9]{2} CNY$")
+/** A pending candidate row's signed amount text (`formatDarkPreviewSignedAmount` over `importCandidateAmountText`). */
+private val AMOUNT_TEXT_REGEX = Regex("^[+-]?[0-9]+\\.[0-9]{2} CNY$")
 
 /**
  * The bound on one page read's visible effect. The footer click issues one asynchronous keyset
@@ -45,7 +45,7 @@ private const val COMPLETION_WAIT_MILLIS = 60_000L
 
 /** Bounded scroll budgets for the top/bottom trips and the stationary walk. */
 private const val SCROLL_REVEAL_ATTEMPTS = 240
-private const val WALK_SCAN_LIMIT = 4000
+private const val WALK_SCAN_LIMIT = 800
 
 /** Steps in each forward or backward leg of the initial pending-header sweep. */
 private const val INITIAL_SWEEP_STEPS = 8
@@ -389,6 +389,112 @@ class ImportReviewPagingInstrumentedTest {
                 "visibleHead=${visibleAmounts(ui).take(3)}",
         )
     }
+
+    /**
+     * Walks the static pending list top-down in small strides, merging each visible window into the
+     * collected sequence by its unique contiguous overlap (amounts are unique per fixture, so the
+     * overlap length is unambiguous). Forward steps prefer the scroll container's own semantic
+     * action (one IPC, about a viewport per step) and fall back to a 0.78-viewport gesture; a window
+     * with no row already seen means the scroll jumped over a gap, so it backtracks with a
+     * 0.35-viewport backward gesture instead of accepting an incomplete traversal. The walk is bounded
+     * by [timeoutMillis] and [WALK_SCAN_LIMIT].
+     */
+    private fun walkPreviewRows(
+        ui: AndroidScaleUi,
+        targetRows: Int,
+        timeoutMillis: Long = 480_000L,
+    ): List<String> {
+        val collected = ArrayList<String>()
+        val seen = HashSet<String>()
+        var previousWindow = emptyList<String>()
+        var stationary = 0
+        var retries = 0
+        var scans = 0
+        val deadline = SystemClock.elapsedRealtime() + timeoutMillis
+        runCatching { ui.resetAutomationCache() }
+        while (collected.size < targetRows &&
+            scans < WALK_SCAN_LIMIT &&
+            SystemClock.elapsedRealtime() < deadline
+        ) {
+            scans++
+            val window = visibleAmounts(ui)
+            if (window.isEmpty()) {
+                stationary++
+                if (stationary >= 10) {
+                    error(
+                        "pending walk stalled at ${collected.size}/$targetRows rows: " +
+                            "empty amount window on $stationary consecutive scans",
+                    )
+                }
+                runCatching { ui.resetAutomationCache() }
+                walkForwardStep(ui)
+                continue
+            }
+            if (collected.isEmpty()) {
+                collected.addAll(window)
+                seen.addAll(window)
+            } else if (window != previousWindow) {
+                if (window.none { it in seen }) {
+                    check(++retries <= 8) {
+                        "traversal window jumped past the collected prefix " +
+                            "(collected=${collected.size} window=${window.take(5)}..${window.takeLast(5)})"
+                    }
+                    walkBacktrackStep(ui)
+                    continue
+                }
+                val maxK = minOf(window.size, collected.size)
+                val matches =
+                    (1..maxK).filter { k ->
+                        collected.subList(collected.size - k, collected.size) == window.subList(0, k)
+                    }
+                if (matches.size == 1) {
+                    val appended = window.drop(matches.single())
+                    collected.addAll(appended)
+                    seen.addAll(appended)
+                } else {
+                    val reason = if (matches.isEmpty()) "traversal window did not overlap" else "ambiguous traversal window"
+                    check(++retries <= 8) {
+                        "$reason (collected=${collected.size} window=${window.take(5)}..${window.takeLast(5)})"
+                    }
+                    walkBacktrackStep(ui)
+                    continue
+                }
+            }
+            retries = 0
+            stationary = if (window == previousWindow) stationary + 1 else 0
+            if (window == previousWindow) runCatching { ui.resetAutomationCache() }
+            previousWindow = window
+            if (collected.size >= targetRows) break
+            if (stationary >= 10) {
+                error("pending walk stalled at ${collected.size}/$targetRows rows without reaching the last expected row")
+            }
+            walkForwardStep(ui)
+        }
+        if (collected.size < targetRows) {
+            val expired = SystemClock.elapsedRealtime() >= deadline
+            error(
+                "pending walk " +
+                    (if (expired) "exceeded ${timeoutMillis}ms" else "hit the $WALK_SCAN_LIMIT scan limit") +
+                    " at ${collected.size}/$targetRows rows after $scans scans; " +
+                    "window=${previousWindow.take(5)}..${previousWindow.takeLast(5)}",
+            )
+        }
+        return collected
+    }
+
+    /** One forward traversal step: semantic scroll first (one IPC), then a 0.78-viewport drag. */
+    private fun walkForwardStep(ui: AndroidScaleUi) {
+        val moved = semanticScrollBatch(ui, forward = true, steps = 1, settleAfter = false)
+        if (!moved) inputScrollGesture(ui, forward = true, fraction = 0.78f)
+        SystemClock.sleep(80)
+    }
+
+    /** Backtracks a jumped-over gap with a short non-settling backward drag (semantic as fallback). */
+    private fun walkBacktrackStep(ui: AndroidScaleUi) {
+        val moved = inputScrollGesture(ui, forward = false, fraction = 0.35f)
+        if (!moved) semanticScrollBatch(ui, forward = false, steps = 1, settleAfter = false)
+        SystemClock.sleep(80)
+    }
 }
 
 /** Every visible candidate amount in visual top-to-bottom order. */
@@ -407,59 +513,8 @@ private fun visibleAmounts(ui: AndroidScaleUi): List<String> {
 }
 
 /**
- * Walks the static pending list top-down in small strides, merging each visible window into the
- * collected sequence by its unique contiguous overlap (amounts are unique per fixture, so the
- * overlap length is unambiguous).
+ * The rendered amount of one exact minor-unit value in the dark preview's signed format — the
+ * fixture's direction token is out, so every candidate amount carries a leading `-`; integer
+ * arithmetic only, an amount never passes through a floating-point type.
  */
-private fun walkPreviewRows(
-    ui: AndroidScaleUi,
-    targetRows: Int,
-): List<String> {
-    val collected = ArrayList<String>()
-    var previousWindow = emptyList<String>()
-    var stationary = 0
-    var retries = 0
-    var scans = 0
-    while (collected.size < targetRows && scans++ < WALK_SCAN_LIMIT) {
-        runCatching { ui.resetAutomationCache() }
-        val window = visibleAmounts(ui)
-        if (window.isEmpty()) {
-            ui.scroll(forward = true, fraction = 0.3f)
-            continue
-        }
-        if (collected.isEmpty()) {
-            collected.addAll(window)
-        } else if (window != previousWindow) {
-            val maxK = minOf(window.size, collected.size)
-            val matches =
-                (1..maxK).filter { k ->
-                    collected.subList(collected.size - k, collected.size) == window.subList(0, k)
-                }
-            if (matches.size == 1) {
-                collected.addAll(window.drop(matches.single()))
-            } else {
-                val reason = if (matches.isEmpty()) "traversal window did not overlap" else "ambiguous traversal window"
-                check(++retries <= 8) {
-                    "$reason (collected=${collected.size} window=${window.take(5)}..${window.takeLast(5)})"
-                }
-                ui.scroll(forward = false, fraction = 0.3f)
-                continue
-            }
-        }
-        retries = 0
-        stationary = if (window == previousWindow) stationary + 1 else 0
-        previousWindow = window
-        if (collected.size >= targetRows) break
-        if (stationary >= 10) {
-            error("pending walk stalled at ${collected.size}/$targetRows rows without reaching the last expected row")
-        }
-        ui.scroll(forward = true, fraction = 0.5f)
-    }
-    return collected
-}
-
-/**
- * The rendered amount of one exact minor-unit value: integer arithmetic only — an amount never
- * passes through a floating-point type.
- */
-private fun renderedAmount(amountMinor: Long): String = (amountMinor / 100).toString() + "." + (amountMinor % 100).toString().padStart(2, '0') + " CNY"
+private fun renderedAmount(amountMinor: Long): String = "-" + (amountMinor / 100).toString() + "." + (amountMinor % 100).toString().padStart(2, '0') + " CNY"

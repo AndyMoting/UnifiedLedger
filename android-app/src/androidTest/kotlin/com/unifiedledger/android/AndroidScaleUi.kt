@@ -561,6 +561,8 @@ internal class AndroidScaleUi(
                         val visibleHeight = minOf(nodeBounds.bottom, rootBounds.bottom) - maxOf(nodeBounds.top, rootBounds.top)
                         visibleWidth > 0 && visibleHeight > 0
                     }
+                }.filter { node ->
+                    !node.isEditable && bounds(node).height() > 100
                 }
         val vertical =
             visible.filter { node ->
