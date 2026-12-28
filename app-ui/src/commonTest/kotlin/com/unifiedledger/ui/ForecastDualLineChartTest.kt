@@ -15,6 +15,7 @@ import com.unifiedledger.ui.shell.forecastChartAccessibilityText
 import com.unifiedledger.ui.shell.forecastChartNearestPointIndex
 import com.unifiedledger.ui.shell.forecastChartNormalizedY
 import com.unifiedledger.ui.shell.forecastChartYDomain
+import com.unifiedledger.ui.shell.forecastExclusionReasonLabel
 import com.unifiedledger.ui.shell.forecastPendingReviewSummaryText
 import com.unifiedledger.ui.shell.forecastPointAccessibilityText
 import com.unifiedledger.ui.shell.forecastPointIncludedItems
@@ -142,6 +143,29 @@ class ForecastDualLineChartTest {
     }
 
     @Test
+    fun outOfAccountScopeReasonHasItsOwnLabelAndNeverEntersPendingReview() {
+        assertEquals("账户不在预测范围", forecastExclusionReasonLabel(ForecastExclusionReason.OUTSIDE_ACCOUNT_SCOPE))
+        val outOfScope =
+            ForecastExcludedItem(
+                item = sourceItem("b-overdue", status = ForecastItemStatus.OVERDUE_UNCONFIRMED).copy(accountId = "b"),
+                reason = ForecastExclusionReason.OUTSIDE_ACCOUNT_SCOPE,
+            )
+        val ready = sampleReady().copy(hasUpcomingItems = false, excludedItems = listOf(outOfScope))
+        assertTrue(ready.pendingReviewItems.isEmpty())
+        assertEquals(
+            "",
+            forecastPendingReviewSummaryText(ready.pendingReviewItems, masked = false, showConservative = true, showExpected = true),
+        )
+        assertEquals(
+            FORECAST_CHART_EMPTY_TEXT,
+            forecastChartAccessibilityText(ready, masked = false, showConservative = true, showExpected = true),
+        )
+        val hidden = forecastChartAccessibilityText(ready, masked = true, showConservative = true, showExpected = true)
+        assertEquals(FORECAST_CHART_HIDDEN_ACCESSIBILITY_TEXT, hidden)
+        assertFalse(hidden.contains("逾期"))
+    }
+
+    @Test
     fun pendingReviewSummaryIsVisibleAndMaskedWhenPrivacyIsOn() {
         val overdue = excludedItem("overdue-1", amountMinor = 12_345L)
         val summary = forecastPendingReviewSummaryText(listOf(overdue), masked = false, showConservative = true, showExpected = true)
@@ -220,6 +244,7 @@ class ForecastDualLineChartTest {
         ForecastSourceItem(
             occurrenceKey = key,
             planId = "plan-$key",
+            accountId = "a",
             date = date,
             amountMinor = 1_000L,
             currencyCode = "CNY",
@@ -239,6 +264,7 @@ class ForecastDualLineChartTest {
                 ForecastSourceItem(
                     occurrenceKey = key,
                     planId = "plan-$key",
+                    accountId = "a",
                     date = date,
                     amountMinor = amountMinor,
                     currencyCode = "CNY",

@@ -157,6 +157,7 @@ internal fun forecastChartAmountText(amountMinor: Long): String = "$amountMinor 
 /** Human wording for one inclusion/exclusion reason in the point detail readout. */
 internal fun forecastExclusionReasonLabel(reason: ForecastExclusionReason): String =
     when (reason) {
+        ForecastExclusionReason.OUTSIDE_ACCOUNT_SCOPE -> "账户不在预测范围"
         ForecastExclusionReason.ALREADY_LINKED_CONFIRMED -> "已入账匹配"
         ForecastExclusionReason.CANCELLED -> "已取消"
         ForecastExclusionReason.SKIPPED -> "已跳过"

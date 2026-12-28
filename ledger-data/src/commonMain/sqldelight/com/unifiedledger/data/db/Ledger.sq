@@ -17020,7 +17020,8 @@ LEFT JOIN (
 WHERE account.ledger_id = :ledger_id
 ORDER BY account.account_id;
 
--- Recurring bill occurrences with the plan name, the occurrence's pinned plan revision terms and
+-- Recurring bill occurrences with the plan name, the occurrence's pinned plan revision terms,
+-- the plan's current payment-account attribution (the account auto-post/draft will debit) and
 -- the active formal link (if any). ESTIMATED rows carry no exact amount; the reader skips them
 -- because an exact forecast amount is required.
 p806CashflowForecastOpenOccurrences:
@@ -17034,6 +17035,7 @@ SELECT
   revision.fixed_amount_minor,
   revision.currency_code,
   revision.currency_precision,
+  current_revision.payment_account_id AS payment_account_id,
   revision.note,
   revision.paused,
   category.kind AS category_kind,
@@ -17046,6 +17048,10 @@ JOIN recurring_bill_plan_revision AS revision
   ON revision.ledger_id = occurrence.ledger_id
  AND revision.plan_id = occurrence.plan_id
  AND revision.revision = occurrence.plan_revision
+JOIN recurring_bill_plan_revision AS current_revision
+  ON current_revision.ledger_id = plan.ledger_id
+ AND current_revision.plan_id = plan.plan_id
+ AND current_revision.revision = plan.current_revision
 LEFT JOIN catalog_category AS category
   ON category.ledger_id = revision.ledger_id
  AND category.category_id = revision.category_id

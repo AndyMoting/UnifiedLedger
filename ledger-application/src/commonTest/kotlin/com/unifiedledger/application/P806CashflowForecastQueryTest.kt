@@ -49,10 +49,12 @@ class P806CashflowForecastQueryTest {
         selectedForExpected: Boolean = false,
         currency: String = "CNY",
         linkedTransactionId: String? = null,
+        accountId: String = "asset-cash",
     ): ForecastSourceItem =
         ForecastSourceItem(
             occurrenceKey = key,
             planId = "plan-$key",
+            accountId = accountId,
             date = date,
             amountMinor = amount,
             currencyCode = currency,
@@ -252,6 +254,157 @@ class P806CashflowForecastQueryTest {
     }
 
     @Test
+    fun singleAccountScopeExcludesOtherAccountsFutureExpenseAndIsOrderIndependent() {
+        val accounts =
+            listOf(
+                assetBalance("asset-a", 1_000L),
+                assetBalance("asset-b", 500L),
+            )
+        val occurrences =
+            listOf(
+                sourceItem(
+                    key = "b-fixed-300",
+                    date = LocalDate(2026, 11, 20),
+                    amount = 300L,
+                    accountId = "asset-b",
+                ),
+            )
+        val port = CountingForecastPort(snapshot(accounts = accounts, occurrences = occurrences))
+        val query = P806CashflowForecastQuery(port, ledgerId, authority(), CountingClock(now))
+
+        val aOnly =
+            assertIs<P806SnapshotResult.Success<P806CashflowForecastView>>(
+                query.query(cny, selectedAccountIds = setOf(AccountId("asset-a"))),
+            ).snapshot.results.single()
+        assertEquals(1_000L, aOnly.startingBalanceMinor)
+        assertEquals(1_000L, aOnly.endConservativeMinor)
+        assertEquals(1_000L, aOnly.endExpectedMinor)
+        assertEquals(listOf("asset-a"), aOnly.includedAccountIds)
+        assertTrue(aOnly.includedItems.isEmpty())
+        assertEquals("b-fixed-300", aOnly.excludedItems.single().occurrenceKey)
+        assertEquals(ForecastExclusionReason.OUTSIDE_ACCOUNT_SCOPE, aOnly.excludedItems.single().reason)
+        assertTrue(aOnly.pendingReviewItems.isEmpty())
+
+        val bOnly =
+            assertIs<P806SnapshotResult.Success<P806CashflowForecastView>>(
+                query.query(cny, selectedAccountIds = setOf(AccountId("asset-b"))),
+            ).snapshot.results.single()
+        assertEquals(500L, bOnly.startingBalanceMinor)
+        assertEquals(200L, bOnly.endConservativeMinor)
+        assertEquals(200L, bOnly.endExpectedMinor)
+        assertEquals(listOf("asset-b"), bOnly.includedAccountIds)
+        assertEquals(listOf("b-fixed-300"), bOnly.includedItems.map { it.occurrenceKey })
+
+        val all =
+            assertIs<P806SnapshotResult.Success<P806CashflowForecastView>>(
+                query.query(cny),
+            ).snapshot.results.single()
+        assertEquals(1_500L, all.startingBalanceMinor)
+        assertEquals(1_200L, all.endConservativeMinor)
+        assertEquals(1_200L, all.endExpectedMinor)
+        assertEquals(listOf("asset-a", "asset-b"), all.includedAccountIds)
+        assertEquals(listOf("b-fixed-300"), all.includedItems.map { it.occurrenceKey })
+        assertTrue(all.excludedItems.isEmpty())
+
+        port.forecastAnswer = {
+            P806SnapshotResult.Success(
+                snapshot(accounts = accounts.reversed(), occurrences = occurrences.reversed()),
+            )
+        }
+        val reversed =
+            assertIs<P806SnapshotResult.Success<P806CashflowForecastView>>(
+                query.query(cny),
+            ).snapshot.results.single()
+        assertEquals(all, reversed)
+        assertEquals(0, port.otherReadCalls)
+    }
+
+    @Test
+    fun outOfScopeOverdueItemIsNotPendingReviewAndReportsOutsideAccountScope() {
+        val port =
+            CountingForecastPort(
+                snapshot(
+                    accounts = listOf(assetBalance("asset-a", 1_000L), assetBalance("asset-b", 500L)),
+                    occurrences =
+                        listOf(
+                            sourceItem(
+                                key = "b-overdue",
+                                date = LocalDate(2026, 11, 10),
+                                amount = 100L,
+                                status = ForecastItemStatus.OVERDUE_UNCONFIRMED,
+                                accountId = "asset-b",
+                            ),
+                            sourceItem(
+                                key = "a-overdue",
+                                date = LocalDate(2026, 11, 10),
+                                amount = 80L,
+                                status = ForecastItemStatus.OVERDUE_UNCONFIRMED,
+                                accountId = "asset-a",
+                            ),
+                        ),
+                ),
+            )
+        val query = P806CashflowForecastQuery(port, ledgerId, authority(), CountingClock(now))
+        val aOnly =
+            assertIs<P806SnapshotResult.Success<P806CashflowForecastView>>(
+                query.query(cny, selectedAccountIds = setOf(AccountId("asset-a"))),
+            ).snapshot.results.single()
+        assertEquals(1_000L, aOnly.endConservativeMinor)
+        assertEquals(listOf("a-overdue"), aOnly.pendingReviewItems.map { it.occurrenceKey })
+        val aReasons = aOnly.excludedItems.associate { item -> item.occurrenceKey to item.reason }
+        assertEquals(ForecastExclusionReason.OVERDUE_PENDING_CONFIRMATION, aReasons["a-overdue"])
+        assertEquals(ForecastExclusionReason.OUTSIDE_ACCOUNT_SCOPE, aReasons["b-overdue"])
+        assertTrue(aOnly.pendingReviewItems.none { item -> item.occurrenceKey == "b-overdue" })
+
+        val all =
+            assertIs<P806SnapshotResult.Success<P806CashflowForecastView>>(
+                query.query(cny),
+            ).snapshot.results.single()
+        assertEquals(1_500L, all.endConservativeMinor)
+        assertEquals(setOf("a-overdue", "b-overdue"), all.pendingReviewItems.map { it.occurrenceKey }.toSet())
+        assertEquals(0, port.otherReadCalls)
+    }
+
+    @Test
+    fun settledOccurrenceExitsAndActualPaymentLowersStartingBalance() {
+        val port =
+            CountingForecastPort(
+                snapshot(
+                    accounts = listOf(assetBalance("asset-cash", 700L)),
+                    occurrences =
+                        listOf(
+                            sourceItem(
+                                key = "fixed-300",
+                                date = LocalDate(2026, 11, 20),
+                                amount = 300L,
+                            ),
+                            sourceItem(
+                                key = "income-200",
+                                date = LocalDate(2026, 11, 21),
+                                amount = 200L,
+                                kind = ForecastItemKind.EXPECTED_INCOME,
+                                selectedForExpected = true,
+                            ),
+                        ),
+                    links = listOf(P806ForecastFormalLink("fixed-300", "tx-settle")),
+                ),
+            )
+        val query = P806CashflowForecastQuery(port, ledgerId, authority(), CountingClock(now))
+        val ready =
+            assertIs<P806SnapshotResult.Success<P806CashflowForecastView>>(
+                query.query(cny, selectedAccountIds = setOf(AccountId("asset-cash"))),
+            ).snapshot.results.single()
+        assertEquals(700L, ready.startingBalanceMinor)
+        assertEquals(700L, ready.endConservativeMinor)
+        assertEquals(900L, ready.endExpectedMinor)
+        assertEquals(listOf("income-200"), ready.includedItems.map { it.occurrenceKey })
+        val excluded = ready.excludedItems.single()
+        assertEquals("fixed-300", excluded.occurrenceKey)
+        assertEquals(ForecastExclusionReason.ALREADY_LINKED_CONFIRMED, excluded.reason)
+        assertEquals("tx-settle", excluded.linkedTransactionId)
+    }
+
+    @Test
     fun duplicateOrInvalidSnapshotsAreRejectedAsInvalidState() {
         val duplicates =
             CountingForecastPort(
@@ -293,6 +446,17 @@ class P806CashflowForecastQueryTest {
             (query.query(cny) as P806SnapshotResult.Failed).failure,
         )
 
+        val blankAccount =
+            snapshot(
+                accounts = listOf(assetBalance("asset-cash", 1_000L)),
+                occurrences = listOf(sourceItem("blank-account", accountId = "   ")),
+            )
+        duplicates.forecastAnswer = { P806SnapshotResult.Success(blankAccount) }
+        assertEquals(
+            P806SnapshotFailure.InvalidState,
+            (query.query(cny) as P806SnapshotResult.Failed).failure,
+        )
+
         val duplicateLink =
             snapshot(
                 accounts = listOf(assetBalance("asset-cash", 1_000L)),
@@ -328,7 +492,7 @@ class P806CashflowForecastQueryTest {
             (query.query(cny) as P806SnapshotResult.Failed).failure,
         )
 
-        assertTrue(duplicates.forecastRequests.size >= 6)
+        assertTrue(duplicates.forecastRequests.size >= 7)
         assertEquals(0, duplicates.otherReadCalls)
     }
 

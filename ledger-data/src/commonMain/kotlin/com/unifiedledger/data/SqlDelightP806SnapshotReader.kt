@@ -689,10 +689,15 @@ internal class SqlDelightP806SnapshotReader(
                         else -> throw P806InvalidProjection("forecast occurrence stage is unknown")
                     }
                 val link = linksByOccurrence[row.occurrence_key]
+                val paymentAccountId = row.payment_account_id
+                if (paymentAccountId.isBlank()) {
+                    throw P806InvalidProjection("forecast occurrence has no payment account attribution")
+                }
                 items.add(
                     ForecastSourceItem(
                         occurrenceKey = row.occurrence_key,
                         planId = row.plan_id,
+                        accountId = paymentAccountId,
                         date = scheduledDate,
                         amountMinor = fixedAmount,
                         currencyCode = row.currency_code,
