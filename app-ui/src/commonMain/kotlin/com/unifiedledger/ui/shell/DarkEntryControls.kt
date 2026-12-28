@@ -40,6 +40,7 @@ internal fun DarkEntryActionText(
     enabled: Boolean,
     onClick: () -> Unit,
     destructive: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
     val colors = DarkLedgerTheme.colors
     val shape = RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius)
@@ -50,6 +51,7 @@ internal fun DarkEntryActionText(
             else -> colors.accentText
         }
     MochiSurface(
+        modifier = modifier,
         shape = shape,
         color = if (destructive) colors.signalSoft else colors.surface2,
         contentColor = contentColor,

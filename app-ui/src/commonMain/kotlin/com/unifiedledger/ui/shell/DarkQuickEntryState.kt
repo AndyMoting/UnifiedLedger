@@ -93,6 +93,12 @@ internal data class DarkQuickEntrySelection(
     val destinationAccountId: String?,
 )
 
+internal data class DarkQuickEntryPrefillBlockers(
+    val sourceAccountBlocked: Boolean = false,
+    val destinationAccountBlocked: Boolean = false,
+    val categoryBlocked: Boolean = false,
+)
+
 /**
  * Notice for a selection that stayed unset because the caller's explicit prefill account is not
  * selectable for [kind]. A manual account choice or an available prefill produces no notice.
@@ -179,6 +185,7 @@ internal fun darkQuickEntryRevalidateSelection(
     sourceAccountId: String?,
     destinationAccountId: String?,
     prefillAccountId: AccountId? = null,
+    prefillBlockers: DarkQuickEntryPrefillBlockers = DarkQuickEntryPrefillBlockers(),
 ): DarkQuickEntrySelection {
     val accounts = darkQuickEntryAccounts(options, kind)
     val selectedSource = sourceAccountId?.takeIf { id -> accounts.any { it.accountId.value == id } }
@@ -186,17 +193,21 @@ internal fun darkQuickEntryRevalidateSelection(
     val source =
         selectedSource
             ?: prefilledSource
-            ?: if (prefillAccountId == null) accounts.firstOrNull()?.accountId?.value else null
+            ?: if (prefillAccountId == null && !prefillBlockers.sourceAccountBlocked) {
+                accounts.firstOrNull()?.accountId?.value
+            } else {
+                null
+            }
     val destinationFallback =
         accounts.firstOrNull { it.accountId.value != source }?.accountId?.value
             ?: accounts.firstOrNull()?.accountId?.value
     val destination =
         destinationAccountId?.takeIf { id -> accounts.any { it.accountId.value == id } }
-            ?: if (source == null) null else destinationFallback
+            ?: if (source == null || prefillBlockers.destinationAccountBlocked) null else destinationFallback
     val categories = darkQuickEntryActiveCategories(options, kind)
     val category =
         selectedCategoryId?.takeIf { id -> categories.any { it.categoryId.value == id } }
-            ?: categories.firstOrNull()?.categoryId?.value
+            ?: if (prefillBlockers.categoryBlocked) null else categories.firstOrNull()?.categoryId?.value
     return DarkQuickEntrySelection(
         categoryId = category,
         sourceAccountId = source,

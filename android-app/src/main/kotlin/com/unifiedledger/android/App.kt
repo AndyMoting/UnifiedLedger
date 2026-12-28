@@ -88,6 +88,7 @@ import com.unifiedledger.application.QueryMerchantMonthlyAccumulation
 import com.unifiedledger.application.QuerySearchPage
 import com.unifiedledger.application.QueryTagMerchantFilterPage
 import com.unifiedledger.application.QueryWidgetMonthlySnapshot
+import com.unifiedledger.application.QuickEntryOneTapCoordinator
 import com.unifiedledger.application.RefundReceiptFormalFactory
 import com.unifiedledger.application.ReplaceConfirmedImportRoute
 import com.unifiedledger.application.ReplaceImportCandidateRoute
@@ -156,6 +157,7 @@ import com.unifiedledger.data.SqlDelightManualRefundReceiptStore
 import com.unifiedledger.data.SqlDelightMonthlyContributionReadAdapter
 import com.unifiedledger.data.SqlDelightP408ReconciliationStore
 import com.unifiedledger.data.SqlDelightP801AccountReconciliationReadAdapter
+import com.unifiedledger.data.SqlDelightQuickEntryTemplateAdapter
 import com.unifiedledger.data.SqlDelightSearchReadAdapter
 import com.unifiedledger.data.SqlDelightTagMerchantFilterReadAdapter
 import com.unifiedledger.data.createAndroidLedgerDatabase
@@ -881,10 +883,12 @@ internal class AndroidRestoreUseCases(
  * `41.sqm` guard edge is the one a v41 backup must pass, so admitting it keeps that backup
  * restorable through its own migration instead of a typed rejection. The D-376 batch-1 v43
  * readable-fields slice extends it to include 42, the immediately preceding version whose
- * `42.sqm` edge a v42 backup must pass. The set remains a spec-recognised EXPLICIT set, never
+ * `42.sqm` edge a v42 backup must pass. The B12 v44 quick-entry-template slice extends it to
+ * include 43, the immediately preceding version whose `43.sqm` edge a v43 backup must pass.
+ * The set remains a spec-recognised EXPLICIT set, never
  * automatically derived.
  */
-internal val RESTORE_SUPPORTED_SOURCE_VERSIONS: Set<Long> = setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L, 41L, 42L)
+internal val RESTORE_SUPPORTED_SOURCE_VERSIONS: Set<Long> = setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L, 41L, 42L, 43L)
 
 /**
  * The product's fixed single-ledger identity. F-8: ONE constant, used both by [buildLedgerGraph]
@@ -1261,6 +1265,23 @@ internal fun buildLedgerGraph(
     val incomeResolver = ResolveManualIncomeCommitStatus(readAdapter)
     val incomeSubmission = ExecuteManualIncomeSubmission(executeIncomeSave, incomeTracker, incomeResolver)
 
+    // B12 quick entry templates: the durable template store and the one-tap journal coordinator.
+    val quickEntryTemplateStore = SqlDelightQuickEntryTemplateAdapter(database)
+    val quickEntryTemplateIdGenerator = UuidV7Generator(::secureRandomBytes)
+    val quickEntryIntentIdGenerator = UuidV7Generator(::secureRandomBytes)
+    val quickEntryRequestIdGenerator = UuidV7Generator(::secureRandomBytes)
+    val quickEntryOneTap =
+        QuickEntryOneTapCoordinator(
+            templates = quickEntryTemplateStore,
+            confirmedExpense = executeConfirmed,
+            confirmedIncome = executeConfirmedIncome,
+            resolveExpense = resolver,
+            resolveIncome = incomeResolver,
+            clock = ledgerClock,
+            nextIntentId = { quickEntryIntentIdGenerator.next() },
+            nextRequestId = { RequestId(quickEntryRequestIdGenerator.next()) },
+        )
+
     // P7-02.B transfer product chain: its own tracker/port/id sources (no shared consumption),
     // a transfer admission wrapper (V-2) and its own snapshot-aware resolver. The delegate reads
     // the current catalog inside the write transaction, exactly like the expense/income delegates.
@@ -1604,6 +1625,10 @@ internal fun buildLedgerGraph(
             counterpartyCommands = counterpartyCommands,
             // P7-02.D: the manual pin preference surface.
             entryPreferences = entryPreferenceStore,
+            // B12 quick entry templates and the one-tap intent journal.
+            quickEntryTemplates = quickEntryTemplateStore,
+            quickEntryOneTap = quickEntryOneTap,
+            quickEntryTemplateIdSource = { quickEntryTemplateIdGenerator.next() },
             // P7-01.D: management reads the same session and refreshes it after every command.
             catalogSnapshot = { snapshotQuery.query(ledgerId) },
             executeCatalogCommand = catalogCommands,

@@ -117,6 +117,7 @@ internal fun darkQuickEntrySelectKindAction(
     draftState: DarkQuickEntryDraftState,
     message: MutableState<String?>,
     writeBusy: Boolean,
+    prefillBlockers: DarkQuickEntryPrefillBlockers = DarkQuickEntryPrefillBlockers(),
 ): (DarkEntryKind) -> Unit =
     { next ->
         val previous = draftState.kind
@@ -148,6 +149,7 @@ internal fun darkQuickEntrySelectKindAction(
                     sourceAccountId = draftState.sourceAccountId,
                     destinationAccountId = cleared.destinationAccountId,
                     prefillAccountId = prefillAccountId,
+                    prefillBlockers = prefillBlockers,
                 )
             draftState.selectedCategoryId = selection.categoryId
             draftState.sourceAccountId = selection.sourceAccountId

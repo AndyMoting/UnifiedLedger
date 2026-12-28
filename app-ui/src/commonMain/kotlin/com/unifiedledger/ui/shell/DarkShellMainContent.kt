@@ -465,6 +465,7 @@ internal fun DarkLedgerShellScaffold(
                 DarkLedgerShellMainContent(
                     selectedTab = selectedTab,
                     tabContent = tabContent,
+                    entryGateway = entryGateway,
                     readGateway = readGateway,
                     catalogGateway = catalogGateway,
                     insightsGateway = insightsGateway,
@@ -503,6 +504,8 @@ internal fun DarkLedgerShellScaffold(
                     onSelectAccount = { account -> onSelectedAccountChange(account) },
                     onOpenLendingPositions = { remaining6.showLendingPositions = true },
                     onOpenMine = openMine,
+                    onOpenQuickEntryPrefill = remaining6Wiring.openPrefillQuickEntry,
+                    onQuickEntryTemplateCommitted = remaining6Wiring.quickEntryTemplateCommitted,
                     onOpenQuickEntry = {
                         if (!remaining6Wiring.effectiveShellBusyState.blocksDock) {
                             remaining6.clearQuickEntryPrefill()
@@ -660,6 +663,7 @@ private fun DarkShellOverlaysSection(
         entryPrefillOriginalTransactionId = remaining6.quickEntryPrefillOriginalTransactionId?.let(::TransactionId),
         entryPrefillCounterpartyId = remaining6.quickEntryPrefillCounterpartyId?.let(::CounterpartyId),
         entryPrefillAccountId = remaining6.quickEntryPrefillAccountId?.let(::AccountId),
+        entryPrefill = remaining6.quickEntryPrefill,
         dataVersion = dataVersion,
         selectedAccount = selectedAccount,
         readGateway = readGateway,
@@ -762,6 +766,7 @@ private fun DarkShellOverlaysSection(
 internal fun DarkLedgerShellMainContent(
     selectedTab: DarkShellTab,
     tabContent: (@Composable (DarkShellTab) -> Unit)?,
+    entryGateway: DarkEntryGateway? = null,
     readGateway: DarkLedgerReadGateway?,
     catalogGateway: DarkCatalogGateway?,
     insightsGateway: DarkInsightsGateway?,
@@ -792,6 +797,8 @@ internal fun DarkLedgerShellMainContent(
     onSelectAccount: (DarkAssetAccountItem) -> Unit,
     onOpenLendingPositions: () -> Unit,
     onOpenMine: () -> Unit,
+    onOpenQuickEntryPrefill: ((DarkQuickEntryPrefill) -> Unit)? = null,
+    onQuickEntryTemplateCommitted: () -> Unit = {},
     onOpenQuickEntry: () -> Unit = {},
     onInsightsBackHandlerChanged: ((() -> Boolean)?) -> Unit,
     onLedgerNestedBackHandlerChange: ((() -> Boolean)?) -> Unit = {},
@@ -943,6 +950,9 @@ internal fun DarkLedgerShellMainContent(
                                     DarkShellTab.LEDGER ->
                                         DarkLedgerTabScreen(
                                             readGateway = readGateway,
+                                            entryGateway = entryGateway,
+                                            onOpenQuickEntryPrefill = onOpenQuickEntryPrefill,
+                                            onQuickEntryTemplateCommitted = onQuickEntryTemplateCommitted,
                                             dataVersion = dataVersion,
                                             ledgerId = activeLedgerId,
                                             ledgerGenerationKey = ledgerGenerationKey,

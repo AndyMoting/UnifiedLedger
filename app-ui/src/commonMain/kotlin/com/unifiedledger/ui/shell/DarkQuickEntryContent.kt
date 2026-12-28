@@ -2,6 +2,7 @@ package com.unifiedledger.ui.shell
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -10,14 +11,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.ManualRefundCandidate
+import com.unifiedledger.application.QuickEntryTemplateDraft
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.theme.DarkLedgerTheme
@@ -33,26 +38,32 @@ internal fun DarkQuickEntryContent(
     onActivityChange: (DarkQuickEntryActivityState) -> Unit = {},
     onBusyChanged: ((Boolean) -> Unit)? = null,
     creatingCounterpartyState: MutableState<Boolean> = remember { mutableStateOf(false) },
+    gateway: DarkEntryGateway? = null,
+    prefill: DarkQuickEntryPrefill? = null,
 ) {
     val scope = rememberCoroutineScope()
     val masked = LocalAppearancePreferences.current.amountMasked()
     val availableKinds = remember(options) { darkQuickEntryAvailableKinds(options) }
-    val resolvedInitialKind = if (initialKind in availableKinds) initialKind else availableKinds.first()
+    val prefillResolution = remember(options, prefill) { prefill?.let { darkResolveQuickEntryPrefill(it, options) } }
+    val prefillBlockers = darkQuickEntryPrefillBlockers(prefill, prefillResolution)
+    val resolvedInitialKind =
+        prefillResolution?.kind ?: if (initialKind in availableKinds) initialKind else availableKinds.first()
     val kindState = rememberSaveable(initialKind) { mutableStateOf(darkQuickEntryInitialKind(initialKind = resolvedInitialKind)) }
-    val expressionState = rememberSaveable { mutableStateOf("") }
-    val noteState = rememberSaveable { mutableStateOf("") }
-    val selectedCategoryIdState = rememberSaveable { mutableStateOf<String?>(null) }
+    val expressionState = rememberSaveable { mutableStateOf(prefillResolution?.amountText ?: "") }
+    val noteState = rememberSaveable { mutableStateOf(prefillResolution?.note ?: "") }
+    val selectedCategoryIdState = rememberSaveable { mutableStateOf(prefillResolution?.categoryId) }
     val sourceAccountIdState =
         rememberSaveable {
             mutableStateOf(
-                darkQuickEntryInitialSourceAccountId(
-                    options = options,
-                    kind = resolvedInitialKind,
-                    prefillAccountId = controller.prefillAccountId,
-                ),
+                prefillResolution?.sourceAccountId
+                    ?: darkQuickEntryInitialSourceAccountId(
+                        options = options,
+                        kind = resolvedInitialKind,
+                        prefillAccountId = controller.prefillAccountId,
+                    ),
             )
         }
-    val destinationAccountIdState = rememberSaveable { mutableStateOf<String?>(null) }
+    val destinationAccountIdState = rememberSaveable { mutableStateOf(prefillResolution?.destinationAccountId) }
     val selectedOriginalTransactionIdState = rememberSaveable { mutableStateOf(controller.prefillOriginalTransactionId?.value) }
     val selectedCounterpartyIdState = rememberSaveable { mutableStateOf(controller.prefillCounterpartyId?.value) }
     val selectedInterestCategoryIdState = rememberSaveable { mutableStateOf<String?>(null) }
@@ -76,7 +87,8 @@ internal fun DarkQuickEntryContent(
     val accountEditedState = rememberSaveable { mutableStateOf(false) }
     val counterpartyEditedState = rememberSaveable { mutableStateOf(false) }
     val associationEditedState = rememberSaveable { mutableStateOf(false) }
-    val message = remember { mutableStateOf<String?>(null) }
+    val message = remember { mutableStateOf(prefillResolution?.notice) }
+    var showSaveTemplate by remember { mutableStateOf(false) }
     val refundState =
         DarkRefundCandidateState(
             candidatesState = refundCandidatesState,
@@ -140,6 +152,11 @@ internal fun DarkQuickEntryContent(
     val draft = remember(draftState.expression) { DarkExpressionDraft(draftState.expression) }
     val categories = activeCategories(options, draftState.kind)
     val preview = controller.preview(draft)
+    val templateAmountInvalid =
+        draftState.expression.isNotBlank() &&
+            !(preview is DarkEntryAmountPreview.Valid && preview.money.minorUnits > 0L)
+    val templateAmountMinor =
+        if (!templateAmountInvalid && preview is DarkEntryAmountPreview.Valid) preview.money.minorUnits else null
     val interestPreview = controller.previewInterest(DarkExpressionDraft(draftState.interestText))
     val interestError =
         if (draftState.kind == DarkEntryKind.COLLECT) (interestPreview as? DarkEntryAmountPreview.Invalid)?.message else null
@@ -162,6 +179,7 @@ internal fun DarkQuickEntryContent(
         controller = controller,
         scope = scope,
         message = message,
+        prefillBlockers = prefillBlockers,
     )
 
     val createCounterparty =
@@ -194,6 +212,7 @@ internal fun DarkQuickEntryContent(
             draftState = draftState,
             message = message,
             writeBusy = writeBusy,
+            prefillBlockers = prefillBlockers,
         )
 
     DarkQuickEntryBody(
@@ -220,7 +239,31 @@ internal fun DarkQuickEntryContent(
         onKey = onKey,
         onSubmit = onSubmit,
         onSelectKind = onSelectKind,
+        onOpenSaveTemplate = { showSaveTemplate = true },
+        saveTemplateEnabled = gateway != null && !writeLocked && !controller.hasUnknownCommit,
+        amountPrefilled = prefillResolution?.amountText?.isNotBlank() == true,
     )
+    if (showSaveTemplate) {
+        DarkQuickEntrySaveTemplateDialog(
+            kind = draftState.kind,
+            options = options,
+            sourceAccountId = draftState.sourceAccountId,
+            destinationAccountId = draftState.destinationAccountId,
+            categoryId = draftState.selectedCategoryId,
+            amountMinor = templateAmountMinor,
+            amountInvalid = templateAmountInvalid,
+            note = draftState.note,
+            onDismiss = { showSaveTemplate = false },
+            onSave = { draft: QuickEntryTemplateDraft ->
+                gateway?.saveQuickEntryTemplate(draft)
+                    ?: DarkQuickEntryTemplateSaveOutcome.Unavailable("当前暂不支持模板记账")
+            },
+            onSaved = { saved ->
+                showSaveTemplate = false
+                message.value = "已存为模板「${saved.name}」"
+            },
+        )
+    }
 }
 
 @Composable
@@ -248,6 +291,9 @@ private fun DarkQuickEntryBody(
     onKey: (DarkExpressionKey) -> Unit,
     onSubmit: () -> Unit,
     onSelectKind: (DarkEntryKind) -> Unit,
+    onOpenSaveTemplate: () -> Unit,
+    saveTemplateEnabled: Boolean,
+    amountPrefilled: Boolean = false,
 ) {
     Column(modifier = modifier.padding(horizontal = 16.dp)) {
         DarkEntrySegmented(
@@ -255,6 +301,17 @@ private fun DarkQuickEntryBody(
             kinds = availableKinds,
             onSelect = onSelectKind,
         )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Spacer(Modifier.weight(1f))
+            DarkEntryActionText(
+                text = "存为模板",
+                enabled = saveTemplateEnabled,
+                onClick = onOpenSaveTemplate,
+            )
+        }
         Spacer(Modifier.height(8.dp))
         DarkQuickEntryKindSection(
             kind = draftState.kind,
@@ -385,6 +442,7 @@ private fun DarkQuickEntryBody(
                 !writeBusy &&
                     preview is DarkEntryAmountPreview.Valid &&
                     preview.money.minorUnits > 0L,
+            amountPrefilled = amountPrefilled,
         )
         Spacer(Modifier.height(6.dp))
     }
@@ -419,6 +477,7 @@ internal fun DarkQuickEntryDetailsSection(
     onSubmit: () -> Unit,
     submitting: Boolean,
     submitEnabled: Boolean,
+    amountPrefilled: Boolean = false,
 ) {
     val colors = DarkLedgerTheme.colors
     if (kind != DarkEntryKind.TRANSFER) {
@@ -471,6 +530,7 @@ internal fun DarkQuickEntryDetailsSection(
         enabled = canDismiss,
         caption = amountCaption,
         message = inlineMessage,
+        prefilledAmount = amountPrefilled,
     )
     Spacer(Modifier.height(6.dp))
     if (kind != DarkEntryKind.REFUND) {

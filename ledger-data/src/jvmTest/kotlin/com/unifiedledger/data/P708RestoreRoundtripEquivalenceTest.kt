@@ -72,6 +72,13 @@ import com.unifiedledger.application.P408EvidenceProjectionPort
 import com.unifiedledger.application.P408EvidenceResponsibility
 import com.unifiedledger.application.P408Matcher
 import com.unifiedledger.application.P408ReconciliationResult
+import com.unifiedledger.application.QuickEntryExecutionMode
+import com.unifiedledger.application.QuickEntryKind
+import com.unifiedledger.application.QuickEntryOneTapIntent
+import com.unifiedledger.application.QuickEntryOneTapIntentState
+import com.unifiedledger.application.QuickEntryOneTapReserveResult
+import com.unifiedledger.application.QuickEntryTemplateDraft
+import com.unifiedledger.application.QuickEntryTemplateSaveResult
 import com.unifiedledger.application.RequestId
 import com.unifiedledger.application.ResolveManualExpenseCommitStatus
 import com.unifiedledger.application.SPINE_NO_CHANGE_REASON_CODE
@@ -116,6 +123,8 @@ import kotlin.io.path.absolutePathString
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 
@@ -371,6 +380,9 @@ class P708RestoreRoundtripEquivalenceTest {
             "import_duplicate_review_receipt",
         )
 
+    /** B12 quick-entry template owners (43.sqm): one template and its durable one-tap intent. */
+    private val quickEntryTemplateTables = listOf("quick_entry_template", "quick_entry_one_tap_intent")
+
     /**
      * Every owner table the fixture writes, compared with `SELECT *` on the leg whose source and
      * snapshot are both at the current schema (v35). One list keeps the legs from drifting apart.
@@ -379,7 +391,7 @@ class P708RestoreRoundtripEquivalenceTest {
         preV34SurvivorTables + annotationOwnerTables + manualRequestTables + budgetOwnerTables +
             catalogOwnerTables + confirmedExpenseReceiptTables + preferenceAndCounterpartyTables + voidRestoreTables +
             importIntakeTables + importConfirmTables + mixedPaymentGroupTables + duplicateReviewTables +
-            reconciliationTables + noteUpdateReceiptTables
+            reconciliationTables + noteUpdateReceiptTables + quickEntryTemplateTables
 
     /**
      * The v34 and rollback owner set: everything in [currentSchemaOwnerTables] except the
@@ -659,7 +671,7 @@ class P708RestoreRoundtripEquivalenceTest {
      * outside the set BEFORE it migrates, so passing 41 with this exact set proves both halves of
      * the gate that the restore whitelist carries.
      */
-    private val v41SupportedSourceVersions = setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L, 41L, 42L)
+    private val v41SupportedSourceVersions = setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L, 41L, 42L, 43L)
 
     /**
      * The v41 projection of `import_source_record`: every column a genuine v41 file carries.
@@ -679,7 +691,7 @@ class P708RestoreRoundtripEquivalenceTest {
      * P7-08 08.D A04, the v41 leg — the newest conditional-admission ring of the restore whitelist.
      *
      * The legs above stop at v33/v34, and this class registers only those two rings. The schema has
-     * since reached v43 through the additive `41.sqm`/`42.sqm` edges, so the v41 ring needs the same evidence:
+     * since reached v44 through the additive `41.sqm`–`43.sqm` edges, so the v41 ring needs the same evidence:
      * a library that carries real rows must cross the edge with every owner intact and every row
      * value-identical. Unlike those legs — which reverse-engineer an older file from the fresh
      * schema — this one builds a GENUINE v41 file: the v1 baseline DDL and its rows
@@ -696,7 +708,7 @@ class P708RestoreRoundtripEquivalenceTest {
      * `41.sqm`'s two guards read.
      *
      * The supply chain is the real restore chain: `VACUUM INTO` the seeded file, run the same
-     * strict isolated migration the preflight runs (41 -> 43 through the `41.sqm`/`42.sqm` edges),
+     * strict isolated migration the preflight runs (41 -> 44 through the `41.sqm`–`43.sqm` edges),
      * then assert the migrated outcome,
      * the three post-migration validations of 06.C section 6.4 (foreign keys, integrity, domain),
      * the user-checkable owner counts of 06.D section 5.5 field 6 and one row count per seeded
@@ -730,11 +742,11 @@ class P708RestoreRoundtripEquivalenceTest {
                 }
                 // The strict path migrates the v41 file onto the current schema and stamps it.
                 assertEquals(
-                    StrictMigrationResult.Migrated(41L, 43L),
+                    StrictMigrationResult.Migrated(41L, 44L),
                     migrateIsolatedSnapshotStrictlyOn(isolated, 41L, v41SupportedSourceVersions),
-                    "the strict path must migrate the v41 snapshot onto the v43 schema through both edges",
+                    "the strict path must migrate the v41 snapshot onto the v44 schema through all additive edges",
                 )
-                assertEquals(43L, readAuthoritativeUserVersionOn(isolated), "the strict helper stamps the target version")
+                assertEquals(44L, readAuthoritativeUserVersionOn(isolated), "the strict helper stamps the target version")
                 // The edge's whole write surface is now present and nothing else moved: the guard
                 // count is 2 -> 4 (the UPDATE pair stays, the INSERT pair lands).
                 assertEquals(2L, sessionItemInsertGuardCountOn(isolated), "the v42 INSERT guard pair must land")
@@ -781,7 +793,7 @@ class P708RestoreRoundtripEquivalenceTest {
                     assertEquals(
                         tableCountsBefore.getValue(table),
                         countOn(isolated, "SELECT count(*) FROM $table"),
-                        "$table row count moved across the v41 -> v43 migration chain",
+                        "$table row count moved across the v41 -> v44 migration chain",
                     )
                 }
                 // The session row itself: the intake default is still 1 and the explicit v41
@@ -817,12 +829,146 @@ class P708RestoreRoundtripEquivalenceTest {
                     ),
                     "the additive readable columns stay NULL on a v41 row",
                 )
+                quickEntryTemplateTables.forEach { table ->
+                    assertEquals(
+                        0L,
+                        countOn(isolated, "SELECT count(*) FROM $table"),
+                        "$table must land empty on the v41 -> v44 chain",
+                    )
+                }
             }
             // Value-for-value, not merely counts: every seeded row of every seeded owner reads back
             // identical from the un-migrated source file and the migrated snapshot.
             assertValueIdentical(source.path, snapshot.path, v41OwnerTables) { table ->
                 if (table == "import_source_record") v41ImportSourceColumns else null
             }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * The genuine v43 ring: built through the real 1 -> 43 migration chain. v43 predates the B12
+     * 43.sqm edge, so neither quick-entry table exists in the source. The strict 43 -> 44 edge
+     * must create both tables empty and leave every seeded v43 owner row value-identical.
+     */
+    @Test
+    fun aV43LibraryMigratesStrictlyAndAddsEmptyQuickEntryTables() {
+        val dir = tempDir()
+        val source = File(dir, "source-v43.db")
+        val snapshot = File(dir, "snapshot-v43")
+        try {
+            seedV43Library("jdbc:sqlite:${source.path}")
+            JdbcSqliteDriver("jdbc:sqlite:${source.path}").use { sourceDriver ->
+                assertEquals(43L, readAuthoritativeUserVersionOn(sourceDriver), "the source must be a genuine v43 file")
+                assertEquals(
+                    0L,
+                    countOn(
+                        sourceDriver,
+                        "SELECT count(*) FROM sqlite_master WHERE type = 'table' " +
+                            "AND name IN ('quick_entry_template', 'quick_entry_one_tap_intent')",
+                    ),
+                    "a genuine v43 file predates both B12 quick-entry tables",
+                )
+                runSnapshotIntoOn(sourceDriver, snapshot.path)
+            }
+            JdbcSqliteDriver("jdbc:sqlite:${snapshot.path}", migrationSqliteProperties()).use { isolated ->
+                assertEquals(43L, readAuthoritativeUserVersionOn(isolated))
+                val before = v41OwnerTables.associateWith { countOn(isolated, "SELECT count(*) FROM $it") }
+                assertEquals(
+                    0L,
+                    countOn(
+                        isolated,
+                        "SELECT count(*) FROM sqlite_master WHERE type = 'table' " +
+                            "AND name IN ('quick_entry_template', 'quick_entry_one_tap_intent')",
+                    ),
+                    "the snapshot starts on the v43 schema",
+                )
+                assertEquals(
+                    StrictMigrationResult.Migrated(43L, 44L),
+                    migrateIsolatedSnapshotStrictlyOn(isolated, 43L, v41SupportedSourceVersions),
+                    "the strict path must migrate a genuine v43 snapshot onto the v44 schema",
+                )
+                assertEquals(44L, readAuthoritativeUserVersionOn(isolated))
+                assertTrue(foreignKeyCheckOn(isolated).ok, "every seeded v43 foreign key must still hold after the edge")
+                assertEquals(listOf("ok"), readIntegrityCheckRowsOn(isolated), "the migrated v43 copy must pass integrity_check")
+                quickEntryTemplateTables.forEach { table ->
+                    assertEquals(
+                        1L,
+                        countOn(isolated, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = '$table'"),
+                        "$table must be created by the 43 -> 44 edge",
+                    )
+                    assertEquals(0L, countOn(isolated, "SELECT count(*) FROM $table"), "$table must land empty on a v43 -> v44 migration")
+                }
+                v41OwnerTables.forEach { table ->
+                    assertEquals(
+                        before.getValue(table),
+                        countOn(isolated, "SELECT count(*) FROM $table"),
+                        "$table row count moved across the v43 -> v44 edge",
+                    )
+                }
+            }
+            assertValueIdentical(source.path, snapshot.path, v41OwnerTables) { table ->
+                if (table == "import_source_record") v41ImportSourceColumns else null
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * The genuine v44 ring: seed a v43 file, run its real 43 -> 44 edge, then add the B12
+     * template/intent chain and delete the template. A snapshot restored as v44 must recover
+     * the deleted template's original request id and the whole frozen payload unchanged.
+     */
+    @Test
+    fun aV44LibrarySnapshotRestoresDeletedTemplateRequestIdAndFrozenPayload() {
+        val dir = tempDir()
+        val source = File(dir, "source-v44.db")
+        val snapshot = File(dir, "snapshot-v44")
+        try {
+            seedV44QuickEntryLibrary("jdbc:sqlite:${source.path}")
+            val ledger = LedgerId(ledgerId)
+            val request = RequestId("request-roundtrip")
+            var sourceIntent: QuickEntryOneTapIntent? = null
+            JdbcSqliteDriver("jdbc:sqlite:${source.path}").use { sourceDriver ->
+                assertEquals(44L, readAuthoritativeUserVersionOn(sourceDriver), "the source must be a genuine v44 file")
+                val sourceAdapter = SqlDelightQuickEntryTemplateAdapter(LedgerDatabase(sourceDriver))
+                assertNull(sourceAdapter.findTemplate(ledger, "template-roundtrip"), "the template was deleted before the snapshot")
+                val original = assertNotNull(sourceAdapter.findOneTapIntentByRequest(ledger, request))
+                sourceIntent = original
+                assertEquals("request-roundtrip", original.requestId.value)
+                assertEquals("intent-roundtrip", original.intentId)
+                assertEquals(QuickEntryKind.EXPENSE, original.entryKind)
+                assertEquals(AccountId("asset-payment-local"), original.accountId)
+                assertEquals(CategoryId("cat-local"), original.categoryId)
+                assertEquals(3_580L, original.amountMinor)
+                assertEquals("CNY", original.currencyCode)
+                assertEquals("早餐", original.note)
+                assertEquals(Instant.parse("2026-03-07T03:00:00Z"), original.occurredAt)
+                assertEquals(QuickEntryOneTapIntentState.UNKNOWN_COMMIT, original.state)
+                assertNull(original.resultingTransactionId)
+                assertEquals(1, sourceAdapter.listUnresolvedOneTapIntents(ledger).size)
+                assertEquals(0L, countOn(sourceDriver, "SELECT count(*) FROM quick_entry_template"))
+                assertEquals(1L, countOn(sourceDriver, "SELECT count(*) FROM quick_entry_one_tap_intent"))
+                runSnapshotIntoOn(sourceDriver, snapshot.path)
+            }
+            JdbcSqliteDriver("jdbc:sqlite:${snapshot.path}", migrationSqliteProperties()).use { isolated ->
+                assertEquals(44L, readAuthoritativeUserVersionOn(isolated))
+                val adapter = SqlDelightQuickEntryTemplateAdapter(LedgerDatabase(isolated))
+                val recovered = assertNotNull(adapter.findOneTapIntentByRequest(ledger, request))
+                assertEquals(assertNotNull(sourceIntent), recovered)
+                assertEquals("request-roundtrip", recovered.requestId.value)
+                assertEquals("intent-roundtrip", recovered.intentId)
+                assertEquals(QuickEntryOneTapIntentState.UNKNOWN_COMMIT, recovered.state)
+                assertNull(recovered.resultingTransactionId)
+                assertEquals(listOf("intent-roundtrip"), adapter.listUnresolvedOneTapIntents(ledger).map { it.intentId })
+                assertEquals(recovered, adapter.findUnresolvedOneTapIntentForTemplate(ledger, "template-roundtrip"))
+                assertNull(adapter.findTemplate(ledger, "template-roundtrip"))
+                assertEquals(0L, countOn(isolated, "SELECT count(*) FROM quick_entry_template"))
+                assertEquals(1L, countOn(isolated, "SELECT count(*) FROM quick_entry_one_tap_intent"))
+            }
+            assertValueIdentical(source.path, snapshot.path, listOf("quick_entry_one_tap_intent"))
         } finally {
             dir.deleteRecursively()
         }
@@ -1306,6 +1452,7 @@ class P708RestoreRoundtripEquivalenceTest {
                 if (stage == Stage.V33) {
                     annotationOwnerTables.forEach { table -> driver.execute(null, "DROP TABLE $table", 0) }
                 }
+                quickEntryTemplateTables.forEach { table -> driver.execute(null, "DROP TABLE $table", 0) }
                 manualRequestTables.forEach { table ->
                     driver.execute(null, "ALTER TABLE $table DROP COLUMN annotation_tag_ids", 0)
                     driver.execute(null, "ALTER TABLE $table DROP COLUMN annotation_merchant_id", 0)
@@ -1424,9 +1571,13 @@ class P708RestoreRoundtripEquivalenceTest {
             // The catalog comes FIRST because the CATEGORY chain's `budget_config` row carries a
             // real FK to `catalog_category`, and bootstrap itself fails closed on any existing
             // posting/manual reference the seed cannot resolve.
-            assertIs<CatalogBootstrapResult.Seeded>(
-                SqlDelightCatalogStore(database, driver).bootstrap(LedgerId(ledgerId), restoreCatalogSeed()),
-            )
+            val catalogBootstrap =
+                if (stage == Stage.V35) {
+                    SqlDelightCatalogStore(database, driver).bootstrap(LedgerId(ledgerId), restoreCatalogSeed())
+                } else {
+                    bootstrapLegacyCatalogWithQuickEntryReferenceStubs(database, driver)
+                }
+            assertIs<CatalogBootstrapResult.Seeded>(catalogBootstrap)
             seedCatalogCommandChain(database, driver)
             seedEntryPreferenceAndCounterpartyChain(database, driver)
             seedVoidRestoreChain(database, driver)
@@ -1437,6 +1588,9 @@ class P708RestoreRoundtripEquivalenceTest {
             seedPaymentProfileIntakeChain(database, driver)
             seedConfirmPathChains(database, driver)
             seedBudgetChain(database, driver)
+            if (stage == Stage.V35) {
+                seedQuickEntryTemplateChain(ledgerId, database)
+            }
         }
     }
 
@@ -1444,8 +1598,8 @@ class P708RestoreRoundtripEquivalenceTest {
      * Seeds a GENUINE v41 library: the v1 baseline DDL and its rows ([VERSION_ONE_STATEMENTS]) are
      * migrated up the whole chain with `Schema.migrate(driver, 1, 41)` and the file is stamped 41,
      * then the owners are written through the current product writers. A v41 file differs from the
-     * v43 schema only by the two additive edges (`41.sqm`'s INSERT triggers and `42.sqm`'s five
-     * nullable readable columns), so every statement those writers
+     * v44 schema only by the additive edges (`41.sqm`'s INSERT triggers, `42.sqm`'s five
+     * nullable readable columns and `43.sqm`'s two quick-entry template tables), so every statement those writers
      * emit runs unchanged here.
      *
      * Owners: the v1 baseline expense chain the migration chain itself carries (`ledger-a`), one
@@ -1494,7 +1648,7 @@ class P708RestoreRoundtripEquivalenceTest {
             // The real catalog bootstrap: it fails closed on an unresolved posting/manual reference,
             // and [restoreCatalogSeed] carries every id the chains above name.
             assertIs<CatalogBootstrapResult.Seeded>(
-                SqlDelightCatalogStore(database, driver).bootstrap(LedgerId(ledgerId), restoreCatalogSeed()),
+                bootstrapLegacyCatalogWithQuickEntryReferenceStubs(database, driver),
             )
             // One real import intake: claim, source (v41 19-col), evidence, candidate, status history, receipt.
             seedV41ImportIntakeChain(database, driver)
@@ -1524,6 +1678,55 @@ class P708RestoreRoundtripEquivalenceTest {
             )
         }
     }
+
+    /** Builds a GENUINE v43 file: seed the v41 file and run the real 42/43 edges and stamp 43. */
+    private fun seedV43Library(url: String) {
+        seedV41Library(url)
+        JdbcSqliteDriver(url, migrationSqliteProperties()).use { driver ->
+            LedgerDatabase.Schema.migrate(driver, 41, 43)
+            driver.execute(null, "PRAGMA user_version = 43", 0)
+        }
+    }
+
+    /**
+     * Builds a GENUINE v44 quick-entry file from the v43 fixture: run the real 43 -> 44 edge,
+     * seed one template plus its unresolved one-tap intent, then delete the template.
+     */
+    private fun seedV44QuickEntryLibrary(url: String) {
+        seedV43Library(url)
+        JdbcSqliteDriver(url, migrationSqliteProperties()).use { driver ->
+            LedgerDatabase.Schema.migrate(driver, 43, 44)
+            driver.execute(null, "PRAGMA user_version = 44", 0)
+            val database = LedgerDatabase(driver)
+            seedQuickEntryTemplateChain(ledgerId, database)
+            assertTrue(SqlDelightQuickEntryTemplateAdapter(database).deleteTemplate(LedgerId(ledgerId), "template-roundtrip"))
+        }
+    }
+
+    /**
+     * Pre-v44 fixtures are physically below the v44 edge and have no quick-entry tables yet, but
+     * the current catalog reference probe unions them. The two TEMP stubs must share the
+     * bootstrap transaction's connection: a bare `driver.execute` on a file-backed
+     * JdbcSqliteDriver gets a different connection, so the TEMP tables would be invisible to
+     * [SqlDelightCatalogStore.bootstrap]. Run the DDL, the bootstrap (nested
+     * transactionWithResult is allowed: TransacterImpl.transactionWithResult defaults to
+     * noEnclosing = false), and the drops inside one database.transactionWithResult block.
+     * They never enter sqlite_master or a snapshot, and v44+ fixtures never call this.
+     */
+    private fun bootstrapLegacyCatalogWithQuickEntryReferenceStubs(
+        database: LedgerDatabase,
+        driver: JdbcSqliteDriver,
+    ): CatalogBootstrapResult =
+        database.transactionWithResult {
+            driver.execute(null, "CREATE TEMP TABLE quick_entry_template (ledger_id TEXT NOT NULL, category_id TEXT)", 0)
+            driver.execute(null, "CREATE TEMP TABLE quick_entry_one_tap_intent (ledger_id TEXT NOT NULL, category_id TEXT)", 0)
+            try {
+                SqlDelightCatalogStore(database, driver).bootstrap(LedgerId(ledgerId), restoreCatalogSeed())
+            } finally {
+                driver.execute(null, "DROP TABLE temp.quick_entry_one_tap_intent", 0)
+                driver.execute(null, "DROP TABLE temp.quick_entry_template", 0)
+            }
+        }
 
     /**
      * The inbound facts of the v1 ordinary intake ([seedImportIntakeChain]) and of its duplicate
@@ -2328,6 +2531,57 @@ class P708RestoreRoundtripEquivalenceTest {
                 ),
         )
 
+    private fun seedQuickEntryTemplateChain(
+        ledgerId: String,
+        database: LedgerDatabase,
+    ) {
+        val adapter = SqlDelightQuickEntryTemplateAdapter(database)
+        val ledger = LedgerId(ledgerId)
+        val stamp = Instant.parse("2026-03-07T02:00:00Z")
+        val template =
+            assertIs<QuickEntryTemplateSaveResult.Saved>(
+                adapter.createTemplate(
+                    ledgerId = ledger,
+                    draft =
+                        QuickEntryTemplateDraft(
+                            name = "早餐模板",
+                            entryKind = QuickEntryKind.EXPENSE,
+                            accountId = AccountId("asset-payment-local"),
+                            categoryId = CategoryId("cat-local"),
+                            amountMinor = 3_580L,
+                            currencyCode = "CNY",
+                            note = "早餐",
+                            executionMode = QuickEntryExecutionMode.ONE_TAP,
+                            oneTapAuthorized = true,
+                        ),
+                    templateId = "template-roundtrip",
+                    now = stamp,
+                ),
+            ).template
+        assertIs<QuickEntryOneTapReserveResult.Reserved>(
+            adapter.reserveOneTapIntent(
+                QuickEntryOneTapIntent(
+                    ledgerId = ledger,
+                    intentId = "intent-roundtrip",
+                    templateId = "template-roundtrip",
+                    requestId = RequestId("request-roundtrip"),
+                    entryKind = QuickEntryKind.EXPENSE,
+                    accountId = AccountId("asset-payment-local"),
+                    categoryId = CategoryId("cat-local"),
+                    amountMinor = 3_580L,
+                    currencyCode = "CNY",
+                    note = "早餐",
+                    occurredAt = Instant.parse("2026-03-07T03:00:00Z"),
+                    state = QuickEntryOneTapIntentState.UNKNOWN_COMMIT,
+                    resultingTransactionId = null,
+                    createdAt = Instant.parse("2026-03-07T03:00:00Z"),
+                    updatedAt = Instant.parse("2026-03-07T03:00:00Z"),
+                ),
+                template.revision,
+            ),
+        )
+    }
+
     /**
      * Writes two budget chains through the REAL claim-first command chain ([SaveBudgetConfiguration]
      * over [SqlDelightBudgetStore]), so the request rows, the immutable settings history and the
@@ -2444,6 +2698,10 @@ class P708RestoreRoundtripEquivalenceTest {
         listOf("account_link_key", "remark_text", "payment_method_text", "item_text", "counterparty_text").forEach { column ->
             driver.execute(null, "ALTER TABLE import_source_record DROP COLUMN $column", 0)
         }
+        // ... and the B12 quick-entry template owners (`43.sqm`): both tables come from the
+        // CURRENT schema fixture, so they must go before the pre-v44 migration recreates them.
+        driver.execute(null, "DROP TABLE IF EXISTS quick_entry_one_tap_intent", 0)
+        driver.execute(null, "DROP TABLE IF EXISTS quick_entry_template", 0)
     }
 
     private fun stageVersion(stage: Stage): Long =
@@ -2984,6 +3242,8 @@ class P708RestoreRoundtripEquivalenceTest {
             "reconciliation_receipt" -> "ledger_id, request_id"
             "transaction_note_update_request" -> "ledger_id, request_id"
             "confirmed_transaction_note_update_receipt" -> "ledger_id, request_id"
+            "quick_entry_template" -> "ledger_id, template_id"
+            "quick_entry_one_tap_intent" -> "ledger_id, intent_id"
             else -> "rowid"
         }
 

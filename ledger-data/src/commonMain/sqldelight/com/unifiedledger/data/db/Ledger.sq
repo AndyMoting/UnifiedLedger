@@ -11882,7 +11882,9 @@ WHERE ledger_id = ? AND owner_kind = ? AND status = 'CURRENT';
 catalogReferencedManualCategoryIds:
 SELECT DISTINCT category_id FROM manual_expense_request WHERE ledger_id = ? AND category_id IS NOT NULL
 UNION SELECT DISTINCT category_id FROM manual_income_request WHERE ledger_id = ? AND category_id IS NOT NULL
-UNION SELECT DISTINCT category_id FROM manual_refund_receipt WHERE ledger_id = ? AND category_id IS NOT NULL;
+UNION SELECT DISTINCT category_id FROM manual_refund_receipt WHERE ledger_id = ? AND category_id IS NOT NULL
+UNION SELECT DISTINCT category_id FROM quick_entry_template WHERE ledger_id = ? AND category_id IS NOT NULL
+UNION SELECT DISTINCT category_id FROM quick_entry_one_tap_intent WHERE ledger_id = ? AND category_id IS NOT NULL;
 
 -- P8-03 (D-312; spec section 4 guard row): the destination account of a manual refund
 -- relationship joins the account reference surface. The refund's destination posting would cover
@@ -14470,6 +14472,72 @@ CREATE INDEX manual_refund_receipt_original_idx ON manual_refund_receipt(ledger_
 CREATE TRIGGER manual_refund_receipt_guard_update BEFORE UPDATE ON manual_refund_receipt BEGIN
   SELECT RAISE(ABORT, 'cannot update manual refund receipt'); END;
 
+-- B12 quick entry templates: saved entry drafts and the durable one-tap intent journal. Both
+-- tables are pure additive at v43 -> v44; 43.sqm carries this exact DDL so fresh = migrated.
+CREATE TABLE quick_entry_template (
+  ledger_id TEXT NOT NULL,
+  template_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  entry_kind TEXT NOT NULL CHECK (entry_kind IN ('EXPENSE', 'INCOME', 'TRANSFER', 'REFUND', 'LEND', 'COLLECT')),
+  account_id TEXT,
+  to_account_id TEXT,
+  category_id TEXT,
+  amount_minor INTEGER CHECK (amount_minor IS NULL OR amount_minor > 0),
+  currency_code TEXT,
+  note TEXT,
+  execution_mode TEXT NOT NULL CHECK (execution_mode IN ('PREFILL', 'ONE_TAP')),
+  one_tap_authorized INTEGER NOT NULL CHECK (one_tap_authorized IN (0, 1)),
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  sort_order INTEGER NOT NULL,
+  revision INTEGER NOT NULL CHECK (revision > 0),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (ledger_id, template_id),
+  CHECK (execution_mode = 'ONE_TAP' OR one_tap_authorized = 0),
+  CHECK (
+    execution_mode <> 'ONE_TAP'
+    OR (
+      one_tap_authorized = 1
+      AND entry_kind IN ('EXPENSE', 'INCOME')
+      AND account_id IS NOT NULL
+      AND category_id IS NOT NULL
+      AND amount_minor IS NOT NULL
+      AND amount_minor > 0
+      AND currency_code IS NOT NULL
+    )
+  ),
+  FOREIGN KEY (ledger_id, account_id) REFERENCES catalog_account(ledger_id, account_id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (ledger_id, to_account_id) REFERENCES catalog_account(ledger_id, account_id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (ledger_id, category_id) REFERENCES catalog_category(ledger_id, category_id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX quick_entry_template_order_idx ON quick_entry_template(ledger_id, sort_order, template_id);
+
+CREATE TABLE quick_entry_one_tap_intent (
+  ledger_id TEXT NOT NULL,
+  intent_id TEXT NOT NULL,
+  template_id TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  entry_kind TEXT NOT NULL CHECK (entry_kind IN ('EXPENSE', 'INCOME')),
+  account_id TEXT NOT NULL,
+  category_id TEXT NOT NULL,
+  amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+  currency_code TEXT NOT NULL,
+  note TEXT,
+  occurred_at TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('PENDING_DISPATCH', 'UNKNOWN_COMMIT', 'COMMITTED', 'FAILED_DEFINITE')),
+  resulting_transaction_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (ledger_id, intent_id),
+  UNIQUE (ledger_id, request_id),
+  FOREIGN KEY (ledger_id, account_id) REFERENCES catalog_account(ledger_id, account_id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (ledger_id, category_id) REFERENCES catalog_category(ledger_id, category_id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (resulting_transaction_id, ledger_id) REFERENCES ledger_transaction(transaction_id, ledger_id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX quick_entry_one_tap_intent_state_idx ON quick_entry_one_tap_intent(ledger_id, state, created_at);
+CREATE INDEX quick_entry_one_tap_intent_template_idx ON quick_entry_one_tap_intent(ledger_id, template_id);
+CREATE UNIQUE INDEX quick_entry_one_tap_intent_unresolved_unique ON quick_entry_one_tap_intent(ledger_id, template_id) WHERE state IN ('PENDING_DISPATCH', 'UNKNOWN_COMMIT');
+
 -- Claim/idempotency read of one request. The fingerprint comparison and the receipt come from
 -- this single row: an exact replay returns it, a same-id/different-payload retry conflicts.
 selectManualRefundReceiptByRequest:
@@ -15470,3 +15538,102 @@ WHERE confirmation.ledger_id = ?
   AND effective.is_effective = 1
 ORDER BY version.statistics_at_epoch_nanos DESC, version.statistics_at DESC
 LIMIT 1;
+
+-- B12 quick entry templates: saved drafts. A template holds ids plus the exact display note,
+-- amount and execution mode; its name is user-visible and its revision guards concurrent edits.
+selectQuickEntryTemplates:
+SELECT
+  ledger_id, template_id, name, entry_kind, account_id, to_account_id, category_id,
+  amount_minor, currency_code, note, execution_mode, one_tap_authorized, enabled,
+  sort_order, revision, created_at, updated_at
+FROM quick_entry_template
+WHERE ledger_id = ?
+ORDER BY sort_order ASC, template_id ASC;
+
+selectQuickEntryTemplate:
+SELECT
+  ledger_id, template_id, name, entry_kind, account_id, to_account_id, category_id,
+  amount_minor, currency_code, note, execution_mode, one_tap_authorized, enabled,
+  sort_order, revision, created_at, updated_at
+FROM quick_entry_template
+WHERE ledger_id = ? AND template_id = ?;
+
+insertQuickEntryTemplate:
+INSERT INTO quick_entry_template(
+  ledger_id, template_id, name, entry_kind, account_id, to_account_id, category_id,
+  amount_minor, currency_code, note, execution_mode, one_tap_authorized, enabled,
+  sort_order, revision, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+updateQuickEntryTemplate:
+UPDATE quick_entry_template SET
+  name = ?,
+  entry_kind = ?,
+  account_id = ?,
+  to_account_id = ?,
+  category_id = ?,
+  amount_minor = ?,
+  currency_code = ?,
+  note = ?,
+  execution_mode = ?,
+  one_tap_authorized = ?,
+  enabled = ?,
+  sort_order = ?,
+  revision = revision + 1,
+  updated_at = ?
+WHERE ledger_id = ? AND template_id = ? AND revision = ?;
+
+deleteQuickEntryTemplate:
+DELETE FROM quick_entry_template WHERE ledger_id = ? AND template_id = ?;
+
+-- B12 one-tap intent journal. The unique (ledger_id, request_id) is the frozen identity of a
+-- one-tap execution: a committed retry replays the same request id, and a pending/unknown row
+-- is the durable evidence the UI needs before minting a new request.
+selectUnresolvedQuickEntryOneTapIntents:
+SELECT
+  ledger_id, intent_id, template_id, request_id, entry_kind, account_id, category_id,
+  amount_minor, currency_code, note, occurred_at, state, resulting_transaction_id,
+  created_at, updated_at
+FROM quick_entry_one_tap_intent
+WHERE ledger_id = ? AND state IN ('PENDING_DISPATCH', 'UNKNOWN_COMMIT')
+ORDER BY created_at ASC, intent_id ASC;
+
+selectQuickEntryOneTapIntent:
+SELECT
+  ledger_id, intent_id, template_id, request_id, entry_kind, account_id, category_id,
+  amount_minor, currency_code, note, occurred_at, state, resulting_transaction_id,
+  created_at, updated_at
+FROM quick_entry_one_tap_intent
+WHERE ledger_id = ? AND intent_id = ?;
+
+selectQuickEntryOneTapIntentByRequest:
+SELECT
+  ledger_id, intent_id, template_id, request_id, entry_kind, account_id, category_id,
+  amount_minor, currency_code, note, occurred_at, state, resulting_transaction_id,
+  created_at, updated_at
+FROM quick_entry_one_tap_intent
+WHERE ledger_id = ? AND request_id = ?;
+
+selectUnresolvedQuickEntryOneTapIntentForTemplate:
+SELECT
+  ledger_id, intent_id, template_id, request_id, entry_kind, account_id, category_id,
+  amount_minor, currency_code, note, occurred_at, state, resulting_transaction_id,
+  created_at, updated_at
+FROM quick_entry_one_tap_intent
+WHERE ledger_id = ? AND template_id = ? AND state IN ('PENDING_DISPATCH', 'UNKNOWN_COMMIT')
+ORDER BY created_at ASC, intent_id ASC
+LIMIT 1;
+
+insertQuickEntryOneTapIntent:
+INSERT INTO quick_entry_one_tap_intent(
+  ledger_id, intent_id, template_id, request_id, entry_kind, account_id, category_id,
+  amount_minor, currency_code, note, occurred_at, state, resulting_transaction_id,
+  created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- Terminal states are immutable: only a still-unresolved row may be advanced.
+updateQuickEntryOneTapIntent:
+UPDATE quick_entry_one_tap_intent
+SET state = ?, resulting_transaction_id = ?, updated_at = ?
+WHERE ledger_id = ? AND intent_id = ?
+  AND state IN ('PENDING_DISPATCH', 'UNKNOWN_COMMIT');

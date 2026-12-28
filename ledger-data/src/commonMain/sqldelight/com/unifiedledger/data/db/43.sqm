@@ -1,0 +1,68 @@
+-- B12 quick entry templates, v43 -> v44. Pure additive: two new tables and their indexes;
+-- no existing row, table or column changes. CREATE texts match the Ledger.sq terminal
+-- definitions byte for byte so fresh and migrated schemas hold identical objects.
+-- B12 quick entry templates: saved entry drafts and the durable one-tap intent journal. Both
+-- tables are pure additive at v43 -> v44; 43.sqm carries this exact DDL so fresh = migrated.
+CREATE TABLE quick_entry_template (
+  ledger_id TEXT NOT NULL,
+  template_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  entry_kind TEXT NOT NULL CHECK (entry_kind IN ('EXPENSE', 'INCOME', 'TRANSFER', 'REFUND', 'LEND', 'COLLECT')),
+  account_id TEXT,
+  to_account_id TEXT,
+  category_id TEXT,
+  amount_minor INTEGER CHECK (amount_minor IS NULL OR amount_minor > 0),
+  currency_code TEXT,
+  note TEXT,
+  execution_mode TEXT NOT NULL CHECK (execution_mode IN ('PREFILL', 'ONE_TAP')),
+  one_tap_authorized INTEGER NOT NULL CHECK (one_tap_authorized IN (0, 1)),
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  sort_order INTEGER NOT NULL,
+  revision INTEGER NOT NULL CHECK (revision > 0),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (ledger_id, template_id),
+  CHECK (execution_mode = 'ONE_TAP' OR one_tap_authorized = 0),
+  CHECK (
+    execution_mode <> 'ONE_TAP'
+    OR (
+      one_tap_authorized = 1
+      AND entry_kind IN ('EXPENSE', 'INCOME')
+      AND account_id IS NOT NULL
+      AND category_id IS NOT NULL
+      AND amount_minor IS NOT NULL
+      AND amount_minor > 0
+      AND currency_code IS NOT NULL
+    )
+  ),
+  FOREIGN KEY (ledger_id, account_id) REFERENCES catalog_account(ledger_id, account_id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (ledger_id, to_account_id) REFERENCES catalog_account(ledger_id, account_id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (ledger_id, category_id) REFERENCES catalog_category(ledger_id, category_id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX quick_entry_template_order_idx ON quick_entry_template(ledger_id, sort_order, template_id);
+
+CREATE TABLE quick_entry_one_tap_intent (
+  ledger_id TEXT NOT NULL,
+  intent_id TEXT NOT NULL,
+  template_id TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  entry_kind TEXT NOT NULL CHECK (entry_kind IN ('EXPENSE', 'INCOME')),
+  account_id TEXT NOT NULL,
+  category_id TEXT NOT NULL,
+  amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+  currency_code TEXT NOT NULL,
+  note TEXT,
+  occurred_at TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('PENDING_DISPATCH', 'UNKNOWN_COMMIT', 'COMMITTED', 'FAILED_DEFINITE')),
+  resulting_transaction_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (ledger_id, intent_id),
+  UNIQUE (ledger_id, request_id),
+  FOREIGN KEY (ledger_id, account_id) REFERENCES catalog_account(ledger_id, account_id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (ledger_id, category_id) REFERENCES catalog_category(ledger_id, category_id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (resulting_transaction_id, ledger_id) REFERENCES ledger_transaction(transaction_id, ledger_id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX quick_entry_one_tap_intent_state_idx ON quick_entry_one_tap_intent(ledger_id, state, created_at);
+CREATE INDEX quick_entry_one_tap_intent_template_idx ON quick_entry_one_tap_intent(ledger_id, template_id);
+CREATE UNIQUE INDEX quick_entry_one_tap_intent_unresolved_unique ON quick_entry_one_tap_intent(ledger_id, template_id) WHERE state IN ('PENDING_DISPATCH', 'UNKNOWN_COMMIT');

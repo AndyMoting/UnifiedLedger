@@ -17,6 +17,8 @@ internal data class DarkShellRemaining6Wiring(
     val dismissAnnotationEdit: () -> Unit,
     val dismissAccountFlow: () -> Unit,
     val openAccountQuickEntry: (AccountId, DarkEntryKind) -> Unit,
+    val openPrefillQuickEntry: (DarkQuickEntryPrefill) -> Unit,
+    val quickEntryTemplateCommitted: () -> Unit,
 )
 
 @Composable
@@ -141,6 +143,18 @@ internal fun rememberDarkShellRemaining6Wiring(
         onShellBusyStateChange(darkResetQuickEntryBusy(currentBusyState.value))
         onShowEntrySheetChange(true)
     }
+    val openPrefillQuickEntry: (DarkQuickEntryPrefill) -> Unit = { prefill ->
+        remaining6.prepareQuickEntryPrefill(prefill)
+        onEntrySheetInitialKindNameChange(prefill.kind.name)
+        onIncrementEntrySheetRequestKey()
+        onQuickEntryReadyChange(false)
+        onShellBusyStateChange(darkResetQuickEntryBusy(currentBusyState.value))
+        onShowEntrySheetChange(true)
+    }
+    val quickEntryTemplateCommitted: () -> Unit = {
+        onIncrementDataVersion()
+        onToastMessageChange("已记下")
+    }
     DarkShellRemaining6Effects(
         ledgerGenerationKey = ledgerGenerationKey,
         routeReplacementController = routeReplacementController,
@@ -176,5 +190,7 @@ internal fun rememberDarkShellRemaining6Wiring(
         dismissAnnotationEdit = dismissAnnotationEdit,
         dismissAccountFlow = dismissAccountFlow,
         openAccountQuickEntry = openAccountQuickEntry,
+        openPrefillQuickEntry = openPrefillQuickEntry,
+        quickEntryTemplateCommitted = quickEntryTemplateCommitted,
     )
 }

@@ -39,6 +39,7 @@ fun DarkQuickEntrySheet(
     prefillOriginalTransactionId: TransactionId? = null,
     prefillCounterpartyId: CounterpartyId? = null,
     prefillAccountId: AccountId? = null,
+    prefill: DarkQuickEntryPrefill? = null,
     frozenSnapshotStore: DarkEntryFrozenSnapshotStore? = null,
     ledgerGenerationKey: String = "",
     onBusyChanged: ((Boolean) -> Unit)? = null,
@@ -133,7 +134,7 @@ fun DarkQuickEntrySheet(
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                         )
                     } else {
-                        key(navigationRequestKey) {
+                        key(navigationRequestKey, darkQuickEntryPrefillStableKey(prefill)) {
                             DarkQuickEntryContent(
                                 controller = controller,
                                 options = options,
@@ -143,6 +144,8 @@ fun DarkQuickEntrySheet(
                                 onActivityChange = onActivityChange,
                                 onBusyChanged = onBusyChanged,
                                 creatingCounterpartyState = creatingCounterpartyState,
+                                gateway = gateway,
+                                prefill = prefill,
                             )
                         }
                     }

@@ -23,6 +23,7 @@ import com.unifiedledger.ui.shell.DarkExpressionDraft
 import com.unifiedledger.ui.shell.DarkExpressionKey
 import com.unifiedledger.ui.shell.DarkQuickEntryDraftState
 import com.unifiedledger.ui.shell.capDarkEntryNote
+import com.unifiedledger.ui.shell.darkCodePointCount
 import com.unifiedledger.ui.shell.darkExpressionErrorMessage
 import com.unifiedledger.ui.shell.darkQuickEntryHasUnsavedInput
 import com.unifiedledger.ui.shell.darkQuickEntryInitialKind
@@ -526,10 +527,20 @@ class DarkQuickEntryTest {
     }
 
     @Test
-    fun noteInputIsCappedAtFortyCharacters() {
-        val capped = capDarkEntryNote("a".repeat(60))
-        assertEquals(40, capped.length)
+    fun noteInputIsCappedAtTwoHundredCharacters() {
+        val capped = capDarkEntryNote("a".repeat(250))
+        assertEquals(200, capped.length)
         assertEquals("短备注", capDarkEntryNote("短备注"))
+        val emoji = "\uD83D\uDE00"
+        val emoji200 = emoji.repeat(200)
+        assertEquals(400, emoji200.length)
+        assertEquals(emoji200, capDarkEntryNote(emoji200))
+        assertEquals(200, darkCodePointCount(capDarkEntryNote(emoji200)))
+        val emojiCapped = capDarkEntryNote(emoji.repeat(201))
+        assertEquals(emoji200, emojiCapped)
+        assertEquals(200, darkCodePointCount(emojiCapped))
+        assertEquals(400, emojiCapped.length)
+        assertFalse(emojiCapped.last().isHighSurrogate())
     }
 
     @Test

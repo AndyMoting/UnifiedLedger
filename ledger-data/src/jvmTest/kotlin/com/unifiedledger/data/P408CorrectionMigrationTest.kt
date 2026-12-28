@@ -20,7 +20,7 @@ import kotlin.test.assertTrue
 class P408CorrectionMigrationTest {
     @Test
     fun versionIsTwentySeven() {
-        assertEquals(43L, LedgerDatabase.Schema.version)
+        assertEquals(44L, LedgerDatabase.Schema.version)
     }
 
     @Test

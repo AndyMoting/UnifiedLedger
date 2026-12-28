@@ -48,3 +48,13 @@ data class DarkEntryOptions(
     val refundAvailable: Boolean = false,
     val lendingAvailable: Boolean = false,
 )
+
+/** Minimal options for rendering the unresolved one-tap recovery strip when options failed to load. */
+internal fun darkQuickEntryRecoveryOptions(): DarkEntryOptions =
+    DarkEntryOptions(
+        currency = CurrencyUnit("CNY", 2),
+        accounts = emptyList(),
+        expenseCategories = emptyList(),
+        incomeCategories = emptyList(),
+        todayText = "",
+    )
