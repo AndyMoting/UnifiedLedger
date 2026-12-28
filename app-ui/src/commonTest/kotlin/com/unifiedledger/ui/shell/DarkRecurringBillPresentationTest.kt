@@ -1,16 +1,48 @@
 package com.unifiedledger.ui.shell
 
+import com.unifiedledger.application.CommitOnceInvocationTracker
+import com.unifiedledger.application.ConfirmedExpenseTransactionFactory
+import com.unifiedledger.application.ConfirmedManualExpenseCommitPort
+import com.unifiedledger.application.ConfirmedManualExpenseIdSource
+import com.unifiedledger.application.ConfirmedManualExpenseResult
+import com.unifiedledger.application.ExecuteConfirmedManualExpense
+import com.unifiedledger.application.ExecuteManualExpenseSave
+import com.unifiedledger.application.ExecuteManualExpenseSubmission
+import com.unifiedledger.application.LedgerClock
+import com.unifiedledger.application.ManualExpenseRequestIdSource
+import com.unifiedledger.application.ParseManualExpenseAmount
+import com.unifiedledger.application.QueryLedgerCurrentState
+import com.unifiedledger.application.QueryManualExpenseOptions
+import com.unifiedledger.application.RecurringBillAutoPostAttemptRecord
+import com.unifiedledger.application.RecurringBillAutoPostAttemptState
+import com.unifiedledger.application.RecurringBillAutoPostGuard
 import com.unifiedledger.application.RecurringBillAutoPostReadiness
+import com.unifiedledger.application.RecurringBillDraftRecord
+import com.unifiedledger.application.RecurringBillDraftState
 import com.unifiedledger.application.RecurringBillEvidenceKind
 import com.unifiedledger.application.RecurringBillMatchCandidateRecord
 import com.unifiedledger.application.RecurringBillMatchCandidateState
+import com.unifiedledger.application.RecurringBillOccurrenceClaimOutcome
+import com.unifiedledger.application.RecurringBillOccurrenceClaimRecord
+import com.unifiedledger.application.RecurringBillOccurrenceClaimantKind
+import com.unifiedledger.application.RecurringBillOccurrenceLinkRecord
+import com.unifiedledger.application.RecurringBillOccurrenceLinkSource
 import com.unifiedledger.application.RecurringBillOccurrenceRecord
 import com.unifiedledger.application.RecurringBillOccurrenceView
+import com.unifiedledger.application.RecurringBillOperations
+import com.unifiedledger.application.RecurringBillPersistencePort
+import com.unifiedledger.application.RecurringBillPlanInput
 import com.unifiedledger.application.RecurringBillPlanRecord
 import com.unifiedledger.application.RecurringBillPlanRevisionRecord
+import com.unifiedledger.application.RecurringBillReminderRecord
+import com.unifiedledger.application.RecurringBillTransactionPosting
+import com.unifiedledger.application.RequestId
+import com.unifiedledger.application.ResolveManualExpenseCommitStatus
+import com.unifiedledger.application.SummarizeLedgerActivity
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.domain.DomainViolation
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.Money
 import com.unifiedledger.domain.RecurringBillAmountKind
@@ -21,10 +53,19 @@ import com.unifiedledger.domain.RecurringBillOccurrenceKey
 import com.unifiedledger.domain.RecurringBillOccurrenceStage
 import com.unifiedledger.domain.RecurringBillPlanId
 import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.ui.DarkInsightsFakeReadPort
+import com.unifiedledger.ui.LedgerLeaseScope
+import com.unifiedledger.ui.LedgerRuntimeOwner
+import com.unifiedledger.ui.LedgerStartupResult
+import com.unifiedledger.ui.P503LedgerFacade
+import com.unifiedledger.ui.darkInsightsAssetCnyId
+import com.unifiedledger.ui.darkInsightsCatalogFor
 import com.unifiedledger.ui.maskAmountText
+import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -321,4 +362,541 @@ class DarkRecurringBillPresentationTest {
             note = "",
             createdAt = createdAt,
         )
+
+    @Test
+    fun gatewaySavePlanCreateAndUpdateReconcileOccurrencesInsideTheSameWrite() =
+        runBlocking {
+            val fixture = gatewayRecurringFixture()
+            val created =
+                fixture.gateway.savePlan(
+                    gatewayRecurringPlanInput(
+                        fixture,
+                        anchor = RecurringBillDate(2026, 11, 15),
+                        effectiveFrom = RecurringBillDate(2026, 11, 15),
+                    ),
+                    expectedRevision = null,
+                )
+            assertEquals(DarkRecurringBillCommandOutcome.Applied("计划已保存"), created)
+            val initial = fixture.store.loadOccurrences(fixture.ledgerId, fixture.planId)
+            assertEquals(
+                setOf(
+                    RecurringBillDate(2026, 11, 15),
+                    RecurringBillDate(2026, 12, 15),
+                    RecurringBillDate(2027, 1, 15),
+                ),
+                initial.map { it.scheduledDate }.toSet(),
+                "a successful create reconciles the current window immediately, with no separate refresh call",
+            )
+            val keys = initial.map { it.key.value }.toSet()
+            val updated =
+                fixture.gateway.savePlan(
+                    gatewayRecurringPlanInput(
+                        fixture,
+                        anchor = RecurringBillDate(2026, 11, 20),
+                        effectiveFrom = RecurringBillDate(2026, 11, 1),
+                    ),
+                    expectedRevision = 1,
+                )
+            assertEquals(DarkRecurringBillCommandOutcome.Applied("计划已保存"), updated)
+            val rescheduled = fixture.store.loadOccurrences(fixture.ledgerId, fixture.planId)
+            assertEquals(keys, rescheduled.map { it.key.value }.toSet(), "the anchor edit keeps the stable occurrence keys")
+            assertEquals(
+                setOf(
+                    RecurringBillDate(2026, 11, 20),
+                    RecurringBillDate(2026, 12, 20),
+                    RecurringBillDate(2027, 1, 20),
+                ),
+                rescheduled.map { it.scheduledDate }.toSet(),
+                "the save itself moves the old dates to the new anchor rather than leaving a stale row",
+            )
+            assertEquals(0, fixture.store.supersessionCount)
+            assertEquals(2, fixture.store.loadPlan(fixture.ledgerId, fixture.planId)?.currentRevision)
+            assertEquals(2, fixture.callbackCount[0])
+        }
+
+    @Test
+    fun gatewaySavePlanReportsSavedButRefreshRequiredWhenReconciliationFailsAndRecoversOnRefresh() =
+        runBlocking {
+            val fixture = gatewayRecurringFixture()
+            val created =
+                fixture.gateway.savePlan(
+                    gatewayRecurringPlanInput(
+                        fixture,
+                        anchor = RecurringBillDate(2026, 11, 15),
+                        effectiveFrom = RecurringBillDate(2026, 11, 15),
+                    ),
+                    expectedRevision = null,
+                )
+            assertEquals(DarkRecurringBillCommandOutcome.Applied("计划已保存"), created)
+            fixture.store.failOccurrenceLoad = true
+            val updated =
+                fixture.gateway.savePlan(
+                    gatewayRecurringPlanInput(
+                        fixture,
+                        anchor = RecurringBillDate(2026, 11, 20),
+                        effectiveFrom = RecurringBillDate(2026, 11, 1),
+                    ),
+                    expectedRevision = 1,
+                )
+            val rejected = assertIs<DarkRecurringBillCommandOutcome.Rejected>(updated)
+            assertTrue(rejected.message.contains("计划已保存"), "the rejection must state that the plan itself is saved")
+            assertTrue(rejected.message.contains("刷新"), "the rejection must tell the user to retry the occurrence refresh")
+            assertEquals(
+                2,
+                fixture.store.loadPlan(fixture.ledgerId, fixture.planId)?.currentRevision,
+                "the plan update is already committed when the reconciliation fails",
+            )
+            assertEquals(1, fixture.callbackCount[0], "only the successful create notifies the write-success callback")
+            fixture.store.failOccurrenceLoad = false
+            assertEquals(
+                setOf(
+                    RecurringBillDate(2026, 11, 15),
+                    RecurringBillDate(2026, 12, 15),
+                    RecurringBillDate(2027, 1, 15),
+                ),
+                fixture.store
+                    .loadOccurrences(fixture.ledgerId, fixture.planId)
+                    .map { it.scheduledDate }
+                    .toSet(),
+                "the failed refresh leaves the old rows in place, which is why the rejection is explicit",
+            )
+            val refreshed = fixture.gateway.refreshOccurrences()
+            assertEquals(DarkRecurringBillCommandOutcome.Applied("已刷新周期账单"), refreshed)
+            assertEquals(
+                setOf(
+                    RecurringBillDate(2026, 11, 20),
+                    RecurringBillDate(2026, 12, 20),
+                    RecurringBillDate(2027, 1, 20),
+                ),
+                fixture.store
+                    .loadOccurrences(fixture.ledgerId, fixture.planId)
+                    .map { it.scheduledDate }
+                    .toSet(),
+            )
+            assertEquals(2, fixture.callbackCount[0])
+        }
+}
+
+private class GatewayRecurringFixture(
+    val ledgerId: LedgerId,
+    val planId: RecurringBillPlanId,
+    val cny: CurrencyUnit,
+    val store: InMemoryRecurringBillStore,
+    val gateway: LedgerLeaseDarkRecurringBillGateway,
+    val callbackCount: IntArray,
+)
+
+private fun gatewayRecurringFixture(): GatewayRecurringFixture {
+    val ledgerId = LedgerId("ledger-gateway-recurring")
+    val planId = RecurringBillPlanId("plan-gateway-recurring")
+    val cny = CurrencyUnit("CNY", 2)
+    val clock = LedgerClock { Instant.parse("2026-11-18T02:00:00Z") }
+    val catalog = darkInsightsCatalogFor(ledgerId)
+    val readPort = DarkInsightsFakeReadPort()
+    val resolver = ResolveManualExpenseCommitStatus(readPort)
+    val commitPort =
+        ConfirmedManualExpenseCommitPort { _, _, _, _, _ ->
+            ConfirmedManualExpenseResult.Rejected(DomainViolation.InvalidOrdinaryExpense)
+        }
+    val tracker = CommitOnceInvocationTracker(commitPort)
+    val executeConfirmed =
+        ExecuteConfirmedManualExpense(
+            tracker,
+            ConfirmedManualExpenseIdSource { error("unused id source") },
+            ConfirmedExpenseTransactionFactory { _, _ -> error("unused factory") },
+        )
+    val submission = ExecuteManualExpenseSubmission(ExecuteManualExpenseSave(executeConfirmed), tracker, resolver)
+    val store = InMemoryRecurringBillStore()
+    val operations = RecurringBillOperations(store, clock, executeConfirmed, resolver)
+    val facade =
+        P503LedgerFacade(
+            ledgerId = ledgerId,
+            currency = cny,
+            catalog = catalog,
+            parseAmount = ParseManualExpenseAmount(),
+            baseOptionsProvider = QueryManualExpenseOptions(ledgerId, catalog),
+            baseQueryCurrentState = QueryLedgerCurrentState(readPort, ledgerId, catalog),
+            resolveCommitStatus = resolver,
+            submitExpense = submission,
+            requestIdSource = ManualExpenseRequestIdSource { RequestId("req-recurring-gateway") },
+            ledgerClock = clock,
+            baseSummarizeActivity = SummarizeLedgerActivity(catalog),
+            recurringBills = operations,
+        )
+    val owner =
+        LedgerRuntimeOwner<P503LedgerFacade>(
+            openGeneration = { facade },
+            closeGraph = {},
+            facadeOf = { it },
+        )
+    assertEquals(LedgerStartupResult.Started(1), owner.startup())
+    val callbackCount = intArrayOf(0)
+    val gateway = LedgerLeaseDarkRecurringBillGateway(LedgerLeaseScope(owner)) { callbackCount[0] += 1 }
+    return GatewayRecurringFixture(ledgerId, planId, cny, store, gateway, callbackCount)
+}
+
+private fun gatewayRecurringPlanInput(
+    fixture: GatewayRecurringFixture,
+    anchor: RecurringBillDate,
+    effectiveFrom: RecurringBillDate,
+): RecurringBillPlanInput =
+    RecurringBillPlanInput(
+        ledgerId = fixture.ledgerId,
+        planId = fixture.planId,
+        name = "房租",
+        cadence = RecurringBillCadence.MONTHLY,
+        anchorDate = anchor,
+        amountKind = RecurringBillAmountKind.FIXED,
+        fixedAmount = Money.ofMinor(5_000L, fixture.cny),
+        currency = fixture.cny,
+        handlingMode = RecurringBillHandlingMode.REMIND_ONLY,
+        autoPostAuthorized = false,
+        paused = false,
+        effectiveFrom = effectiveFrom,
+        effectiveUntil = null,
+        paymentAccountId = darkInsightsAssetCnyId,
+        categoryId = CategoryId("category-food"),
+        note = "",
+    )
+
+private class InMemoryRecurringBillStore : RecurringBillPersistencePort {
+    private val plans = mutableMapOf<String, RecurringBillPlanRecord>()
+    private val revisions = mutableMapOf<String, RecurringBillPlanRevisionRecord>()
+    private val occurrences = mutableMapOf<String, RecurringBillOccurrenceRecord>()
+    private val superseded = mutableSetOf<String>()
+    var failOccurrenceLoad: Boolean = false
+
+    val supersessionCount: Int
+        get() = superseded.size
+
+    private fun planKey(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+    ): String = ledgerId.value + "|" + planId.value
+
+    override fun <T> transaction(block: () -> T): T = block()
+
+    override fun loadPlan(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+    ): RecurringBillPlanRecord? = plans[planKey(ledgerId, planId)]
+
+    override fun loadPlans(ledgerId: LedgerId): List<RecurringBillPlanRecord> = plans.values.filter { it.ledgerId == ledgerId }.sortedBy { it.planId.value }
+
+    override fun insertPlan(plan: RecurringBillPlanRecord) {
+        plans[planKey(plan.ledgerId, plan.planId)] = plan
+    }
+
+    override fun insertPlanRevision(revision: RecurringBillPlanRevisionRecord) {
+        revisions[planKey(revision.ledgerId, revision.planId) + "|" + revision.revision] = revision
+    }
+
+    override fun updatePlanHeader(plan: RecurringBillPlanRecord) {
+        plans[planKey(plan.ledgerId, plan.planId)] = plan
+    }
+
+    override fun loadPlanRevision(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+        revision: Int,
+    ): RecurringBillPlanRevisionRecord? = revisions[planKey(ledgerId, planId) + "|" + revision]
+
+    override fun loadOccurrence(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+        occurrenceKey: RecurringBillOccurrenceKey,
+    ): RecurringBillOccurrenceRecord? =
+        occurrences[occurrenceKey.value]?.takeIf {
+            it.ledgerId == ledgerId && it.planId == planId && occurrenceKey.value !in superseded
+        }
+
+    override fun loadOccurrenceByKeyValue(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+        occurrenceKeyValue: String,
+    ): RecurringBillOccurrenceRecord? =
+        occurrences[occurrenceKeyValue]?.takeIf {
+            it.ledgerId == ledgerId && it.planId == planId && occurrenceKeyValue !in superseded
+        }
+
+    override fun loadOccurrences(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+    ): List<RecurringBillOccurrenceRecord> {
+        if (failOccurrenceLoad) error("simulated occurrence read failure")
+        return occurrences.values
+            .filter { it.ledgerId == ledgerId && it.planId == planId && it.key.value !in superseded }
+            .sortedWith(
+                compareBy<RecurringBillOccurrenceRecord> {
+                    it.scheduledDate.year * 10_000 + it.scheduledDate.month * 100 + it.scheduledDate.day
+                }.thenBy { it.key.value },
+            )
+    }
+
+    override fun loadOccurrencesForLedger(ledgerId: LedgerId): List<RecurringBillOccurrenceRecord> =
+        occurrences.values
+            .filter { it.ledgerId == ledgerId && it.key.value !in superseded }
+            .sortedWith(
+                compareBy<RecurringBillOccurrenceRecord> {
+                    it.scheduledDate.year * 10_000 + it.scheduledDate.month * 100 + it.scheduledDate.day
+                }.thenBy { it.key.value },
+            )
+
+    override fun insertOccurrence(occurrence: RecurringBillOccurrenceRecord) {
+        val existing = occurrences[occurrence.key.value]
+        val wasSuperseded = superseded.remove(occurrence.key.value)
+        occurrences[occurrence.key.value] =
+            if (existing != null && (wasSuperseded || existing.ledgerId == occurrence.ledgerId)) {
+                existing.copy(
+                    scheduledDate = occurrence.scheduledDate,
+                    planRevision = occurrence.planRevision,
+                    stage = occurrence.stage,
+                    autoPostEligible = occurrence.autoPostEligible,
+                    isOverdueNoBackfill = occurrence.isOverdueNoBackfill,
+                    updatedAt = occurrence.updatedAt,
+                    pinnedCadence = occurrence.pinnedCadence,
+                )
+            } else {
+                occurrence
+            }
+    }
+
+    override fun updateOccurrenceStage(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+        occurrenceKey: RecurringBillOccurrenceKey,
+        stage: RecurringBillOccurrenceStage,
+        autoPostEligible: Boolean,
+        isOverdueNoBackfill: Boolean,
+        updatedAt: Instant,
+    ): Boolean {
+        val existing = occurrences[occurrenceKey.value] ?: return false
+        if (existing.ledgerId != ledgerId || existing.planId != planId || occurrenceKey.value in superseded) return false
+        occurrences[occurrenceKey.value] =
+            existing.copy(
+                stage = stage,
+                autoPostEligible = autoPostEligible,
+                isOverdueNoBackfill = isOverdueNoBackfill,
+                updatedAt = updatedAt,
+            )
+        return true
+    }
+
+    override fun updateOccurrenceSchedule(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+        occurrenceKey: RecurringBillOccurrenceKey,
+        scheduledDate: RecurringBillDate,
+        stage: RecurringBillOccurrenceStage,
+        autoPostEligible: Boolean,
+        isOverdueNoBackfill: Boolean,
+        updatedAt: Instant,
+    ): Boolean {
+        val existing = occurrences[occurrenceKey.value] ?: return false
+        if (existing.ledgerId != ledgerId || existing.planId != planId || occurrenceKey.value in superseded) return false
+        occurrences[occurrenceKey.value] =
+            existing.copy(
+                scheduledDate = scheduledDate,
+                stage = stage,
+                autoPostEligible = autoPostEligible,
+                isOverdueNoBackfill = isOverdueNoBackfill,
+                updatedAt = updatedAt,
+            )
+        return true
+    }
+
+    override fun insertOccurrenceSupersession(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+        occurrenceKey: RecurringBillOccurrenceKey,
+        supersededAt: Instant,
+    ): Boolean = superseded.add(occurrenceKey.value)
+
+    override fun isOccurrenceSuperseded(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+        occurrenceKey: RecurringBillOccurrenceKey,
+    ): Boolean = occurrenceKey.value in superseded
+
+    override fun loadClaim(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+        occurrenceKey: RecurringBillOccurrenceKey,
+    ): RecurringBillOccurrenceClaimRecord? = null
+
+    override fun loadClaimById(
+        ledgerId: LedgerId,
+        claimId: String,
+    ): RecurringBillOccurrenceClaimRecord? = null
+
+    override fun claimRecurringBillOccurrence(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+        occurrenceKey: RecurringBillOccurrenceKey,
+        claimantKind: RecurringBillOccurrenceClaimantKind,
+        requestId: String,
+        claimId: String,
+        claimedAt: Instant,
+        autoPostGuard: RecurringBillAutoPostGuard?,
+    ): RecurringBillOccurrenceClaimOutcome = error("unused in gateway reconciliation test")
+
+    override fun settleRecurringBillOccurrenceClaim(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+        occurrenceKey: RecurringBillOccurrenceKey,
+        claimId: String,
+        transactionId: TransactionId,
+        linkId: String,
+        linkSource: RecurringBillOccurrenceLinkSource,
+        matchCandidateId: String?,
+        settledAt: Instant,
+    ): Boolean = false
+
+    override fun deleteRecurringBillOccurrenceClaim(
+        ledgerId: LedgerId,
+        claimId: String,
+    ): Boolean = false
+
+    override fun loadActiveLinkForOccurrence(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+        occurrenceKey: RecurringBillOccurrenceKey,
+    ): RecurringBillOccurrenceLinkRecord? = null
+
+    override fun loadActiveLinkForTransaction(
+        ledgerId: LedgerId,
+        transactionId: TransactionId,
+    ): RecurringBillOccurrenceLinkRecord? = null
+
+    override fun loadLinksForOccurrence(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+        occurrenceKey: RecurringBillOccurrenceKey,
+    ): List<RecurringBillOccurrenceLinkRecord> = emptyList()
+
+    override fun loadLink(
+        ledgerId: LedgerId,
+        linkId: String,
+    ): RecurringBillOccurrenceLinkRecord? = null
+
+    override fun revokeLink(
+        ledgerId: LedgerId,
+        linkId: String,
+        revokedAt: Instant,
+    ): Boolean = false
+
+    override fun loadMatchCandidate(
+        ledgerId: LedgerId,
+        candidateId: String,
+    ): RecurringBillMatchCandidateRecord? = null
+
+    override fun loadMatchCandidatesForOccurrence(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+        occurrenceKey: RecurringBillOccurrenceKey,
+    ): List<RecurringBillMatchCandidateRecord> = emptyList()
+
+    override fun loadAcceptedMatchCandidateForImport(
+        ledgerId: LedgerId,
+        importCandidateId: String,
+    ): RecurringBillMatchCandidateRecord? = null
+
+    override fun insertMatchCandidate(candidate: RecurringBillMatchCandidateRecord) = Unit
+
+    override fun updateMatchCandidateState(
+        ledgerId: LedgerId,
+        candidateId: String,
+        state: RecurringBillMatchCandidateState,
+        decidedAt: Instant,
+        transactionId: TransactionId?,
+    ): Boolean = false
+
+    override fun rejectPendingMatchCandidates(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+        occurrenceKey: RecurringBillOccurrenceKey,
+        decidedAt: Instant,
+    ): Boolean = false
+
+    override fun releaseRecurringBillMatchCandidates(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+        occurrenceKey: RecurringBillOccurrenceKey,
+        transactionId: TransactionId,
+        matchCandidateId: String?,
+        decidedAt: Instant,
+    ): Boolean = false
+
+    override fun staleRecurringBillMatchCandidatesForTransaction(
+        ledgerId: LedgerId,
+        transactionId: TransactionId,
+        decidedAt: Instant,
+    ): Boolean = false
+
+    override fun updateMatchCandidateTransaction(
+        ledgerId: LedgerId,
+        candidateId: String,
+        transactionId: TransactionId,
+    ): Boolean = false
+
+    override fun loadOpenDraft(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+        occurrenceKey: RecurringBillOccurrenceKey,
+    ): RecurringBillDraftRecord? = null
+
+    override fun insertDraft(draft: RecurringBillDraftRecord) = Unit
+
+    override fun updateDraftState(
+        ledgerId: LedgerId,
+        draftId: String,
+        state: RecurringBillDraftState,
+        updatedAt: Instant,
+    ): Boolean = false
+
+    override fun loadReminders(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+        occurrenceKey: RecurringBillOccurrenceKey,
+    ): List<RecurringBillReminderRecord> = emptyList()
+
+    override fun insertReminder(reminder: RecurringBillReminderRecord) = Unit
+
+    override fun loadAutoPostAttempt(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+        occurrenceKey: RecurringBillOccurrenceKey,
+    ): RecurringBillAutoPostAttemptRecord? = null
+
+    override fun insertAutoPostAttempt(attempt: RecurringBillAutoPostAttemptRecord): Boolean = false
+
+    override fun updateAutoPostAttempt(
+        ledgerId: LedgerId,
+        attemptId: String,
+        state: RecurringBillAutoPostAttemptState,
+        transactionId: TransactionId?,
+        updatedAt: Instant,
+    ): Boolean = false
+
+    override fun loadAutoPostReadiness(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+    ): RecurringBillAutoPostReadiness {
+        val plan = loadPlan(ledgerId, planId)
+        return RecurringBillAutoPostReadiness(
+            fixedAmountReady = plan?.current?.amountKind == RecurringBillAmountKind.FIXED && plan.current.fixedAmount != null,
+            crossEntryDedupeReady = true,
+            manualConflictReviewReady = true,
+        )
+    }
+
+    override fun loadEffectiveTransactionPostings(
+        ledgerId: LedgerId,
+        transactionId: TransactionId,
+    ): List<RecurringBillTransactionPosting> = emptyList()
+
+    override fun isTransactionEffective(
+        ledgerId: LedgerId,
+        transactionId: TransactionId,
+    ): Boolean = false
 }

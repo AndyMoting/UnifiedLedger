@@ -31,8 +31,9 @@ class RestoreSupportedSourceVersionsTest {
             RESTORE_SUPPORTED_SOURCE_VERSIONS.all { it < current },
             "every whitelisted version precedes the current one; the current version passes without the set",
         )
-        assertEquals(47L, current, "the current schema version must be v47 after the 46.sqm edge")
-        // The concrete admission this batch owes: 46 is the version the v47 edge migrates.
+        assertEquals(48L, current, "the current schema version must be v48 after the 47.sqm edge")
+        // The concrete admission this batch owes: 47 is the version the v48 edge migrates.
+        assertTrue(47L in RESTORE_SUPPORTED_SOURCE_VERSIONS, "the v47 backup the v48 edge migrates stays admitted")
         assertTrue(46L in RESTORE_SUPPORTED_SOURCE_VERSIONS, "the v46 backup the v47 edge migrates stays admitted")
         assertTrue(45L in RESTORE_SUPPORTED_SOURCE_VERSIONS, "the v45 backup the v46 edge migrates stays admitted")
         assertTrue(44L in RESTORE_SUPPORTED_SOURCE_VERSIONS, "the v44 backup the v45 edge migrates stays admitted")

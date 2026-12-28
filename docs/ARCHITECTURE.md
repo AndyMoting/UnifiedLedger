@@ -4,7 +4,7 @@
 
 仓库包含四个可构建的 Kotlin Multiplatform 共享库模块：`ledger-domain`、`ledger-application`、`ledger-data` 和 `app-ui`。另有 `android-app` 与 `desktop-app` 两个只做平台装配的组合根。12 个 RG 场景的领域、应用和持久化运行时均已进入共享库，`golden/rules-v2/` 已发布全部 12 个 case。
 
-`ledger-data` 使用 SQLDelight `2.3.2`，当前 schema 为 `v47`，迁移文件 `1.sqm`～`46.sqm`（`v1 -> v47`）。`46.sqm` 是 B16 的加性边（`v46 -> v47`）：新建账本作用域的 `suggestion_dismissal` 与 `suggestion_dedupe_state` 两张本地建议状态表，零回填；`45.sqm` 是 B14 的加性边（`v45 -> v46`）：新建周期账单计划、修订、期次、占用、候选、关联、提醒、草稿与自动入账尝试表及其索引；`44.sqm` 是 B13 的加性边（`v44 -> v45`）：新建原币信息注解表 `transaction_annotation_original_amount`（含不可变守卫触发器）与手工创建重放侧表 `manual_create_request_original_amount`；此前 `43.sqm` 是 B12 的加性边（`v43 -> v44`）：新建快捷记账模板表 `quick_entry_template` 与一键记账意图日志表 `quick_entry_one_tap_intent` 及其索引；`42.sqm` 是 `D-376` 的加性边：为 `import_source_record` 增加可空展示列，并新建 `import_payment_account_mapping` 与 `import_merchant_category_memory`。迁移链包含 `ALTER TABLE DROP COLUMN`（SQLite ≥ 3.35.0），Android system SQLite 自 API 34 满足；`ledger-data` 声明 minSdk 34。
+`ledger-data` 使用 SQLDelight `2.3.2`，当前 schema 为 `v48`，迁移文件 `1.sqm`～`47.sqm`（`v1 -> v48`）。`47.sqm` 是 B14 的加性边（`v47 -> v48`）：新建 `recurring_bill_occurrence_supersession` 标记表（旧期次行不删除），并配合稳定的周期身份键（v2 键）支持改期去重与已处理期次保护；`46.sqm` 是 B16 的加性边（`v46 -> v47`）：新建账本作用域的 `suggestion_dismissal` 与 `suggestion_dedupe_state` 两张本地建议状态表，零回填；`45.sqm` 是 B14 的加性边（`v45 -> v46`）：新建周期账单计划、修订、期次、占用、候选、关联、提醒、草稿与自动入账尝试表及其索引；`44.sqm` 是 B13 的加性边（`v44 -> v45`）：新建原币信息注解表 `transaction_annotation_original_amount`（含不可变守卫触发器）与手工创建重放侧表 `manual_create_request_original_amount`；此前 `43.sqm` 是 B12 的加性边（`v43 -> v44`）：新建快捷记账模板表 `quick_entry_template` 与一键记账意图日志表 `quick_entry_one_tap_intent` 及其索引；`42.sqm` 是 `D-376` 的加性边：为 `import_source_record` 增加可空展示列，并新建 `import_payment_account_mapping` 与 `import_merchant_category_memory`。迁移链包含 `ALTER TABLE DROP COLUMN`（SQLite ≥ 3.35.0），Android system SQLite 自 API 34 满足；`ledger-data` 声明 minSdk 34。
 
 技术基线：Kotlin Multiplatform `2.4.20`、Gradle Wrapper `9.5.0`、JDK 21、Compose Multiplatform `1.12.0`、`mochi-compose` `0.7.0`（`io.github.feice11:mochi-{compose,ios,nothing,icons}:0.7.0`）、Material3 `1.9.0`、Android Gradle Plugin `9.3.1`、min/compile/target SDK `34/37/37`。Android 只使用 system SQLite driver；Desktop 使用 `app.cash.sqldelight:sqlite-driver:2.3.2`（JDBC，传递 xerial `sqlite-jdbc` 3.51.3.0）。
 
@@ -152,7 +152,7 @@ Python 只用于旧账迁移、规则原型、来源解析实验和黄金结果�
 | 平台边界 | 已确定 | 业务核心共享，系统能力和 UI 平台独立 |
 | Python | 已确定 | 仅用于迁移、规则原型和黄金结果基线 |
 | 运行方式 | 已确定 | 本地优先；同步与 AI 默认关闭且不影响核心验收 |
-| 数据库与迁移 | 已确定 | SQLDelight `2.3.2`；Android 只用 system SQLite；Desktop 用 `sqlite-driver:2.3.2`（JDBC，xerial `sqlite-jdbc` 3.51.3.0）；当前 schema `v47`，`1.sqm`～`46.sqm` |
+| 数据库与迁移 | 已确定 | SQLDelight `2.3.2`；Android 只用 system SQLite；Desktop 用 `sqlite-driver:2.3.2`（JDBC，xerial `sqlite-jdbc` 3.51.3.0）；当前 schema `v48`，`1.sqm`～`47.sqm` |
 | UI 与导航库 | 部分已确定 | Compose Multiplatform `1.12.0` + `mochi-compose` `0.7.0`（`io.github.feice11:mochi-{compose,ios,nothing,icons}:0.7.0`）；Android 与 Desktop 统一使用 `DarkLedgerShell` / `QuietLedgerTheme`（`IOS` / `DEFAULT` / `NOTHING`）；导航库仍暂缓 |
 | 依赖注入方案 | 暂缓决定 | 模块构造关系和测试替身需求稳定后选择 |
 | RG-01 Golden JSON decoding | 已确定 | `ledger-application` commonMain 使用 `kotlinx-serialization-json 1.11.0` runtime-only；不启用 compiler plugin，不引入 Ktor |

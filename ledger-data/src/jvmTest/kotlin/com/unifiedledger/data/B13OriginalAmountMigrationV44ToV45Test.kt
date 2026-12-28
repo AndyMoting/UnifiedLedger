@@ -17,7 +17,7 @@ class B13OriginalAmountMigrationV44ToV45Test : MigrationTestSupport() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         try {
             LedgerDatabase.Schema.create(driver)
-            assertEquals(47L, LedgerDatabase.Schema.version)
+            assertEquals(48L, LedgerDatabase.Schema.version)
             assertEquals(
                 listOf(
                     "ledger_id",
@@ -222,6 +222,7 @@ class B13OriginalAmountMigrationV44ToV45Test : MigrationTestSupport() {
                 "recurring_bill_occurrence",
                 "recurring_bill_occurrence_claim",
                 "recurring_bill_match_candidate",
+                "recurring_bill_occurrence_supersession",
                 "recurring_bill_occurrence_link",
                 "recurring_bill_reminder",
                 "recurring_bill_draft",

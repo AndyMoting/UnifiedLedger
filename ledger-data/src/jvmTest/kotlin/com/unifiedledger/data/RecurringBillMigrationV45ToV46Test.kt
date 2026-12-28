@@ -29,7 +29,7 @@ class RecurringBillMigrationV45ToV46Test : MigrationTestSupport() {
         try {
             LedgerDatabase.Schema.create(driver)
 
-            assertEquals(47L, LedgerDatabase.Schema.version)
+            assertEquals(48L, LedgerDatabase.Schema.version)
             assertEquals(
                 listOf(
                     "recurring_bill_auto_post_attempt",
@@ -38,6 +38,7 @@ class RecurringBillMigrationV45ToV46Test : MigrationTestSupport() {
                     "recurring_bill_occurrence",
                     "recurring_bill_occurrence_claim",
                     "recurring_bill_occurrence_link",
+                    "recurring_bill_occurrence_supersession",
                     "recurring_bill_plan",
                     "recurring_bill_plan_revision",
                     "recurring_bill_reminder",

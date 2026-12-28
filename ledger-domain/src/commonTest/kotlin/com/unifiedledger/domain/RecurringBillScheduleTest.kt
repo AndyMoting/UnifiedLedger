@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 private val planId = RecurringBillPlanId("plan-b14")
@@ -474,19 +475,16 @@ class RecurringBillScheduleTest {
                 ),
             )
         assertEquals(listOf(billDate(2026, 4, 15)), resumedWake.newOccurrences.map { it.scheduledDate })
-        assertEquals(listOf(reclassifiedJanuary), resumedWake.existingOccurrences)
+        // F02: the resumed plan's effectiveFrom is 2026-03-20, so the reclassified January row is
+        // outside its effective range and becomes read-only superseded history instead of staying
+        // active or being deleted; only the April anchor is generated (no February/March backfill).
+        assertTrue(resumedWake.existingOccurrences.isEmpty())
         assertTrue(resumedWake.updatedExistingOccurrences.isEmpty())
-        assertEquals(listOf(reclassifiedJanuary), resumedWake.untouchedExistingOccurrences)
+        assertTrue(resumedWake.untouchedExistingOccurrences.isEmpty())
+        assertEquals(listOf(reclassifiedJanuary), resumedWake.supersededExistingOccurrences)
         assertEquals(
-            listOf(billDate(2026, 1, 15), billDate(2026, 4, 15)),
+            listOf(billDate(2026, 4, 15)),
             resumedWake.occurrences.map { it.scheduledDate },
-        )
-        assertEquals(
-            2,
-            resumedWake.occurrences
-                .map { it.key.value }
-                .toSet()
-                .size,
         )
         assertTrue(resumedWake.newOccurrences.none { it.scheduledDate < billDate(2026, 3, 20) })
         assertTrue(resumedWake.newOccurrences.all { it.stage == RecurringBillOccurrenceStage.UPCOMING })
@@ -1248,6 +1246,501 @@ class RecurringBillScheduleTest {
         assertEquals(existing, revisedWake.existingOccurrences)
         assertEquals(existing, revisedWake.untouchedExistingOccurrences)
         assertEquals(existing, revisedWake.occurrences)
+    }
+
+    private fun v2Occurrence(
+        plan: RecurringBillPlan,
+        scheduledDate: RecurringBillDate,
+        stage: RecurringBillOccurrenceStage = RecurringBillOccurrenceStage.UPCOMING,
+        creationDate: RecurringBillDate = scheduledDate,
+        protected: Boolean = false,
+    ): RecurringBillOccurrence =
+        RecurringBillOccurrence(
+            key = RecurringBillOccurrenceKey.forPeriod(plan.ledgerId, plan.planId, plan.cadence, creationDate),
+            planId = plan.planId,
+            ledgerId = plan.ledgerId,
+            scheduledDate = scheduledDate,
+            planRevision = plan.revision,
+            stage = stage,
+            autoPostEligible = false,
+            isOverdueNoBackfill = false,
+            isProtected = protected,
+        )
+
+    @Test
+    fun v2PeriodKeyIsCanonicalAndParserIsStrict() {
+        val monthly = RecurringBillOccurrenceKey.forPeriod(ledgerId, planId, RecurringBillCadence.MONTHLY, billDate(2026, 1, 31))
+        assertEquals(RecurringBillPeriodIdentity(RecurringBillCadence.MONTHLY, "2026-01"), monthly.period)
+        assertEquals("v2|10:ledger-b14|8:plan-b14|MONTHLY|7:2026-01|2026-01-31", monthly.value)
+        assertEquals(monthly, RecurringBillOccurrenceKey.parse(monthly.value))
+        assertFalse(monthly.isLegacyV1)
+        val v1 = RecurringBillOccurrenceKey(ledgerId, planId, billDate(2026, 1, 31))
+        assertEquals("v1|10:ledger-b14|8:plan-b14|2026-01-31", v1.value)
+        assertEquals(v1, RecurringBillOccurrenceKey.parse(v1.value))
+        assertTrue(v1.isLegacyV1)
+        assertNull(RecurringBillOccurrenceKey.parse("v2|10:ledger-b14|8:plan-b14|MONTHLY|7:2026-02|2026-01-31"))
+        assertNull(RecurringBillOccurrenceKey.parse("v2|10:ledger-b14|8:plan-b14|DAILY|7:2026-01|2026-01-31"))
+        assertNull(RecurringBillOccurrenceKey.parse("v2|10:ledger-b14|8:plan-b14|MONTHLY|7:2026-01|2026-01-31-extra"))
+        assertNull(RecurringBillOccurrenceKey.parse("v1|010:ledger-b14|8:plan-b14|2026-01-31"))
+        assertNull(RecurringBillOccurrenceKey.parse("v1|9:ledger-b14|8:plan-b14|2026-01-31"))
+        assertNull(RecurringBillOccurrenceKey.parse(""))
+        assertEquals("2026-Q1", recurringBillPeriodToken(RecurringBillCadence.QUARTERLY, billDate(2026, 2, 15)))
+        assertEquals("2026", recurringBillPeriodToken(RecurringBillCadence.YEARLY, billDate(2026, 12, 31)))
+        assertEquals("W2026-01-05", recurringBillPeriodToken(RecurringBillCadence.WEEKLY, billDate(2026, 1, 11)))
+        assertEquals("W2026-01-05", recurringBillPeriodToken(RecurringBillCadence.WEEKLY, billDate(2026, 1, 5)))
+    }
+
+    @Test
+    fun rescheduleMovesUnprocessedDatesWithinEachPeriodWhileKeepingEveryPersistedKey() {
+        val initialPlan =
+            billPlan(
+                anchorDate = billDate(2026, 1, 15),
+                effectiveFrom = billDate(2026, 1, 1),
+                revision = 1,
+            )
+        val first =
+            success(
+                wake(
+                    plan = initialPlan,
+                    windowStart = billDate(2026, 1, 1),
+                    windowEnd = billDate(2026, 3, 31),
+                    today = billDate(2026, 1, 15),
+                ),
+            )
+        val originalKeys = first.occurrences.map { it.key }
+        val revisedPlan =
+            billPlan(
+                anchorDate = billDate(2026, 1, 20),
+                effectiveFrom = billDate(2026, 1, 1),
+                revision = 2,
+            )
+        val second =
+            success(
+                wake(
+                    plan = revisedPlan,
+                    windowStart = billDate(2026, 1, 1),
+                    windowEnd = billDate(2026, 3, 31),
+                    today = billDate(2026, 1, 20),
+                    existing = first.occurrences,
+                ),
+            )
+        assertTrue(second.newOccurrences.isEmpty())
+        assertTrue(second.supersededExistingOccurrences.isEmpty())
+        assertEquals(
+            listOf(billDate(2026, 1, 20), billDate(2026, 2, 20), billDate(2026, 3, 20)),
+            second.existingOccurrences.map { it.scheduledDate },
+        )
+        assertEquals(originalKeys, second.existingOccurrences.map { it.key })
+        assertEquals(3, second.updatedExistingOccurrences.size)
+        assertEquals(
+            billDate(2026, 1, 15),
+            second.existingOccurrences
+                .first()
+                .key
+                .scheduledDate,
+        )
+        assertEquals(
+            "2026-01",
+            second.existingOccurrences
+                .first()
+                .key
+                .period
+                ?.token,
+        )
+        assertEquals(
+            3,
+            second.occurrences
+                .map { it.scheduledDate.month }
+                .toSet()
+                .size,
+        )
+        assertTrue(second.occurrences.all { it.planRevision == 1 })
+    }
+
+    @Test
+    fun monthlyAnchorReflowAndYearlyLeapAnchorMoveOneOccurrencePerPeriod() {
+        val monthlyPlan =
+            billPlan(
+                anchorDate = billDate(2028, 1, 29),
+                effectiveFrom = billDate(2028, 1, 1),
+                revision = 1,
+            )
+        val monthlyFirst =
+            success(
+                wake(
+                    plan = monthlyPlan,
+                    windowStart = billDate(2028, 1, 1),
+                    windowEnd = billDate(2028, 5, 31),
+                    today = billDate(2028, 1, 29),
+                ),
+            )
+        val monthlyKeys = monthlyFirst.occurrences.map { it.key }
+        val reflowed =
+            success(
+                wake(
+                    plan = billPlan(anchorDate = billDate(2028, 1, 30), effectiveFrom = billDate(2028, 1, 1), revision = 2),
+                    windowStart = billDate(2028, 1, 1),
+                    windowEnd = billDate(2028, 5, 31),
+                    today = billDate(2028, 1, 30),
+                    existing = monthlyFirst.occurrences,
+                ),
+            )
+        assertEquals(
+            listOf(
+                billDate(2028, 1, 30),
+                billDate(2028, 2, 29),
+                billDate(2028, 3, 30),
+                billDate(2028, 4, 30),
+                billDate(2028, 5, 30),
+            ),
+            reflowed.existingOccurrences.map { it.scheduledDate },
+        )
+        assertEquals(monthlyKeys, reflowed.existingOccurrences.map { it.key })
+        assertTrue(reflowed.newOccurrences.isEmpty())
+        assertTrue(reflowed.supersededExistingOccurrences.isEmpty())
+
+        val yearlyPlan =
+            billPlan(
+                anchorDate = billDate(2028, 2, 29),
+                cadence = RecurringBillCadence.YEARLY,
+                effectiveFrom = billDate(2028, 1, 1),
+                revision = 1,
+            )
+        val yearlyFirst =
+            success(
+                wake(
+                    plan = yearlyPlan,
+                    windowStart = billDate(2028, 1, 1),
+                    windowEnd = billDate(2030, 12, 31),
+                    today = billDate(2028, 1, 1),
+                ),
+            )
+        assertEquals(
+            listOf(billDate(2028, 2, 29), billDate(2029, 2, 28), billDate(2030, 2, 28)),
+            yearlyFirst.occurrences.map { it.scheduledDate },
+        )
+        val yearlyKeys = yearlyFirst.occurrences.map { it.key }
+        val yearlyMoved =
+            success(
+                wake(
+                    plan =
+                        billPlan(
+                            anchorDate = billDate(2028, 3, 15),
+                            cadence = RecurringBillCadence.YEARLY,
+                            effectiveFrom = billDate(2028, 1, 1),
+                            revision = 2,
+                        ),
+                    windowStart = billDate(2028, 1, 1),
+                    windowEnd = billDate(2030, 12, 31),
+                    today = billDate(2028, 3, 15),
+                    existing = yearlyFirst.occurrences,
+                ),
+            )
+        assertEquals(
+            listOf(billDate(2028, 3, 15), billDate(2029, 3, 15), billDate(2030, 3, 15)),
+            yearlyMoved.existingOccurrences.map { it.scheduledDate },
+        )
+        assertEquals(yearlyKeys, yearlyMoved.existingOccurrences.map { it.key })
+        assertTrue(yearlyMoved.newOccurrences.isEmpty())
+        assertTrue(yearlyMoved.supersededExistingOccurrences.isEmpty())
+    }
+
+    @Test
+    fun cadenceChangeSupersedesOldPeriodRowsAndGeneratesNewCadencePeriods() {
+        val monthlyPlan =
+            billPlan(
+                anchorDate = billDate(2026, 1, 15),
+                effectiveFrom = billDate(2026, 1, 1),
+                revision = 1,
+            )
+        val monthly =
+            success(
+                wake(
+                    plan = monthlyPlan,
+                    windowStart = billDate(2026, 1, 1),
+                    windowEnd = billDate(2026, 4, 30),
+                    today = billDate(2026, 1, 15),
+                ),
+            )
+        assertEquals(4, monthly.occurrences.size)
+        val quarterlyPlan =
+            billPlan(
+                anchorDate = billDate(2026, 1, 15),
+                cadence = RecurringBillCadence.QUARTERLY,
+                effectiveFrom = billDate(2026, 1, 1),
+                revision = 2,
+            )
+        val changed =
+            success(
+                wake(
+                    plan = quarterlyPlan,
+                    windowStart = billDate(2026, 1, 1),
+                    windowEnd = billDate(2026, 4, 30),
+                    today = billDate(2026, 1, 15),
+                    existing = monthly.occurrences,
+                ),
+            )
+        assertEquals(monthly.occurrences, changed.supersededExistingOccurrences)
+        assertTrue(changed.existingOccurrences.isEmpty())
+        assertTrue(changed.updatedExistingOccurrences.isEmpty())
+        assertTrue(changed.untouchedExistingOccurrences.isEmpty())
+        assertEquals(
+            listOf(billDate(2026, 1, 15), billDate(2026, 4, 15)),
+            changed.newOccurrences.map { it.scheduledDate },
+        )
+        assertTrue(changed.newOccurrences.all { it.key.period?.cadence == RecurringBillCadence.QUARTERLY })
+        assertTrue(changed.newOccurrences.all { it.planRevision == 2 })
+    }
+
+    @Test
+    fun protectedLinkedRowKeepsItsDateAndPeriodWhileUnprocessedRowsMoveAndNewPeriodsGenerate() {
+        val initialPlan =
+            billPlan(
+                anchorDate = billDate(2026, 1, 15),
+                effectiveFrom = billDate(2026, 1, 1),
+                revision = 1,
+            )
+        val first =
+            success(
+                wake(
+                    plan = initialPlan,
+                    windowStart = billDate(2026, 1, 1),
+                    windowEnd = billDate(2026, 2, 28),
+                    today = billDate(2026, 1, 15),
+                ),
+            )
+        val linkedJanuary = first.occurrences[0].copy(stage = RecurringBillOccurrenceStage.LINKED_CONFIRMED)
+        val february = first.occurrences[1]
+        val revisedPlan =
+            billPlan(
+                anchorDate = billDate(2026, 1, 20),
+                effectiveFrom = billDate(2026, 1, 1),
+                revision = 2,
+            )
+        val rescheduled =
+            success(
+                wake(
+                    plan = revisedPlan,
+                    windowStart = billDate(2026, 1, 1),
+                    windowEnd = billDate(2026, 3, 31),
+                    today = billDate(2026, 2, 20),
+                    existing = listOf(linkedJanuary, february),
+                ),
+            )
+        assertEquals(linkedJanuary, rescheduled.existingOccurrences.first())
+        assertEquals(linkedJanuary.key, rescheduled.existingOccurrences.first().key)
+        assertEquals(RecurringBillOccurrenceStage.LINKED_CONFIRMED, rescheduled.existingOccurrences.first().stage)
+        val movedFebruary = rescheduled.occurrences.single { it.key == february.key }
+        assertEquals(billDate(2026, 2, 20), movedFebruary.scheduledDate)
+        assertEquals(RecurringBillOccurrenceStage.DUE_REMINDER, movedFebruary.stage)
+        assertEquals(listOf(billDate(2026, 3, 20)), rescheduled.newOccurrences.map { it.scheduledDate })
+        assertTrue(rescheduled.supersededExistingOccurrences.isEmpty())
+        assertEquals(1, rescheduled.occurrences.count { it.scheduledDate.month == 1 })
+        assertEquals(3, rescheduled.occurrences.size)
+    }
+
+    @Test
+    fun claimProtectedRowWithChangedCadenceStaysAndBlocksSameDateDuplicate() {
+        val initialPlan =
+            billPlan(
+                anchorDate = billDate(2026, 1, 15),
+                effectiveFrom = billDate(2026, 1, 1),
+                revision = 1,
+            )
+        val protectedJanuary =
+            v2Occurrence(
+                plan = initialPlan,
+                scheduledDate = billDate(2026, 1, 15),
+                stage = RecurringBillOccurrenceStage.DUE_REMINDER,
+                protected = true,
+            )
+        val quarterlyPlan =
+            billPlan(
+                anchorDate = billDate(2026, 1, 15),
+                cadence = RecurringBillCadence.QUARTERLY,
+                effectiveFrom = billDate(2026, 1, 1),
+                revision = 2,
+            )
+        val result =
+            success(
+                wake(
+                    plan = quarterlyPlan,
+                    windowStart = billDate(2026, 1, 1),
+                    windowEnd = billDate(2026, 4, 30),
+                    today = billDate(2026, 1, 15),
+                    existing = listOf(protectedJanuary),
+                ),
+            )
+        assertEquals(listOf(protectedJanuary), result.existingOccurrences)
+        assertTrue(result.updatedExistingOccurrences.isEmpty())
+        assertTrue(result.supersededExistingOccurrences.isEmpty())
+        assertEquals(listOf(billDate(2026, 4, 15)), result.newOccurrences.map { it.scheduledDate })
+        assertEquals(1, result.occurrences.count { it.scheduledDate == billDate(2026, 1, 15) })
+    }
+
+    @Test
+    fun protectedUnprocessedRowLosesAutoPostEligibilityOnPauseOrWithdrawalWhileTerminalRowsStayUntouched() {
+        val authorizedPlan =
+            billPlan(
+                anchorDate = billDate(2026, 1, 15),
+                effectiveFrom = billDate(2026, 1, 15),
+                handlingMode = RecurringBillHandlingMode.AUTO_POST_AUTHORIZED,
+                autoPostAuthorized = true,
+                revision = 1,
+            )
+        val due =
+            success(
+                wake(
+                    plan = authorizedPlan,
+                    windowStart = billDate(2026, 1, 1),
+                    windowEnd = billDate(2026, 1, 31),
+                    today = billDate(2026, 1, 15),
+                ),
+            ).occurrences.single()
+        assertTrue(due.autoPostEligible)
+        val protectedDue = due.copy(isProtected = true)
+
+        val pausedPlan =
+            billPlan(
+                anchorDate = billDate(2026, 1, 15),
+                effectiveFrom = billDate(2026, 1, 15),
+                handlingMode = RecurringBillHandlingMode.AUTO_POST_AUTHORIZED,
+                autoPostAuthorized = true,
+                paused = true,
+                revision = 2,
+            )
+        val pausedResult =
+            success(
+                wake(
+                    plan = pausedPlan,
+                    windowStart = billDate(2026, 1, 1),
+                    windowEnd = billDate(2026, 1, 31),
+                    today = billDate(2026, 1, 15),
+                    existing = listOf(protectedDue),
+                ),
+            )
+        val pausedRow = pausedResult.existingOccurrences.single()
+        assertFalse(pausedRow.autoPostEligible)
+        assertEquals(due.key, pausedRow.key)
+        assertEquals(due.scheduledDate, pausedRow.scheduledDate)
+        assertEquals(due.planRevision, pausedRow.planRevision)
+        assertEquals(listOf(pausedRow), pausedResult.updatedExistingOccurrences)
+        assertTrue(pausedResult.supersededExistingOccurrences.isEmpty())
+
+        // A withdrawn authorization (handling back to REMIND_ONLY) clears the persisted flag too.
+        val withdrawnPlan =
+            billPlan(
+                anchorDate = billDate(2026, 1, 15),
+                effectiveFrom = billDate(2026, 1, 15),
+                handlingMode = RecurringBillHandlingMode.REMIND_ONLY,
+                autoPostAuthorized = false,
+                revision = 2,
+            )
+        val withdrawnResult =
+            success(
+                wake(
+                    plan = withdrawnPlan,
+                    windowStart = billDate(2026, 1, 1),
+                    windowEnd = billDate(2026, 1, 31),
+                    today = billDate(2026, 1, 15),
+                    existing = listOf(protectedDue),
+                ),
+            )
+        val withdrawnRow = withdrawnResult.existingOccurrences.single()
+        assertFalse(withdrawnRow.autoPostEligible)
+        assertEquals(due.key, withdrawnRow.key)
+        assertEquals(due.scheduledDate, withdrawnRow.scheduledDate)
+        assertEquals(listOf(withdrawnRow), withdrawnResult.updatedExistingOccurrences)
+
+        // Terminal stages (processed/frozen/skipped/draft-ready) stay verbatim even when a paused
+        // plan re-evaluates the wake.
+        val terminal =
+            protectedDue.copy(
+                stage = RecurringBillOccurrenceStage.LINKED_CONFIRMED,
+                autoPostEligible = true,
+            )
+        val terminalResult =
+            success(
+                wake(
+                    plan = pausedPlan,
+                    windowStart = billDate(2026, 1, 1),
+                    windowEnd = billDate(2026, 1, 31),
+                    today = billDate(2026, 1, 15),
+                    existing = listOf(terminal),
+                ),
+            )
+        assertEquals(listOf(terminal), terminalResult.existingOccurrences)
+        assertTrue(terminalResult.updatedExistingOccurrences.isEmpty())
+    }
+
+    @Test
+    fun legacyV1DuplicatesInOnePeriodConvergeToTheAnchorDatedCanonicalRow() {
+        val plan =
+            billPlan(
+                anchorDate = billDate(2026, 1, 15),
+                effectiveFrom = billDate(2026, 1, 1),
+            )
+        val anchorRow =
+            occurrence(
+                scheduledDate = billDate(2026, 1, 15),
+                stage = RecurringBillOccurrenceStage.UPCOMING,
+            )
+        val driftedDuplicate =
+            occurrence(
+                scheduledDate = billDate(2026, 1, 16),
+                stage = RecurringBillOccurrenceStage.UPCOMING,
+            )
+        val result =
+            success(
+                wake(
+                    plan = plan,
+                    windowStart = billDate(2026, 1, 1),
+                    windowEnd = billDate(2026, 1, 31),
+                    today = billDate(2026, 1, 10),
+                    existing = listOf(anchorRow, driftedDuplicate),
+                ),
+            )
+        assertEquals(listOf(anchorRow), result.existingOccurrences)
+        assertEquals(listOf(anchorRow), result.untouchedExistingOccurrences)
+        assertEquals(listOf(driftedDuplicate), result.supersededExistingOccurrences)
+        assertEquals(listOf(anchorRow), result.occurrences)
+        assertTrue(result.newOccurrences.isEmpty())
+    }
+
+    @Test
+    fun legacyV1PinnedCadenceDrivesPeriodIdentityWhenCurrentCadenceChanged() {
+        val legacy =
+            occurrence(
+                scheduledDate = billDate(2026, 2, 15),
+                stage = RecurringBillOccurrenceStage.UPCOMING,
+            ).copy(pinnedCadence = RecurringBillCadence.MONTHLY)
+        val quarterlyPlan =
+            billPlan(
+                anchorDate = billDate(2026, 2, 15),
+                cadence = RecurringBillCadence.QUARTERLY,
+                effectiveFrom = billDate(2026, 2, 15),
+                revision = 2,
+            )
+        val result =
+            success(
+                wake(
+                    plan = quarterlyPlan,
+                    windowStart = billDate(2026, 2, 1),
+                    windowEnd = billDate(2026, 4, 30),
+                    today = billDate(2026, 2, 1),
+                    existing = listOf(legacy),
+                ),
+            )
+        assertEquals(listOf(legacy), result.supersededExistingOccurrences)
+        assertTrue(result.existingOccurrences.isEmpty())
+        assertEquals(listOf(billDate(2026, 2, 15)), result.newOccurrences.map { it.scheduledDate })
+        assertTrue(
+            result.newOccurrences
+                .single()
+                .key
+                .period
+                ?.cadence == RecurringBillCadence.QUARTERLY,
+        )
     }
 }
 

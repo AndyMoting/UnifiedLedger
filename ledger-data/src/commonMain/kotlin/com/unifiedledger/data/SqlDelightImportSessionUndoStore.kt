@@ -18,8 +18,11 @@ import com.unifiedledger.application.ImportSessionUndoResult
 import com.unifiedledger.application.ImportSessionUndoVoidIds
 import com.unifiedledger.application.LedgerClock
 import com.unifiedledger.application.importSessionUndoFingerprint
+import com.unifiedledger.application.recurringBillToday
+import com.unifiedledger.application.releaseRecurringBillOccurrenceLink
 import com.unifiedledger.data.db.LedgerDatabase
 import com.unifiedledger.domain.LedgerId
+import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
 import com.unifiedledger.domain.isP705RestoreSupportedKind
 import kotlin.time.Instant
@@ -179,6 +182,8 @@ class SqlDelightImportSessionUndoStore(
             )
         }
 
+        val recurringBillStore = SqlDelightRecurringBillStore(database)
+        val recurringToday = recurringBillToday(clock)
         actual.forEachIndexed { index, member ->
             val ids = voidIds[index]
             database.ledgerQueries.claimTransactionVoidRequest(
@@ -221,6 +226,45 @@ class SqlDelightImportSessionUndoStore(
                 item_index = index.toLong(),
                 member_receipt_request_id = ids.memberRequestId.value,
                 transaction_id = member.transactionId,
+            )
+            // B14 F02/F01: undoing an import-confirmed member releases its recurring bill
+            // link and COMMITTED occurrence claim in this same transaction and returns the
+            // occurrence to manual review (history and revoked link rows stay).
+            val recurringLink =
+                recurringBillStore.loadActiveLinkForTransaction(
+                    request.ledgerId,
+                    TransactionId(member.transactionId),
+                )
+            if (recurringLink != null) {
+                val occurrence =
+                    recurringBillStore.loadOccurrenceByKeyValue(
+                        recurringLink.ledgerId,
+                        recurringLink.planId,
+                        recurringLink.occurrenceKey,
+                    )
+                if (occurrence != null) {
+                    releaseRecurringBillOccurrenceLink(
+                        store = recurringBillStore,
+                        link = recurringLink,
+                        occurrence = occurrence,
+                        releasedAt = createdAt,
+                        today = recurringToday,
+                    )
+                } else {
+                    check(recurringBillStore.revokeLink(recurringLink.ledgerId, recurringLink.linkId, createdAt)) {
+                        "Recurring bill link missing during import session undo"
+                    }
+                }
+            }
+            // B14 F01: every candidate bound to this voided member transaction (PENDING review
+            // candidates as well as an ACCEPTED candidate) is demoted to STALE, decided_at = now and
+            // detached from the voided transaction; the audit rows stay but no longer block
+            // reimport/relink or auto-post readiness. The released link's accepted candidate was
+            // already demoted by the shared release helper above.
+            recurringBillStore.staleRecurringBillMatchCandidatesForTransaction(
+                ledgerId = request.ledgerId,
+                transactionId = TransactionId(member.transactionId),
+                decidedAt = createdAt,
             )
         }
 

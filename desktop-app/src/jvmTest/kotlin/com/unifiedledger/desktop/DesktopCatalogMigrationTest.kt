@@ -486,10 +486,12 @@ class DesktopCatalogMigrationTest {
         // CURRENT schema, so both tables (and their guard triggers) go before 44.sqm recreates them.
         driver.execute(null, "DROP TABLE IF EXISTS transaction_annotation_original_amount", 0)
         driver.execute(null, "DROP TABLE IF EXISTS manual_create_request_original_amount", 0)
-        // ... and the B14 recurring-bill owners (45.sqm): the look-alike is built from the CURRENT
-        // schema, so all nine recurring owner tables must go or 45.sqm aborts on already-present
-        // tables. Children are dropped before their parents.
+        // ... and the B14 recurring-bill owners (45.sqm) plus the v48 supersession marker table
+        // (47.sqm): the look-alike is built from the CURRENT schema, so all ten recurring owner
+        // tables must go or 45.sqm/47.sqm abort on already-present tables. Children are dropped
+        // before their parents (the marker references the occurrence row).
         listOf(
+            "recurring_bill_occurrence_supersession",
             "recurring_bill_occurrence_link",
             "recurring_bill_auto_post_attempt",
             "recurring_bill_draft",

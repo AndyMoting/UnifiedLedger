@@ -106,6 +106,7 @@ class ImportEvidenceProbeIndexTest {
         // ... and the B14 recurring-bill owners (45.sqm): the fixture is built from the CURRENT
         // schema, so every child table must go before the v46 edge recreates it.
         listOf(
+            "recurring_bill_occurrence_supersession",
             "recurring_bill_occurrence_link",
             "recurring_bill_auto_post_attempt",
             "recurring_bill_draft",

@@ -87,7 +87,41 @@ class LedgerLeaseDarkRecurringBillGateway(
                 } else {
                     operations.updatePlan(request, expectedRevision)
                 }
-            result.toCommandOutcome("计划已保存")
+            when (result) {
+                is RecurringBillOperationResult.Rejected ->
+                    DarkRecurringBillCommandOutcome.Rejected(darkRecurringBillFailureMessage(result.failure))
+                is RecurringBillOperationResult.Success -> {
+                    // F02: reconcile the plan's occurrences inside the same write lease right after
+                    // the plan save, so an anchor edit (e.g. 15 -> 20) reschedules/supersedes the old
+                    // occurrence immediately instead of leaving a stale actionable row until the
+                    // user separately refreshes.
+                    val refreshed =
+                        try {
+                            val today = operations.today()
+                            val (windowStart, windowEnd) = darkRecurringBillWindow(today)
+                            operations.refreshOccurrences(
+                                ledgerId = ledgerId,
+                                planId = result.value.planId,
+                                windowStart = windowStart,
+                                windowEnd = windowEnd,
+                                today = today,
+                            )
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            null
+                        }
+                    when (refreshed) {
+                        is RecurringBillOperationResult.Success ->
+                            DarkRecurringBillCommandOutcome.Applied("计划已保存")
+                        is RecurringBillOperationResult.Rejected ->
+                            DarkRecurringBillCommandOutcome.Rejected(
+                                SAVE_REFRESH_REQUIRED_MESSAGE + "（" + darkRecurringBillFailureMessage(refreshed.failure) + "）",
+                            )
+                        null -> DarkRecurringBillCommandOutcome.Rejected(SAVE_REFRESH_REQUIRED_MESSAGE)
+                    }
+                }
+            }
         }
 
     override suspend fun setAutoPostAuthorization(
@@ -274,6 +308,7 @@ class LedgerLeaseDarkRecurringBillGateway(
         const val GENERATION_CHANGED_MESSAGE = "账本已切换，请刷新后再试"
         const val LOAD_UNAVAILABLE_MESSAGE = "读取周期账单失败，请稍后再试"
         const val SAVE_UNAVAILABLE_MESSAGE = "保存周期计划失败，请稍后再试"
+        const val SAVE_REFRESH_REQUIRED_MESSAGE = "计划已保存，但周期实例刷新未完成，请稍后点击刷新周期账单重试"
         const val REFRESH_UNAVAILABLE_MESSAGE = "刷新周期账单失败，请稍后再试"
         const val LINK_UNAVAILABLE_MESSAGE = "关联周期账单失败，请稍后再试"
         const val DRAFT_UNAVAILABLE_MESSAGE = "生成草稿失败，请稍后再试"

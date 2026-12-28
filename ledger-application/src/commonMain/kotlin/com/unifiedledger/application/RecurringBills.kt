@@ -262,6 +262,16 @@ data class RecurringBillOccurrenceRecord(
     val isOverdueNoBackfill: Boolean,
     val createdAt: Instant,
     val updatedAt: Instant,
+    /**
+     * Pinned plan-revision cadence for legacy v1 rows, read from recurring_bill_plan_revision.
+     * V2 keys encode cadence in the key itself. Null keeps pre-v48 construction compatible.
+     */
+    val pinnedCadence: RecurringBillCadence? = null,
+    /**
+     * Store-computed protection from trusted rows: any claim, an ACTIVE link, any auto-post
+     * attempt, an OPEN draft, or a PENDING/ACCEPTED match candidate. Never inferred by callers.
+     */
+    val isProtected: Boolean = false,
 ) {
     fun toDomainOccurrence(): RecurringBillOccurrence =
         RecurringBillOccurrence(
@@ -273,6 +283,8 @@ data class RecurringBillOccurrenceRecord(
             stage = stage,
             autoPostEligible = autoPostEligible,
             isOverdueNoBackfill = isOverdueNoBackfill,
+            pinnedCadence = pinnedCadence,
+            isProtected = isProtected,
         )
 }
 
@@ -453,6 +465,35 @@ interface RecurringBillPersistencePort {
         updatedAt: Instant,
     ): Boolean
 
+    /**
+     * Persists only scheduled_date and live classification for one active occurrence, keeping its
+     * persisted occurrence key and planRevision unchanged (F02 reschedule).
+     */
+    fun updateOccurrenceSchedule(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+        occurrenceKey: RecurringBillOccurrenceKey,
+        scheduledDate: RecurringBillDate,
+        stage: RecurringBillOccurrenceStage,
+        autoPostEligible: Boolean,
+        isOverdueNoBackfill: Boolean,
+        updatedAt: Instant,
+    ): Boolean
+
+    /** Idempotently marks one occurrence superseded; the occurrence row itself is never deleted. */
+    fun insertOccurrenceSupersession(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+        occurrenceKey: RecurringBillOccurrenceKey,
+        supersededAt: Instant,
+    ): Boolean
+
+    fun isOccurrenceSuperseded(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+        occurrenceKey: RecurringBillOccurrenceKey,
+    ): Boolean
+
     fun loadClaim(
         ledgerId: LedgerId,
         planId: RecurringBillPlanId,
@@ -551,6 +592,37 @@ interface RecurringBillPersistencePort {
         planId: RecurringBillPlanId,
         occurrenceKey: RecurringBillOccurrenceKey,
         decidedAt: Instant,
+    ): Boolean
+
+    /**
+     * Demotes a released link's match candidate (by id) and any ACCEPTED candidate bound to the
+     * same occurrence and transaction to STALE, clearing transaction_id and stamping decided_at
+     * while retaining the audit rows (F01 release/unlink cleanup).
+     */
+    fun releaseRecurringBillMatchCandidates(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+        occurrenceKey: RecurringBillOccurrenceKey,
+        transactionId: TransactionId,
+        matchCandidateId: String?,
+        decidedAt: Instant,
+    ): Boolean
+
+    /**
+     * Demotes every PENDING/ACCEPTED match candidate bound to a voided transaction to STALE,
+     * clearing transaction_id and stamping decided_at while retaining the audit rows.
+     */
+    fun staleRecurringBillMatchCandidatesForTransaction(
+        ledgerId: LedgerId,
+        transactionId: TransactionId,
+        decidedAt: Instant,
+    ): Boolean
+
+    /** Binds a PENDING/ACCEPTED match candidate to the formal transaction created on confirm. */
+    fun updateMatchCandidateTransaction(
+        ledgerId: LedgerId,
+        candidateId: String,
+        transactionId: TransactionId,
     ): Boolean
 
     fun loadOpenDraft(

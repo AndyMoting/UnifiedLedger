@@ -40,6 +40,10 @@ import com.unifiedledger.application.ImportRouteDecisionShape
 import com.unifiedledger.application.ImportRouteKind
 import com.unifiedledger.application.ImportSourceId
 import com.unifiedledger.application.ImportStatusHistoryId
+import com.unifiedledger.application.RecurringBillEvidenceKind
+import com.unifiedledger.application.RecurringBillImportMatchOccurrence
+import com.unifiedledger.application.RecurringBillMatchCandidateRecord
+import com.unifiedledger.application.RecurringBillMatchCandidateState
 import com.unifiedledger.application.RecurringBillOccurrenceClaimOutcome
 import com.unifiedledger.application.RecurringBillOccurrenceClaimRef
 import com.unifiedledger.application.RecurringBillOccurrenceLinkSource
@@ -52,14 +56,19 @@ import com.unifiedledger.application.importRouteDirectionMismatch
 import com.unifiedledger.application.importRouteFactsValid
 import com.unifiedledger.application.importRouteFundingNotAuthorized
 import com.unifiedledger.application.importRouteSettlementProven
+import com.unifiedledger.application.matchRecurringBillImport
+import com.unifiedledger.application.recurringBillAcceptedImportCandidateIsTrusted
 import com.unifiedledger.application.recurringBillImportClaimId
+import com.unifiedledger.application.recurringBillImportMatchFacts
 import com.unifiedledger.application.recurringBillLinkId
 import com.unifiedledger.application.validateImportFormalBindingAgainstCatalog
 import com.unifiedledger.data.db.LedgerDatabase
 import com.unifiedledger.domain.DomainResult
 import com.unifiedledger.domain.FormalTransaction
 import com.unifiedledger.domain.Money
+import com.unifiedledger.domain.RecurringBillOccurrenceKey
 import com.unifiedledger.domain.TransactionId
+import kotlin.time.Instant
 
 internal enum class ImportSpineFailurePoint {
     INTAKE_AFTER_CANDIDATE,
@@ -528,8 +537,6 @@ class SqlDelightImportSpineStore private constructor(
                 if (database.ledgerQueries.lastStatementChangedRowCount().executeAsOne() != 1L) {
                     return@transactionWithResult resolveConfirm(identity, snapshot)
                 }
-                val pendingRecurringClaim = claimImportRecurringBillOccurrence(identity, snapshot)
-                failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_RECURRING_BILL_CLAIM)
                 val routeContext = validateImportConfirmRoute(identity, snapshot, catalog)
                 val prepared =
                     validateImportConfirmFactsAndBuildInput(
@@ -538,11 +545,17 @@ class SqlDelightImportSpineStore private constructor(
                         catalog = catalog,
                         routeContext = routeContext,
                     )
+                // B14 F01: recurring candidates/claims are decided from the same resolved
+                // facts and stored trusted rows inside this confirm transaction, before the
+                // injected claim failure point and before any formal ID allocation/factory
+                // callback. Any later failure rolls these rows back with the receipt.
+                val recurring = prepareImportRecurringBillLink(identity, snapshot, prepared)
+                failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_RECURRING_BILL_CLAIM)
                 completeImportConfirm(
                     identity = identity,
                     snapshot = snapshot,
                     prepared = prepared,
-                    pendingRecurringClaim = pendingRecurringClaim,
+                    recurring = recurring,
                     allocateIds = allocateIds,
                     catalog = catalog,
                     createFormalTransaction = createFormalTransaction,
@@ -551,50 +564,202 @@ class SqlDelightImportSpineStore private constructor(
         }
     }
 
-    private fun claimImportRecurringBillOccurrence(
+    private fun prepareImportRecurringBillLink(
         identity: ImportRequestIdentity,
         snapshot: ImportCandidateDecisionSnapshot,
-    ): PendingImportRecurringClaim? {
+        prepared: PreparedImportConfirm,
+    ): ImportRecurringPreparation {
+        val facts =
+            recurringBillImportMatchFacts(
+                ledgerId = identity.ledgerId,
+                importSourceId = prepared.sourceId,
+                importCandidateId = snapshot.candidateId.value,
+                resolved = prepared.resolved,
+                decisionFields = prepared.decisionFields,
+                routeKind = prepared.routeKind,
+                candidateKind = prepared.candidateKind,
+            ) ?: return ImportRecurringPreparation.None
         val recurringBillStore = SqlDelightRecurringBillStore(database)
-        val candidate =
+        val plans = recurringBillStore.loadImportMatchPlans(identity.ledgerId)
+        val occurrences =
+            recurringBillStore.loadOccurrencesForLedger(identity.ledgerId).map { occurrence ->
+                RecurringBillImportMatchOccurrence(
+                    ledgerId = occurrence.ledgerId,
+                    planId = occurrence.planId,
+                    occurrenceKey = occurrence.key.value,
+                    scheduledDate = occurrence.scheduledDate,
+                    stage = occurrence.stage,
+                    pinnedCadence = occurrence.pinnedCadence,
+                )
+            }
+        val accepted =
             recurringBillStore.loadAcceptedMatchCandidateForImport(identity.ledgerId, snapshot.candidateId.value)
-                ?: return null
-        val occurrence =
-            recurringBillStore.loadOccurrenceByKeyValue(candidate.ledgerId, candidate.planId, candidate.occurrenceKey)
-                ?: abortImportSpine(
+        if (accepted != null) {
+            // A pre-accepted candidate is untrusted until recomputed against stored plan,
+            // occurrence, resolved facts and canonical evidence token. Any disagreement is a
+            // typed conflict and must leave zero candidate/claim/formal residue.
+            val occurrence =
+                recurringBillStore.loadOccurrenceByKeyValue(accepted.ledgerId, accepted.planId, accepted.occurrenceKey)
+            val matchOccurrence =
+                occurrence?.let { record ->
+                    RecurringBillImportMatchOccurrence(
+                        ledgerId = record.ledgerId,
+                        planId = record.planId,
+                        occurrenceKey = record.key.value,
+                        scheduledDate = record.scheduledDate,
+                        stage = record.stage,
+                        pinnedCadence = record.pinnedCadence,
+                    )
+                }
+            if (occurrence == null ||
+                matchOccurrence == null ||
+                !recurringBillAcceptedImportCandidateIsTrusted(accepted, facts, plans, matchOccurrence, occurrences)
+            ) {
+                abortImportSpine(
                     ImportCandidateDecisionResult.Rejected(
                         SpineDiagnostics.recurringBillClaimConflict(snapshot.candidateId),
                     ),
                 )
-        val claimId = recurringBillImportClaimId(identity.requestId)
-        val claimedAt = snapshot.explicitConfirmedAt ?: occurrence.createdAt.toString()
-        val outcome =
-            recurringBillStore.claimRecurringBillOccurrenceAt(
-                ledgerId = identity.ledgerId,
-                planId = candidate.planId,
-                occurrenceKey = occurrence.key,
-                claimantKind = com.unifiedledger.application.RecurringBillOccurrenceClaimantKind.IMPORT,
-                requestId = identity.requestId.value,
-                claimId = claimId,
-                claimedAt = claimedAt,
-                autoPostGuard = null,
-            )
-        if (outcome !is RecurringBillOccurrenceClaimOutcome.Claimed) {
-            abortImportSpine(
-                ImportCandidateDecisionResult.Rejected(
-                    SpineDiagnostics.recurringBillClaimConflict(snapshot.candidateId),
-                ),
+            }
+            val claimId = recurringBillImportClaimId(identity.requestId)
+            val claimedAt = snapshot.explicitConfirmedAt ?: occurrence.createdAt.toString()
+            val outcome =
+                recurringBillStore.claimRecurringBillOccurrenceAt(
+                    ledgerId = identity.ledgerId,
+                    planId = accepted.planId,
+                    occurrenceKey = occurrence.key,
+                    claimantKind = com.unifiedledger.application.RecurringBillOccurrenceClaimantKind.IMPORT,
+                    requestId = identity.requestId.value,
+                    claimId = claimId,
+                    claimedAt = claimedAt,
+                    autoPostGuard = null,
+                )
+            if (outcome !is RecurringBillOccurrenceClaimOutcome.Claimed) {
+                abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.recurringBillClaimConflict(snapshot.candidateId),
+                    ),
+                )
+            }
+            return ImportRecurringPreparation.Prepared(
+                claim =
+                    PendingImportRecurringClaim(
+                        claimRef =
+                            RecurringBillOccurrenceClaimRef(
+                                planId = accepted.planId,
+                                occurrenceKey = occurrence.key,
+                                claimantKind = com.unifiedledger.application.RecurringBillOccurrenceClaimantKind.IMPORT,
+                                claimId = claimId,
+                                matchCandidateId = accepted.candidateId,
+                            ),
+                        settledAt = claimedAt,
+                    ),
             )
         }
-        val claimRef =
-            RecurringBillOccurrenceClaimRef(
-                planId = candidate.planId,
-                occurrenceKey = occurrence.key,
-                claimantKind = com.unifiedledger.application.RecurringBillOccurrenceClaimantKind.IMPORT,
-                claimId = claimId,
-                matchCandidateId = candidate.candidateId,
+        val decision = matchRecurringBillImport(facts, plans, occurrences)
+        val uniqueStrong = decision.uniqueStrongMatch
+        if (uniqueStrong != null) {
+            val occurrence =
+                occurrences.firstOrNull { occurrence ->
+                    occurrence.ledgerId == identity.ledgerId &&
+                        occurrence.planId == uniqueStrong.planId &&
+                        occurrence.occurrenceKey == uniqueStrong.occurrenceKey
+                } ?: abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.recurringBillClaimConflict(snapshot.candidateId),
+                    ),
+                )
+            val occurrenceKey =
+                RecurringBillOccurrenceKey.parse(uniqueStrong.occurrenceKey)
+                    ?: abortImportSpine(
+                        ImportCandidateDecisionResult.Rejected(
+                            SpineDiagnostics.recurringBillClaimConflict(snapshot.candidateId),
+                        ),
+                    )
+            val existingAccepted =
+                recurringBillStore
+                    .loadMatchCandidatesForOccurrence(identity.ledgerId, uniqueStrong.planId, occurrenceKey)
+                    .any { candidate -> candidate.state == RecurringBillMatchCandidateState.ACCEPTED }
+            if (existingAccepted) {
+                abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.recurringBillClaimConflict(snapshot.candidateId),
+                    ),
+                )
+            }
+            val confirmedAt = snapshot.explicitConfirmedAt ?: prepared.resolved.occurredAt
+            recurringBillStore.insertMatchCandidate(
+                RecurringBillMatchCandidateRecord(
+                    ledgerId = identity.ledgerId,
+                    candidateId = uniqueStrong.candidateId,
+                    planId = uniqueStrong.planId,
+                    occurrenceKey = occurrence.occurrenceKey,
+                    transactionId = null,
+                    importCandidateId = snapshot.candidateId.value,
+                    evidenceKind = RecurringBillEvidenceKind.DATE_AMOUNT,
+                    state = RecurringBillMatchCandidateState.ACCEPTED,
+                    evidenceRef = uniqueStrong.evidenceRef,
+                    createdAt = Instant.parse(confirmedAt),
+                    decidedAt = Instant.parse(confirmedAt),
+                ),
             )
-        return PendingImportRecurringClaim(claimRef = claimRef, settledAt = claimedAt)
+            val claimId = recurringBillImportClaimId(identity.requestId)
+            val outcome =
+                recurringBillStore.claimRecurringBillOccurrenceAt(
+                    ledgerId = identity.ledgerId,
+                    planId = uniqueStrong.planId,
+                    occurrenceKey = occurrenceKey,
+                    claimantKind = com.unifiedledger.application.RecurringBillOccurrenceClaimantKind.IMPORT,
+                    requestId = identity.requestId.value,
+                    claimId = claimId,
+                    claimedAt = confirmedAt,
+                    autoPostGuard = null,
+                )
+            if (outcome !is RecurringBillOccurrenceClaimOutcome.Claimed) {
+                abortImportSpine(
+                    ImportCandidateDecisionResult.Rejected(
+                        SpineDiagnostics.recurringBillClaimConflict(snapshot.candidateId),
+                    ),
+                )
+            }
+            return ImportRecurringPreparation.Prepared(
+                claim =
+                    PendingImportRecurringClaim(
+                        claimRef =
+                            RecurringBillOccurrenceClaimRef(
+                                planId = uniqueStrong.planId,
+                                occurrenceKey = occurrenceKey,
+                                claimantKind = com.unifiedledger.application.RecurringBillOccurrenceClaimantKind.IMPORT,
+                                claimId = claimId,
+                                matchCandidateId = uniqueStrong.candidateId,
+                            ),
+                        settledAt = confirmedAt,
+                    ),
+            )
+        }
+        val pendingMatches = decision.pendingReviewMatches
+        if (pendingMatches.isEmpty()) return ImportRecurringPreparation.None
+        val confirmedAt = snapshot.explicitConfirmedAt ?: prepared.resolved.occurredAt
+        val pendingCandidateIds = mutableListOf<String>()
+        for (match in pendingMatches) {
+            recurringBillStore.insertMatchCandidate(
+                RecurringBillMatchCandidateRecord(
+                    ledgerId = identity.ledgerId,
+                    candidateId = match.candidateId,
+                    planId = match.planId,
+                    occurrenceKey = match.occurrenceKey,
+                    transactionId = null,
+                    importCandidateId = snapshot.candidateId.value,
+                    evidenceKind = match.evidenceKind,
+                    state = RecurringBillMatchCandidateState.PENDING,
+                    evidenceRef = match.evidenceRef,
+                    createdAt = Instant.parse(confirmedAt),
+                    decidedAt = null,
+                ),
+            )
+            pendingCandidateIds += match.candidateId
+        }
+        return ImportRecurringPreparation.Prepared(pendingMatchCandidateIds = pendingCandidateIds)
     }
 
     private fun validateImportConfirmRoute(
@@ -1269,6 +1434,9 @@ class SqlDelightImportSpineStore private constructor(
             hasRoute = routeContext.hasRoute,
             routeSequence = routeContext.routeSequence,
             decisionFields = routeContext.decisionFields,
+            sourceId = routeContext.sourceId,
+            routeKind = routeContext.routeKind,
+            candidateKind = routeContext.candidateKind,
         )
     }
 
@@ -1276,7 +1444,7 @@ class SqlDelightImportSpineStore private constructor(
         identity: ImportRequestIdentity,
         snapshot: ImportCandidateDecisionSnapshot,
         prepared: PreparedImportConfirm,
-        pendingRecurringClaim: PendingImportRecurringClaim?,
+        recurring: ImportRecurringPreparation,
         allocateIds: () -> ImportCommitIds,
         catalog: com.unifiedledger.domain.LedgerCatalog,
         createFormalTransaction: (input: ImportCandidateFormalizationInput, ids: ImportCommitIds) -> DomainResult<ImportFormalCommit>,
@@ -1480,6 +1648,21 @@ class SqlDelightImportSpineStore private constructor(
             confirmed_at = snapshot.explicitConfirmedAt,
         )
         failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_CONFIRMATION)
+        val pendingRecurringClaim = (recurring as? ImportRecurringPreparation.Prepared)?.claim
+        val pendingRecurringCandidateIds =
+            (recurring as? ImportRecurringPreparation.Prepared)?.pendingMatchCandidateIds ?: emptyList()
+        if (pendingRecurringCandidateIds.isNotEmpty()) {
+            val recurringBillStore = SqlDelightRecurringBillStore(database)
+            for (candidateId in pendingRecurringCandidateIds) {
+                check(
+                    recurringBillStore.updateMatchCandidateTransaction(
+                        identity.ledgerId,
+                        candidateId,
+                        created.transaction.transaction.id,
+                    ),
+                ) { "Recurring bill pending match candidate missing during import confirm" }
+            }
+        }
         database.ledgerQueries.insertImportReceipt(
             ledger_id = identity.ledgerId.value,
             request_id = identity.requestId.value,
@@ -1507,6 +1690,14 @@ class SqlDelightImportSpineStore private constructor(
                     settledAt = pendingRecurringClaim.settledAt,
                 ),
             ) { "Recurring bill occurrence settle failed after a successful import claim" }
+            // A settled unique-strong match rejects any other PENDING candidates for the
+            // same occurrence; only the accepted link candidate keeps its transaction binding.
+            recurringBillStore.rejectPendingMatchCandidates(
+                ledgerId = claimRef.occurrenceKey.ledgerId,
+                planId = claimRef.planId,
+                occurrenceKey = claimRef.occurrenceKey,
+                decidedAt = Instant.parse(pendingRecurringClaim.settledAt),
+            )
             failure.failAt(ImportSpineFailurePoint.CONFIRM_AFTER_RECURRING_BILL_SETTLE)
         }
         return ImportCandidateDecisionResult.Accepted(
@@ -1531,6 +1722,15 @@ class SqlDelightImportSpineStore private constructor(
         val claimRef: RecurringBillOccurrenceClaimRef,
         val settledAt: String,
     )
+
+    private sealed interface ImportRecurringPreparation {
+        data object None : ImportRecurringPreparation
+
+        data class Prepared(
+            val claim: PendingImportRecurringClaim? = null,
+            val pendingMatchCandidateIds: List<String> = emptyList(),
+        ) : ImportRecurringPreparation
+    }
 
     private data class ImportConfirmRouteContext(
         val hasRoute: Boolean,
@@ -1566,6 +1766,9 @@ class SqlDelightImportSpineStore private constructor(
         val hasRoute: Boolean,
         val routeSequence: Long,
         val decisionFields: ImportConfirmDecisionFields,
+        val sourceId: String,
+        val routeKind: ImportRouteKind?,
+        val candidateKind: String,
     )
 
     override fun commitRejectOnce(
