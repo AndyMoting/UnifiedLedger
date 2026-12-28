@@ -46,6 +46,8 @@ fun DarkLedgerShell(
     tagMerchantGateway: DarkTagMerchantGateway? = null,
     lendingGateway: DarkLendingGateway? = null,
     appResumeNonce: Int = 0,
+    appForeground: Boolean = true,
+    clockChangeNonce: Int = 0,
 ) {
     val darkTheme = isDarkAppearance(LocalAppearancePreferences.current.appearance())
     var selectedTabName by rememberSaveable { mutableStateOf(initialTab.name) }
@@ -61,9 +63,11 @@ fun DarkLedgerShell(
     var ledgerRequestedMonthEncoded by rememberSaveable(ledgerGenerationKey) { mutableStateOf<String?>(null) }
     var insightsRequestedMonthEncoded by rememberSaveable(ledgerGenerationKey) { mutableStateOf<String?>(null) }
     var calendarRequestedDateEncoded by rememberSaveable(ledgerGenerationKey) { mutableStateOf<String?>(null) }
+    var ledgerRequestedFocusDateEncoded by rememberSaveable(ledgerGenerationKey) { mutableStateOf<String?>(null) }
     val ledgerRequestedMonth = darkDecodeMonthAnchor(ledgerRequestedMonthEncoded)
     val insightsRequestedMonth = darkDecodeMonthAnchor(insightsRequestedMonthEncoded)
     val calendarRequestedDate = darkDecodeDateAnchor(calendarRequestedDateEncoded)
+    val ledgerRequestedFocusDate = darkDecodeDateAnchor(ledgerRequestedFocusDateEncoded)
     var selectedAccount by remember { mutableStateOf<DarkAssetAccountItem?>(null) }
     var selectedDetailId by rememberSaveable { mutableStateOf<String?>(null) }
     val unresolvedOperations = remember(ledgerGenerationKey) { DarkUnresolvedOperationHolder() }
@@ -144,6 +148,7 @@ fun DarkLedgerShell(
     var insightsNestedBackHandler by remember { mutableStateOf<(() -> Boolean)?>(null) }
     var detailNestedBackHandler by remember { mutableStateOf<(() -> Boolean)?>(null) }
     var ledgerNestedBackHandler by remember { mutableStateOf<(() -> Boolean)?>(null) }
+    var calendarNestedBackHandler by remember { mutableStateOf<(() -> Boolean)?>(null) }
     val routeReplacementTransactionId = remaining6.routeReplacementTransactionId?.let(::TransactionId)
     val remaining6Wiring =
         rememberDarkShellRemaining6Wiring(
@@ -231,6 +236,7 @@ fun DarkLedgerShell(
         accountFlowNestedBackHandler = accountFlowNestedBackHandler,
         insightsNestedBackHandler = insightsNestedBackHandler,
         ledgerNestedBackHandler = ledgerNestedBackHandler,
+        calendarNestedBackHandler = calendarNestedBackHandler,
         onSelectedTabChange = { selectedTabName = it.name },
         onShowMineChange = { showMine = it },
         onShowSearchChange = { showSearch = it },
@@ -265,10 +271,15 @@ fun DarkLedgerShell(
         onAccountFlowNestedBackHandlerChange = { accountFlowNestedBackHandler = it },
         onInsightsNestedBackHandlerChange = { insightsNestedBackHandler = it },
         onLedgerNestedBackHandlerChange = { ledgerNestedBackHandler = it },
+        onCalendarNestedBackHandlerChange = { calendarNestedBackHandler = it },
         detailNestedBackHandler = detailNestedBackHandler,
         onDetailNestedBackHandlerChange = { detailNestedBackHandler = it },
         calendarRequestedDate = calendarRequestedDate,
         onCalendarRequestedDateChange = { calendarRequestedDateEncoded = darkEncodeDateAnchor(it) },
+        ledgerRequestedFocusDate = ledgerRequestedFocusDate,
+        onLedgerRequestedFocusDateChange = { ledgerRequestedFocusDateEncoded = darkEncodeDateAnchor(it) },
         appResumeNonce = appResumeNonce,
+        appForeground = appForeground,
+        clockChangeNonce = clockChangeNonce,
     )
 }

@@ -14,6 +14,10 @@ internal sealed interface DarkShellAndroidBackAction {
         val handler: () -> Boolean,
     ) : DarkShellAndroidBackAction
 
+    data class InvokeCalendarNested(
+        val handler: () -> Boolean,
+    ) : DarkShellAndroidBackAction
+
     data class InvokeLedgerNested(
         val handler: () -> Boolean,
     ) : DarkShellAndroidBackAction
@@ -30,7 +34,8 @@ internal sealed interface DarkShellAndroidBackAction {
  * dismissing the account flow, and the shared budget sheet handler wins over the tab/app back
  * fallback on every tab except Calendar whenever no higher-priority modal overlay (or Mine) is
  * on top. The ledger tab's focused-day handler follows the modal budget handler so Back returns
- * from the focused day to the monthly flow list. Calendar never inherits either helper.
+ * from the focused day to the monthly flow list. Calendar never inherits either helper; its own
+ * nested handler (annual matrix / appearance sheet) has priority only on the Calendar tab.
  */
 internal fun darkShellAndroidBackAction(
     topOverlay: DarkShellOverlay?,
@@ -40,11 +45,13 @@ internal fun darkShellAndroidBackAction(
     insightsNestedBackHandler: (() -> Boolean)?,
     detailNestedBackHandler: (() -> Boolean)? = null,
     ledgerNestedBackHandler: (() -> Boolean)? = null,
+    calendarNestedBackHandler: (() -> Boolean)? = null,
 ): DarkShellAndroidBackAction {
     val accountHandler = accountNestedBackHandler
     val insightsHandler = insightsNestedBackHandler
     val detailHandler = detailNestedBackHandler
     val ledgerHandler = ledgerNestedBackHandler
+    val calendarHandler = calendarNestedBackHandler
     return when {
         topOverlay == DarkShellOverlay.ACCOUNT && accountHandler != null ->
             DarkShellAndroidBackAction.InvokeAccountNested(accountHandler)
@@ -54,6 +61,8 @@ internal fun darkShellAndroidBackAction(
         showMine -> DarkShellAndroidBackAction.Unhandled
         selectedTab != DarkShellTab.CALENDAR && insightsHandler != null ->
             DarkShellAndroidBackAction.InvokeInsightsNested(insightsHandler)
+        selectedTab == DarkShellTab.CALENDAR && calendarHandler != null ->
+            DarkShellAndroidBackAction.InvokeCalendarNested(calendarHandler)
         selectedTab == DarkShellTab.LEDGER && ledgerHandler != null ->
             DarkShellAndroidBackAction.InvokeLedgerNested(ledgerHandler)
         else -> DarkShellAndroidBackAction.Unhandled

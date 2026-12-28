@@ -23,11 +23,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -50,9 +54,13 @@ import com.unifiedledger.application.P806CalendarView
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.ui.LocalAmountMask
+import com.unifiedledger.ui.LocalAppearancePreferences
+import com.unifiedledger.ui.LocalFeedbackPolicy
 import com.unifiedledger.ui.LocalUiStylePreset
 import com.unifiedledger.ui.theme.DARK_LEDGER_TABULAR_NUM_FEATURE
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.YearMonth
 import ui.feice.mochi.basic.MochiChip
@@ -70,13 +78,68 @@ internal fun CalendarTabScreen(
     modifier: Modifier = Modifier,
     onOpenTransaction: (TransactionId) -> Unit = {},
     onOpenLedgerMonth: (YearMonth) -> Unit = {},
+    onOpenLedgerDay: (LocalDate) -> Unit = {},
     requestedDate: LocalDate? = null,
     onRequestedDateConsumed: () -> Unit = {},
     privacyHidden: Boolean = LocalAmountMask.current,
     onHeaderStateChange: ((title: String, progress: Float) -> Unit)? = null,
+    calendarGateway: CalendarReadGateway? = null,
+    onCalendarNestedBackHandlerChanged: ((() -> Boolean)?) -> Unit = {},
+    ambientForeground: Boolean = true,
+    ambientCovered: Boolean = false,
+    appResumeNonce: Int = 0,
+    clockChangeNonce: Int = 0,
+    ambientClockOverride: CalendarAmbientClock? = null,
+    onOverlayOpenChanged: (Boolean) -> Unit = {},
 ) {
     val colors = DarkLedgerTheme.colors
     val preset = LocalUiStylePreset.current
+    val preferences = LocalAppearancePreferences.current
+    val ambientMode = preferences.ambientMode()
+    val reducedMotion = LocalFeedbackPolicy.current.reducedMotionActive
+    val controller = calendarState.controller
+    val scope = rememberCoroutineScope()
+    val ambientMotion = remember { CalendarAmbientMotion() }
+    val ambientClock = remember(ambientClockOverride) { ambientClockOverride ?: CalendarAmbientClock() }
+    var showYearMatrix by rememberSaveable { mutableStateOf(false) }
+    val initialMatrixYear = controller.month.year
+    var yearMatrixYear by rememberSaveable { mutableStateOf(initialMatrixYear) }
+    var yearMatrixSeedScope by rememberSaveable { mutableStateOf(calendarState.savedStateScope) }
+    var yearMatrixSeedYear by rememberSaveable { mutableStateOf(initialMatrixYear) }
+    var yearMatrixRetryKey by rememberSaveable { mutableStateOf(0) }
+    var showAmbientAppearance by rememberSaveable { mutableStateOf(false) }
+    val yearPresenceController = remember(calendarGateway, calendarState.savedStateScope) { CalendarYearPresenceController(calendarGateway) }
+    LaunchedEffect(yearPresenceController, dataVersion) {
+        yearPresenceController.onDataVersionChanged(dataVersion)
+    }
+    LaunchedEffect(calendarState.savedStateScope, controller.month.year) {
+        val scopeKey = calendarState.savedStateScope
+        val activeYear = controller.month.year
+        if (yearMatrixSeedScope != scopeKey || yearMatrixSeedYear != activeYear) {
+            yearMatrixSeedScope = scopeKey
+            yearMatrixSeedYear = activeYear
+            yearMatrixYear = activeYear
+        }
+    }
+    val ambientEffectsActive =
+        calendarAmbientEffectsRunning(
+            mode = ambientMode,
+            calendarVisible = true,
+            appForeground = ambientForeground,
+            coveredByModal = ambientCovered || showYearMatrix || showAmbientAppearance,
+            reducedMotion = reducedMotion,
+        )
+    val ambientScene = ambientClock.scene(mode = ambientMode, active = ambientEffectsActive)
+    LaunchedEffect(ambientMode, ambientEffectsActive, appResumeNonce, clockChangeNonce, ambientClock.boundaryTick) {
+        ambientClock.refresh()
+        if (!ambientEffectsActive) return@LaunchedEffect
+        if (!calendarAmbientShouldScheduleNextBoundary(ambientMode, ambientEffectsActive)) return@LaunchedEffect
+        delay(calendarAmbientNextBoundaryMillis(ambientClock.now, ambientClock.timeZone))
+        ambientClock.advanceBoundary()
+    }
+    LaunchedEffect(ambientEffectsActive) {
+        if (!ambientEffectsActive) ambientMotion.clearRipple()
+    }
     val listState = rememberLazyListState()
     val collapseProgress =
         remember(listState) {
@@ -94,15 +157,64 @@ internal fun CalendarTabScreen(
             report(QUIET_CALENDAR_HEADER_TITLE, progress)
         }
     }
-    val controller = calendarState.controller
     LaunchedEffect(controller, ledgerActiveMonth) {
         calendarState.seedMonthFromLedger(ledgerActiveMonth)
     }
     var pendingScrollRestore by remember(controller, calendarState.savedStateScope) { mutableStateOf(true) }
+    val yearMatrixVisible = showYearMatrix
+    LaunchedEffect(yearPresenceController, yearMatrixVisible, yearMatrixYear, dataVersion, yearMatrixRetryKey) {
+        if (yearMatrixVisible) {
+            yearPresenceController.load(year = yearMatrixYear, force = yearMatrixRetryKey > 0)
+        }
+    }
+    val selectedDateForPresence = controller.selectedDate
+    val selectedDayViewForPresence =
+        (controller.monthResult as? CalendarMonthResult.Ready)?.view?.days?.firstOrNull { day -> day.date == selectedDateForPresence }
+    val selectedDayPresenceYear =
+        selectedDateForPresence?.takeIf { selectedDayViewForPresence?.transactionCount == 0 }?.year
+    // cancellationVersion restarts this read when a dismissed matrix evicts its cancelled Loading entry.
+    LaunchedEffect(selectedDayPresenceYear, dataVersion, yearPresenceController, yearPresenceController.cancellationVersion) {
+        val year = selectedDayPresenceYear ?: return@LaunchedEffect
+        yearPresenceController.load(year = year)
+    }
+    val overlayOpen = showYearMatrix || showAmbientAppearance
+    LaunchedEffect(overlayOpen) {
+        onOverlayOpenChanged(overlayOpen)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onOverlayOpenChanged(false) }
+    }
+    val latestOnCalendarBackHandler = rememberUpdatedState(onCalendarNestedBackHandlerChanged)
+    val latestDismissOverlay =
+        rememberUpdatedState(
+            {
+                if (showYearMatrix) {
+                    showYearMatrix = false
+                    true
+                } else if (showAmbientAppearance) {
+                    showAmbientAppearance = false
+                    true
+                } else {
+                    false
+                }
+            },
+        )
+    DisposableEffect(overlayOpen) {
+        val handler: (() -> Boolean)? =
+            if (overlayOpen) {
+                { latestDismissOverlay.value() }
+            } else {
+                null
+            }
+        latestOnCalendarBackHandler.value(handler)
+        onDispose { latestOnCalendarBackHandler.value(null) }
+    }
     LaunchedEffect(controller, calendarState, requestedDate) {
         val target = requestedDate ?: return@LaunchedEffect
         // An explicit requested-date navigation owns the viewport: never restore the prior deep
         // scroll anchor once the requested month/day finishes loading.
+        showYearMatrix = false
+        showAmbientAppearance = false
         pendingScrollRestore = false
         calendarApplyRequestedDate(controller, calendarState, target)
         listState.scrollToItem(0, 0)
@@ -168,6 +280,15 @@ internal fun CalendarTabScreen(
             modifier
                 .fillMaxSize()
                 .then(
+                    if (ambientEffectsActive) {
+                        Modifier.calendarAmbientTapObserver(
+                            active = true,
+                            onCompletedTap = { center -> ambientMotion.startRipple(center) },
+                        )
+                    } else {
+                        Modifier
+                    },
+                ).then(
                     if (!isIosLiquidGlassEnabled(preset)) {
                         Modifier.background(colors.bg)
                     } else {
@@ -175,6 +296,12 @@ internal fun CalendarTabScreen(
                     },
                 ),
     ) {
+        CalendarAmbientBackdrop(
+            active = ambientEffectsActive,
+            scene = ambientScene,
+            motion = ambientMotion,
+            modifier = Modifier.matchParentSize(),
+        )
         LazyColumn(
             modifier =
                 Modifier
@@ -202,24 +329,63 @@ internal fun CalendarTabScreen(
                         progress = { collapseProgress.value },
                         modifier = Modifier.weight(1f),
                     )
+                    Box(
+                        modifier =
+                            Modifier
+                                .heightIn(min = 38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .semantics {
+                                    contentDescription = "日历外观与氛围，当前：${ambientMode.label}"
+                                }.clickable(role = Role.Button) { showAmbientAppearance = true }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = CALENDAR_AMBIENT_APPEARANCE_ENTRY_TEXT,
+                                color = colors.accentText,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = ambientMode.label,
+                                color = colors.muted,
+                                fontSize = 9.sp,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                     PrivacyMaskToggleButton()
                 }
             }
             item(key = "calendar-month-stepper") {
-                DarkInsightsPeriodStepper(
-                    label = calendarMonthTitle(controller.month),
-                    previousLabel = "上一月",
-                    nextLabel = "下一月",
-                    enabled = true,
-                    onPrevious = {
-                        calendarState.pinMonth()
-                        controller.stepMonth(-1)
-                    },
-                    onNext = {
-                        calendarState.pinMonth()
-                        controller.stepMonth(1)
-                    },
-                )
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    DarkInsightsPeriodStepper(
+                        label = calendarMonthTitle(controller.month),
+                        previousLabel = "上一月",
+                        nextLabel = "下一月",
+                        enabled = true,
+                        onPrevious = {
+                            calendarState.pinMonth()
+                            controller.stepMonth(-1)
+                        },
+                        onNext = {
+                            calendarState.pinMonth()
+                            controller.stepMonth(1)
+                        },
+                    )
+                    QuietSurfaceButton(
+                        text = "${controller.month.year} 年 · ${CALENDAR_YEAR_ENTRY_PREFIX}",
+                        onClick = {
+                            yearMatrixRetryKey = 0
+                            showYearMatrix = true
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
             when (val monthResult = controller.monthResult) {
                 CalendarMonthResult.Loading ->
@@ -262,6 +428,7 @@ internal fun CalendarTabScreen(
                     val selectedDate = controller.selectedDate
                     if (selectedDate != null) {
                         val selectedDay = view.days.firstOrNull { day -> day.date == selectedDate }
+                        val selectedYearState = yearPresenceController.stateFor(selectedDate.year)
                         item(key = "calendar-selected-summary") {
                             CalendarSelectedDaySummary(
                                 date = selectedDate,
@@ -277,9 +444,16 @@ internal fun CalendarTabScreen(
                                 }
                             CalendarDayPage.Empty ->
                                 item(key = "calendar-day-empty") {
-                                    CalendarDayEmptyCard(
-                                        onOpenLedgerMonth = {
-                                            onOpenLedgerMonth(YearMonth(selectedDate.year, selectedDate.monthNumber))
+                                    CalendarSelectedDayEmptyCard(
+                                        selectedDate = selectedDate,
+                                        selectedDay = selectedDay,
+                                        selectedYearState = selectedYearState,
+                                        onOpenLedgerMonth = onOpenLedgerMonth,
+                                        onOpenLedgerDay = onOpenLedgerDay,
+                                        onRetryYear = { year ->
+                                            scope.launch {
+                                                yearPresenceController.load(year, force = true)
+                                            }
                                         },
                                     )
                                 }
@@ -358,6 +532,74 @@ internal fun CalendarTabScreen(
                 }
             }
         }
+        if (showAmbientAppearance) {
+            CalendarAmbientAppearanceOverlay(
+                mode = ambientMode,
+                now = ambientClock.now,
+                timeZone = ambientClock.timeZone,
+                onSelect = { selected -> preferences.setAmbientMode(selected) },
+                onDismiss = { showAmbientAppearance = false },
+            )
+        }
+        if (showYearMatrix) {
+            val matrixState =
+                yearPresenceController.stateFor(yearMatrixYear)
+                    ?: CalendarYearReadState.Loading(yearMatrixYear)
+            CalendarYearMatrixOverlay(
+                year = yearMatrixYear,
+                state = matrixState,
+                privacyHidden = privacyHidden,
+                reducedMotion = reducedMotion,
+                onSelectYear = { next ->
+                    yearMatrixYear = next
+                    yearMatrixRetryKey = 0
+                },
+                onSelectDate = { date ->
+                    yearMatrixYear = date.year
+                    showYearMatrix = false
+                    pendingScrollRestore = false
+                    calendarApplyRequestedDate(controller, calendarState, date)
+                    scope.launch { listState.scrollToItem(0, 0) }
+                },
+                onRetry = { yearMatrixRetryKey += 1 },
+                onDismiss = { showYearMatrix = false },
+            )
+        }
+    }
+}
+
+@Composable
+private fun CalendarSelectedDayEmptyCard(
+    selectedDate: LocalDate,
+    selectedDay: P806CalendarDayView?,
+    selectedYearState: CalendarYearReadState?,
+    onOpenLedgerMonth: (YearMonth) -> Unit,
+    onOpenLedgerDay: (LocalDate) -> Unit,
+    onRetryYear: (Int) -> Unit,
+) {
+    val selectedPresence = (selectedYearState as? CalendarYearReadState.Ready)?.presence
+    val hasNoOrdinaryContribution = selectedDay != null && selectedDay.transactionCount == 0
+    val transferOnly =
+        calendarDayIsTransferOnly(
+            day = selectedDay,
+            presence = selectedPresence,
+            date = selectedDate,
+        )
+    when {
+        transferOnly -> CalendarTransferOnlyDayCard(onViewFlow = { onOpenLedgerDay(selectedDate) })
+        hasNoOrdinaryContribution && (selectedYearState == null || selectedYearState is CalendarYearReadState.Loading) ->
+            DarkInsightsMessageCard(text = "正在确认该日是否有账户变动…")
+        hasNoOrdinaryContribution && selectedYearState is CalendarYearReadState.Failed ->
+            DarkInsightsFailedCard(
+                message = selectedYearState.message,
+                onRetry = { onRetryYear(selectedDate.year) },
+            )
+        else ->
+            CalendarDayEmptyCard(
+                onOpenLedgerMonth = {
+                    onOpenLedgerMonth(YearMonth(selectedDate.year, selectedDate.monthNumber))
+                },
+            )
     }
 }
 

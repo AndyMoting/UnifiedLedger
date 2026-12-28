@@ -3,11 +3,13 @@ package com.unifiedledger.desktop
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import app.cash.sqldelight.db.SqlDriver
@@ -233,6 +235,8 @@ import com.unifiedledger.ui.openStableStorageLedger
 import com.unifiedledger.ui.shell.LocalAccountCardImageStore
 import com.unifiedledger.ui.shell.LocalCardTiltProvider
 import com.unifiedledger.ui.shell.UnavailableCardTiltProvider
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import java.awt.KeyEventDispatcher
 import java.awt.KeyboardFocusManager
 import java.awt.event.KeyEvent
@@ -408,6 +412,21 @@ internal fun DesktopRoot(
     Window(onCloseRequest = onExit, title = "UnifiedLedger Desktop") {
         val appearanceMode = appearancePreferences.appearance()
         val darkTheme = isDarkAppearance(appearanceMode)
+        val windowFocused = LocalWindowInfo.current.isWindowFocused
+        var clockChangeNonce by remember { mutableStateOf(0) }
+        // Foreground-only clock/timezone detector: activation bumps once to refresh immediately,
+        // then a slow timer compares wall-clock vs monotonic progress and the default timezone.
+        // The effect is cancelled when the window loses focus or closes, so nothing polls then.
+        LaunchedEffect(windowFocused) {
+            if (!windowFocused) return@LaunchedEffect
+            val detector = DesktopClockChangeDetector()
+            detector.prime()
+            clockChangeNonce += 1
+            while (isActive) {
+                delay(DesktopClockChangeDetector.DEFAULT_POLL_INTERVAL_MILLIS)
+                if (detector.poll()) clockChangeNonce += 1
+            }
+        }
         CompositionLocalProvider(
             LocalAppearancePreferences provides appearancePreferences,
             LocalAppearanceMode provides appearanceMode,
@@ -423,6 +442,7 @@ internal fun DesktopRoot(
                         backHandler = { enabled, onBack ->
                             DesktopEscBackHandler(enabled, onBack)
                         },
+                        clockChangeNonce = clockChangeNonce,
                     )
                 else ->
                     DesktopDarkStartupGate(

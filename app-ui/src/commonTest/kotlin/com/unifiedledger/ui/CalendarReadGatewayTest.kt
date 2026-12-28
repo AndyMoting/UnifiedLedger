@@ -23,6 +23,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Instant
 
 class CalendarReadGatewayTest {
     @Test
@@ -360,6 +361,84 @@ class CalendarReadGatewayTest {
             }
             assertEquals(0, owner.inFlightLeaseCount)
             assertTrue(port.calendarRequests.isEmpty())
+        }
+
+    @Test
+    fun loadYearPresenceReadsOneBoundedYearThroughOneLeaseAndReturnsReadyPresence() =
+        runBlocking {
+            val port = CalendarFakeReadPort()
+            port.rows =
+                listOf(
+                    darkInsightsExpenseRow("tx-feb", Instant.parse("2024-02-29T12:00:00+08:00"), 100L),
+                    darkInsightsExpenseRow("tx-dec", Instant.parse("2024-12-31T23:59:59.999999999+08:00"), 200L),
+                )
+            val setup = darkInsightsSessionSetup(port = port, catalog = calendarCatalogFor(), authorityVersion = 7L)
+            val depths = mutableListOf<Int>()
+            val (scope, owner) = darkInsightsOwnerWithRecordedLeaseDepths(setup.facade, depths)
+            val gateway = LedgerLeaseCalendarGateway(scope)
+            val presence = readyValue(gateway.loadYearPresence(2024))
+            assertEquals(2024, presence.year)
+            assertEquals(setOf(LocalDate(2024, 2, 29), LocalDate(2024, 12, 31)), presence.dates)
+            assertTrue(depths.contains(1), "the annual read must resolve the facade while the lease is held")
+            assertEquals(0, owner.inFlightLeaseCount)
+            assertTrue(port.calendarRequests.isEmpty())
+            assertTrue(port.drilldownRequests.isEmpty())
+        }
+
+    @Test
+    fun yearPresenceReadFailureIsTypedReadFailedNeverAnEmptyReadyYear() =
+        runBlocking {
+            val port =
+                object : CalendarFakeReadPort() {
+                    override fun loadLedgerEntryRows(ledgerId: com.unifiedledger.domain.LedgerId): List<com.unifiedledger.application.LedgerEntryRow> = error("year read unavailable")
+                }
+            val setup = darkInsightsSessionSetup(port = port, catalog = calendarCatalogFor(), authorityVersion = 7L)
+            val gateway = LedgerLeaseCalendarGateway(darkInsightsScopeFor(setup.facade))
+            assertEquals(CalendarReadFailure.READ_FAILED, failed(gateway.loadYearPresence(2026)))
+        }
+
+    @Test
+    fun yearPresenceReadRejectsCatalogAdvanceDuringTheRead() =
+        runBlocking {
+            val port = CalendarFakeReadPort()
+            port.rows = listOf(darkInsightsExpenseRow("tx-catalog", Instant.parse("2026-05-01T12:00:00+08:00"), 100L))
+            val setup = darkInsightsSessionSetup(port = port, catalog = calendarCatalogFor(), authorityVersion = 7L)
+            val sessionHolder = arrayOfNulls<CatalogConsumerSession>(1)
+            val readerHolder = arrayOfNulls<DarkInsightsAuthorityReader>(1)
+            val refreshingPort =
+                object : CalendarFakeReadPort() {
+                    override fun loadLedgerEntryRows(ledgerId: com.unifiedledger.domain.LedgerId): List<com.unifiedledger.application.LedgerEntryRow> {
+                        val reader = readerHolder[0] ?: error("reader not initialized")
+                        val session = sessionHolder[0] ?: error("session not initialized")
+                        reader.current = CatalogAuthority(darkInsightsLedgerId, calendarCatalogFor(), 8L)
+                        session.refresh()
+                        return port.rows
+                    }
+                }
+            val refreshingSetup =
+                darkInsightsSessionSetup(port = refreshingPort, catalog = calendarCatalogFor(), authorityVersion = 7L)
+            sessionHolder[0] = refreshingSetup.session
+            readerHolder[0] = refreshingSetup.reader
+            val gateway = LedgerLeaseCalendarGateway(darkInsightsScopeFor(refreshingSetup.facade))
+            assertEquals(CalendarReadFailure.CATALOG_UPDATED, failed(gateway.loadYearPresence(2026)))
+        }
+
+    @Test
+    fun unmountedYearPresenceIsUnavailableWithoutOpeningALeaseOrReadingRows() =
+        runBlocking {
+            val port = CalendarFakeReadPort()
+            port.rows = listOf(darkInsightsExpenseRow("tx-unmounted", Instant.parse("2026-05-01T12:00:00+08:00"), 100L))
+            val setup =
+                darkInsightsSessionSetup(
+                    port = port,
+                    catalog = calendarCatalogFor(),
+                    withClock = false,
+                )
+            val gateway = LedgerLeaseCalendarGateway(darkInsightsScopeFor(setup.facade))
+            assertFalse(gateway.available)
+            assertEquals(CalendarReadFailure.UNAVAILABLE, failed(gateway.loadYearPresence(2026)))
+            assertTrue(port.calendarRequests.isEmpty())
+            assertTrue(port.drilldownRequests.isEmpty())
         }
 }
 

@@ -14,6 +14,7 @@ import com.unifiedledger.application.P806SnapshotResult
 import com.unifiedledger.application.P806TransactionCursor
 import com.unifiedledger.application.P806TransactionPage
 import com.unifiedledger.application.P806Window
+import com.unifiedledger.application.YearPresence
 import com.unifiedledger.domain.Account
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.AccountKind
@@ -240,7 +241,7 @@ internal fun calendarViewWithCurrencies(
             },
     )
 
-internal class CalendarFakeReadPort : DarkInsightsFakeReadPort() {
+internal open class CalendarFakeReadPort : DarkInsightsFakeReadPort() {
     var calendarAnswer: (P806CalendarRequest) -> P806SnapshotResult<P806CalendarSnapshot> = {
         error("calendar answer not configured")
     }
@@ -298,11 +299,15 @@ internal class CalendarFakeGateway(
 
     val monthCalls = mutableListOf<YearMonth>()
     val dayCalls = mutableListOf<Pair<P806Window, P806TransactionCursor?>>()
+    val yearCalls = mutableListOf<Int>()
     var monthAnswer: (suspend (YearMonth) -> CalendarReadResult<P806CalendarView>)? = null
     var dayAnswer: (suspend (P806Window, P806TransactionCursor?) -> CalendarReadResult<CalendarDayData>)? = null
+    var yearAnswer: (suspend (Int) -> CalendarReadResult<YearPresence>)? = null
     var monthResult: CalendarReadResult<P806CalendarView> =
         CalendarReadResult.Failed(CalendarReadFailure.UNAVAILABLE)
     var dayResult: CalendarReadResult<CalendarDayData> =
+        CalendarReadResult.Failed(CalendarReadFailure.UNAVAILABLE)
+    var yearResult: CalendarReadResult<YearPresence> =
         CalendarReadResult.Failed(CalendarReadFailure.UNAVAILABLE)
 
     override suspend fun loadMonth(month: YearMonth): CalendarReadResult<P806CalendarView> {
@@ -318,5 +323,11 @@ internal class CalendarFakeGateway(
         dayCalls += window to cursor
         val answer = dayAnswer
         return if (answer != null) answer(window, cursor) else dayResult
+    }
+
+    override suspend fun loadYearPresence(year: Int): CalendarReadResult<YearPresence> {
+        yearCalls += year
+        val answer = yearAnswer
+        return if (answer != null) answer(year) else yearResult
     }
 }

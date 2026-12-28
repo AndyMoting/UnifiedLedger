@@ -1,3 +1,4 @@
+1	com.unifiedledger.data.B10YearPresenceDatabaseTest
 1	com.unifiedledger.data.D372ImportSessionProgressTest
 1	com.unifiedledger.data.D372RouteRepairMigrationV39ToV40Test
 1	com.unifiedledger.data.D376ImportAccountLinkStoreTest

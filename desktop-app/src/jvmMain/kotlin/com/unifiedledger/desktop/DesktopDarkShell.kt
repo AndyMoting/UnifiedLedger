@@ -20,6 +20,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -187,11 +188,15 @@ internal fun DesktopDarkLedgerShell(
     leaseScope: LedgerLeaseScope,
     onExit: () -> Unit,
     backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit,
+    // Testable host hook: bumping this nonce restarts the Calendar ambient boundary effect and
+    // recomputes the device-timezone scene immediately (desktop has no broadcast clock signal).
+    clockChangeNonce: Int = 0,
 ) {
     val compositionScope = rememberCoroutineScope()
     val restoreConfirmHost = remember { DarkBackupRestoreHost(compositionScope) }
     val pendingOperationsHost = remember { DarkPendingOperationsHost() }
     val gateways = remember(leaseScope) { desktopDarkShellGateways(leaseScope) }
+    val appForeground = LocalWindowInfo.current.isWindowFocused
     DarkLedgerShell(
         entryGateway = gateways.entryGateway,
         readGateway = gateways.readGateway,
@@ -211,6 +216,8 @@ internal fun DesktopDarkLedgerShell(
         tagMerchantGateway = gateways.tagMerchantGateway,
         lendingGateway = gateways.lendingGateway,
         backHandler = backHandler,
+        appForeground = appForeground,
+        clockChangeNonce = clockChangeNonce,
         onExit = onExit,
     )
 }

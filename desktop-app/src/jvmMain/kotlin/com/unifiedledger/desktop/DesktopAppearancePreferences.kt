@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.unifiedledger.ui.AmbientMode
 import com.unifiedledger.ui.AppearanceMode
 import com.unifiedledger.ui.AppearancePreferences
 import com.unifiedledger.ui.CARD_FACE_LEGACY_KEY_PREFIX
@@ -54,6 +55,9 @@ class DesktopAppearancePreferences(
     )
     private var mountainAppearanceEncoded: String? by mutableStateOf(
         runCatching { store.get(KEY_LEDGER_MOUNTAIN, null) }.getOrNull(),
+    )
+    private var ambientModeValue: AmbientMode by mutableStateOf(
+        AmbientMode.fromStored(runCatching { store.get(KEY_AMBIENT_MODE, null) }.getOrNull()),
     )
     private val cardFaces = mutableStateMapOf<String, String>()
     private val scopedCardFaces = mutableStateMapOf<String, String>()
@@ -136,6 +140,13 @@ class DesktopAppearancePreferences(
         }
     }
 
+    override fun ambientMode(): AmbientMode = ambientModeValue
+
+    override fun setAmbientMode(mode: AmbientMode) {
+        ambientModeValue = mode
+        persist { store.put(KEY_AMBIENT_MODE, mode.storedToken) }
+    }
+
     override fun accountCardFace(accountId: String): String? = cardFaces[accountId]
 
     override fun setAccountCardFace(
@@ -209,6 +220,7 @@ class DesktopAppearancePreferences(
         const val KEY_SOUND_FEEDBACK: String = "appearance.soundFeedback"
         const val KEY_DASHBOARD_LAYOUT: String = "insights.dashboardLayout"
         const val KEY_LEDGER_MOUNTAIN: String = "appearance.ledgerMountain"
+        const val KEY_AMBIENT_MODE: String = "calendar.offlineAmbientMode"
         const val CARD_FACE_KEY_PREFIX: String = CARD_FACE_LEGACY_KEY_PREFIX
 
         /** The product root: one user-scoped Preferences node per OS user. */

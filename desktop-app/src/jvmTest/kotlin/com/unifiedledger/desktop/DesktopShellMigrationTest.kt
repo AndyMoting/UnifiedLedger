@@ -5,6 +5,7 @@ import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionVoidFactKind
 import com.unifiedledger.domain.VoidReason
 import com.unifiedledger.domain.VoidReasonCode
+import com.unifiedledger.ui.AmbientMode
 import com.unifiedledger.ui.AppearanceMode
 import com.unifiedledger.ui.FeedbackCapabilities
 import com.unifiedledger.ui.FeedbackPolicy
@@ -36,6 +37,7 @@ class DesktopShellMigrationTest {
         assertFalse(preferences.reducedMotion())
         assertTrue(preferences.hapticFeedback())
         assertFalse(preferences.soundFeedback())
+        assertEquals(AmbientMode.Off, preferences.ambientMode())
     }
 
     @Test
@@ -53,6 +55,24 @@ class DesktopShellMigrationTest {
             store.get(DesktopAppearancePreferences.KEY_APPEARANCE, null),
         )
         assertTrue(store.getBoolean(DesktopAppearancePreferences.KEY_AMOUNT_MASKED, false))
+    }
+
+    @Test
+    fun ambientModePersistsRoundTripsAndCorruptValuesFailClosedToOff() {
+        val store = InMemoryPreferences()
+        assertEquals(AmbientMode.Off, DesktopAppearancePreferences(store).ambientMode())
+        for (mode in AmbientMode.entries) {
+            val preferences = DesktopAppearancePreferences(store)
+            preferences.setAmbientMode(mode)
+            assertEquals(mode.storedToken, store.get(DesktopAppearancePreferences.KEY_AMBIENT_MODE, null))
+            assertEquals(mode, DesktopAppearancePreferences(store).ambientMode())
+        }
+        for (corrupt in listOf("", " ", "live_weather", "{bad", "unknown")) {
+            store.put(DesktopAppearancePreferences.KEY_AMBIENT_MODE, corrupt)
+            assertEquals(AmbientMode.Off, DesktopAppearancePreferences(store).ambientMode(), "stored $corrupt")
+        }
+        store.remove(DesktopAppearancePreferences.KEY_AMBIENT_MODE)
+        assertEquals(AmbientMode.Off, DesktopAppearancePreferences(store).ambientMode())
     }
 
     @Test

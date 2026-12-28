@@ -276,6 +276,31 @@ interface LedgerCurrentStateReadPort {
         }
 
     /**
+     * B10-T16 (B10-16-02): the bounded year-presence input — the numeric statistics instants of
+     * every EFFECTIVE, CURRENT-VERSION transaction whose `statistics_at_epoch_nanos` lies in
+     * `[startEpochNanosInclusive, endExclusiveEpochNanos)`, one entry per transaction instant.
+     *
+     * The predicate is the one [loadLedgerFlowPageInWindow] already uses (active transaction,
+     * current version, numeric range index), so pure transfers, zero-net days and refund-only
+     * days all contribute; voided transactions and superseded versions never do. The application
+     * layer buckets these instants into Asia/Shanghai natural days with checked day windows and
+     * never truncates the raw `statistics_at` text (which may carry any timezone offset).
+     *
+     * The default keeps every existing port fake source-compatible and equivalent by projecting
+     * the unbounded entry rows; like `loadLedgerEntryRows`, a port that never implemented the
+     * P7-03 surface fails loudly (so a missing read becomes Unavailable, never an empty year).
+     * The SQL adapter overrides it with one bounded range scan over the numeric index.
+     */
+    fun loadEffectiveStatisticsNanosInWindow(
+        ledgerId: LedgerId,
+        startEpochNanosInclusive: Long,
+        endExclusiveEpochNanos: Long,
+    ): List<Long> =
+        loadLedgerEntryRows(ledgerId)
+            .map { row -> p806EpochNanos(row.statisticsAt) }
+            .filter { nanos -> nanos >= startEpochNanosInclusive && nanos < endExclusiveEpochNanos }
+
+    /**
      * DEF-B (D-268): the exact number of effective transactions ("共 N 笔"). Both entry rows and
      * current-version rows are the same effective set, so the default projects the current-version
      * read every port already implements; the SQL adapter answers with one count query.
