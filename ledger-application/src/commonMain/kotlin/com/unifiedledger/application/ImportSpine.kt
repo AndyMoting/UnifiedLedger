@@ -609,6 +609,14 @@ object SpineDiagnostics {
      * accepted match. Confirming would double-book the occurrence, so it is refused with zero
      * formal writes and the occurrence claim rolls back with the import claim.
      */
+    fun recurringBillSettledImportReviewRequired(candidateId: ImportCandidateId): ImportDiagnostic =
+        ImportDiagnosticRecord(
+            "RECURRING_BILL_SETTLED_IMPORT_REVIEW_REQUIRED",
+            "conflict",
+            "candidate",
+            ImportDiagnosticLocation(null, null, null, candidateId),
+        )
+
     fun recurringBillClaimConflict(candidateId: ImportCandidateId): ImportDiagnostic =
         ImportDiagnosticRecord(
             "RECURRING_BILL_OCCURRENCE_CLAIM_CONFLICT",

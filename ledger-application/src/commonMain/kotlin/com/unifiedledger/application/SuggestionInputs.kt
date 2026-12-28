@@ -107,6 +107,12 @@ fun suggestionRecurringItems(
                 expectedAmountMinor = fixed.minorUnits,
                 dueAtEpochMs = dueAtEpochMs,
                 active = true,
+                recurringTarget =
+                    RecurringBillSuggestionTarget(
+                        occurrenceKey = occurrence.key,
+                        scheduledDate = scheduled,
+                        expectedPlanRevision = revision.revision,
+                    ),
             )
         }.sortedWith(
             compareBy<SuggestionRecurringItem> { it.dueAtEpochMs ?: Long.MIN_VALUE }

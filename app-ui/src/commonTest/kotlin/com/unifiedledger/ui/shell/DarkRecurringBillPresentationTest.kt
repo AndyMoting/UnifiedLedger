@@ -203,6 +203,27 @@ class DarkRecurringBillPresentationTest {
     }
 
     @Test
+    fun settledImportReviewIsPresentedButCannotBeLinkedAgain() {
+        val suspect =
+            candidate(
+                id = "suspect",
+                transactionId = TransactionId("already-linked"),
+                kind = RecurringBillEvidenceKind.DATE_AMOUNT,
+                state = RecurringBillMatchCandidateState.PENDING,
+            ).copy(
+                importCandidateId = "pending-import",
+                evidenceRef = com.unifiedledger.application.RECURRING_BILL_SETTLED_IMPORT_REVIEW_PREFIX + "evidence",
+            )
+        val view = occurrenceView(listOf(suspect))
+        val model = darkRecurringBillMatchReview(view.copy(occurrence = view.occurrence.copy(stage = RecurringBillOccurrenceStage.LINKED_CONFIRMED)))
+        val row = model.candidates.single()
+        assertTrue(row.isSettledImportReview)
+        assertFalse(row.selectableForLink)
+        assertEquals(TransactionId("already-linked"), row.transactionId)
+        assertEquals("pending-import", row.importCandidateId)
+    }
+
+    @Test
     fun autoPostGateDefaultsOffAndListsEveryBlockingGate() {
         val plan = planRecord(handlingMode = RecurringBillHandlingMode.REMIND_ONLY, authorized = false)
         val blocked =

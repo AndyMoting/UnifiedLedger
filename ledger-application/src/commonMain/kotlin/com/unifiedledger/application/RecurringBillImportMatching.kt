@@ -410,7 +410,7 @@ private fun recurringBillImportOccurrencePeriod(
     return recurringBillLogicalPeriodFor(key, occurrence.pinnedCadence ?: plan.cadence)
 }
 
-private fun recurringBillImportLocalDate(facts: RecurringBillImportMatchFacts): RecurringBillDate? =
+fun recurringBillImportLocalDate(facts: RecurringBillImportMatchFacts): RecurringBillDate? =
     when (val parsed = parseImportOccurredAt(facts.occurredAt)) {
         is DomainResult.Success ->
             try {

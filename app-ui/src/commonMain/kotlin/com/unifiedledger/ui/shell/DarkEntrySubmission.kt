@@ -5,6 +5,7 @@ import com.unifiedledger.application.ManualEntrySaveInput
 import com.unifiedledger.application.ManualExpenseSaveInput
 import com.unifiedledger.application.ManualIncomeSaveInput
 import com.unifiedledger.application.ManualTransferSaveInput
+import com.unifiedledger.application.recurringBillSuggestionClaimRef
 import com.unifiedledger.ui.P503LedgerFacade
 
 internal fun submitInLease(
@@ -32,7 +33,8 @@ internal fun submitInLease(
                     originalAmountInfo = request.originalAmountInfo,
                     confirmation = ExplicitManualSave,
                 )
-            mapEntryResult(submit.submit(ManualEntrySaveInput.Expense(input)))
+            val claim = request.recurringTarget?.let { recurringBillSuggestionClaimRef(it, input.requestId) }
+            mapEntryResult(submit.submit(ManualEntrySaveInput.Expense(input, claim)))
         }
         is DarkEntrySubmitRequest.Income -> {
             val requestIdSource =

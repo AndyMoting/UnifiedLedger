@@ -10,11 +10,15 @@ import com.unifiedledger.application.ManualExpenseSubmissionResult
 import com.unifiedledger.application.MonthlyBuckets
 import com.unifiedledger.application.QueryMonthlyActivity
 import com.unifiedledger.application.RECURRING_DUE_SOON_WINDOW_MS
+import com.unifiedledger.application.RecurringBillAutoPostResult
+import com.unifiedledger.application.RecurringBillOccurrenceClaimState
+import com.unifiedledger.application.RecurringBillOccurrenceLinkSource
 import com.unifiedledger.application.RecurringBillOperationResult
 import com.unifiedledger.application.RecurringBillPlanInput
 import com.unifiedledger.application.RecurringBillPlanRecord
 import com.unifiedledger.application.RequestId
 import com.unifiedledger.application.SuggestionDismissState
+import com.unifiedledger.application.SuggestionPrefillCandidate
 import com.unifiedledger.application.SuggestionRuleId
 import com.unifiedledger.application.SuggestionScope
 import com.unifiedledger.application.evaluateLocalSuggestions
@@ -33,7 +37,12 @@ import com.unifiedledger.domain.RecurringBillPlanId
 import com.unifiedledger.ui.LedgerLeaseScope
 import com.unifiedledger.ui.LedgerRuntimeOwner
 import com.unifiedledger.ui.P503LedgerFacade
+import com.unifiedledger.ui.shell.DarkEntryController
+import com.unifiedledger.ui.shell.DarkEntryKind
+import com.unifiedledger.ui.shell.DarkEntrySubmitOutcome
+import com.unifiedledger.ui.shell.DarkExpressionDraft
 import com.unifiedledger.ui.shell.DarkSuggestionInputsRead
+import com.unifiedledger.ui.shell.LedgerLeaseDarkEntryGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkInsightsGateway
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.DateTimeUnit
@@ -259,6 +268,207 @@ class DesktopInsightSuggestionsCompositionTest {
                 assertEquals(10_000L, previousSpending.currentPeriodExpenseMinorUnits)
                 assertEquals(0L, previousSpending.previousPeriodExpenseMinorUnits)
                 assertEquals(0, owner.inFlightLeaseCount)
+            } finally {
+                driver.close()
+            }
+        }
+
+    private suspend fun authorizedDueSuggestion(
+        graph: DesktopLedgerGraph,
+        scope: LedgerLeaseScope,
+        today: RecurringBillDate,
+        refreshAfterAuthorization: Boolean = true,
+    ): SuggestionPrefillCandidate {
+        val (plan, keyText) = seedWorld(graph, today)
+        val operations = assertNotNull(graph.facade.recurringBills)
+        assertIs<RecurringBillOperationResult.Success<*>>(
+            operations.setAutoPostAuthorization(graph.ledgerId, plan.planId, plan.currentRevision, true),
+        )
+        if (refreshAfterAuthorization) {
+            val due =
+                assertIs<RecurringBillOperationResult.Success<List<com.unifiedledger.application.RecurringBillOccurrenceRecord>>>(
+                    operations.refreshOccurrences(
+                        ledgerId = graph.ledgerId,
+                        planId = plan.planId,
+                        windowStart = today,
+                        windowEnd = today,
+                        today = today,
+                    ),
+                ).value.single()
+            assertTrue(due.autoPostEligible)
+            assertEquals(keyText, due.key.value)
+        }
+        val now = graph.ledgerClock.now()
+        val month = MonthlyBuckets.bucketKey(now)
+        val gateway = LedgerLeaseDarkInsightsGateway(scope)
+        val inputs = assertIs<DarkSuggestionInputsRead.Ready>(gateway.loadSuggestionInputsForLanding(month, graph.facade.currency).value).inputs
+        val evaluation =
+            evaluateLocalSuggestions(
+                com.unifiedledger.application.LocalSuggestionSnapshot(
+                    scope = SuggestionScope(graph.ledgerId, "${month.year}-${month.month.number}", graph.facade.currency.code),
+                    recurringItems = inputs.recurringItems,
+                ),
+                SuggestionDismissState(),
+                masked = false,
+                nowEpochMs = now.toEpochMilliseconds(),
+            )
+        return assertNotNull(evaluation.suggestions.single { it.ruleId == SuggestionRuleId.RECURRING_DUE_SOON }.prefillCandidate)
+    }
+
+    private fun assertSingleExpense(graph: DesktopLedgerGraph) {
+        assertEquals(
+            1L,
+            graph.database.ledgerQueries
+                .countTransactions()
+                .executeAsOne(),
+        )
+        assertEquals(
+            2L,
+            graph.database.ledgerQueries
+                .countPostings()
+                .executeAsOne(),
+        )
+        val balance =
+            graph.database.ledgerQueries
+                .currentAccountBalanceSums(graph.ledgerId.value)
+                .executeAsList()
+        assertEquals(-4_200L, balance.single { it.account_id == graph.paymentAccountId.value }.total_minor)
+    }
+
+    @Test
+    fun dueSuggestionExplicitQuickEntryClaimsOccurrenceBeforeAutoPostAndRejectsStaleSecondSave() =
+        runBlocking {
+            val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+            try {
+                val graph = buildLedgerGraph(driver, createSchema = true)
+                val today = MonthlyBuckets.localDate(graph.ledgerClock.now()).toRecurringBillDate()
+                val scope = LedgerLeaseScope(ownerFor(graph))
+                val hint = authorizedDueSuggestion(graph, scope, today)
+                val target = assertNotNull(hint.recurringTarget)
+                val key = target.occurrenceKey
+                val operations = assertNotNull(graph.facade.recurringBills)
+                val gateway = LedgerLeaseDarkEntryGateway(scope) {}
+                gateway.prewarmOptions()
+                val controller = DarkEntryController(gateway)
+                assertEquals(
+                    0L,
+                    graph.database.ledgerQueries
+                        .countTransactions()
+                        .executeAsOne(),
+                )
+                assertEquals(null, operations.store.loadClaim(graph.ledgerId, key.planId, key))
+                val submit: suspend (String, DarkEntryKind) -> DarkEntrySubmitOutcome = { amount, kind ->
+                    controller.submit(
+                        kind = kind,
+                        draft = DarkExpressionDraft(amount),
+                        categoryId = hint.suggestedCategoryId,
+                        accountId = graph.paymentAccountId,
+                        recurringTarget = target,
+                    )
+                }
+                // Editing the suggestion to an unrelated amount/type cannot settle this bill.
+                assertIs<DarkEntrySubmitOutcome.Rejected>(submit("43.00", DarkEntryKind.EXPENSE))
+                assertIs<DarkEntrySubmitOutcome.Rejected>(submit("42.00", DarkEntryKind.INCOME))
+                assertEquals(
+                    0L,
+                    graph.database.ledgerQueries
+                        .countTransactions()
+                        .executeAsOne(),
+                )
+                assertEquals(null, operations.store.loadClaim(graph.ledgerId, key.planId, key))
+                assertEquals(DarkEntrySubmitOutcome.Success, submit("42.00", DarkEntryKind.EXPENSE))
+                assertSingleExpense(graph)
+                val claim = assertNotNull(operations.store.loadClaim(graph.ledgerId, key.planId, key))
+                val link = assertNotNull(operations.store.loadActiveLinkForOccurrence(graph.ledgerId, key.planId, key))
+                assertEquals(RecurringBillOccurrenceClaimState.COMMITTED, claim.state)
+                assertEquals(RecurringBillOccurrenceLinkSource.MANUAL_CONFIRM, link.source)
+                assertEquals(claim.resultingTransactionId, link.transactionId)
+                assertIs<RecurringBillAutoPostResult.Rejected>(operations.executeAutoPost(graph.ledgerId, key.planId, key))
+                assertIs<DarkEntrySubmitOutcome.Rejected>(submit("42.00", DarkEntryKind.EXPENSE))
+                assertSingleExpense(graph)
+            } finally {
+                driver.close()
+            }
+        }
+
+    @Test
+    fun authorizationRevisionWithoutRefreshingOccurrenceAllowsNewSuggestionButNotOldRevision() =
+        runBlocking {
+            val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+            try {
+                val graph = buildLedgerGraph(driver, createSchema = true)
+                val today = MonthlyBuckets.localDate(graph.ledgerClock.now()).toRecurringBillDate()
+                val scope = LedgerLeaseScope(ownerFor(graph))
+                val hint = authorizedDueSuggestion(graph, scope, today, refreshAfterAuthorization = false)
+                val target = assertNotNull(hint.recurringTarget)
+                val key = target.occurrenceKey
+                val operations = assertNotNull(graph.facade.recurringBills)
+                val pinned = assertNotNull(operations.store.loadOccurrence(graph.ledgerId, key.planId, key))
+                assertEquals(1, pinned.planRevision, "authorization does not refresh the persisted occurrence")
+                assertEquals(2, target.expectedPlanRevision)
+                val gateway = LedgerLeaseDarkEntryGateway(scope) {}
+                gateway.prewarmOptions()
+                val controller = DarkEntryController(gateway)
+                assertIs<DarkEntrySubmitOutcome.Rejected>(
+                    controller.submit(
+                        kind = DarkEntryKind.EXPENSE,
+                        draft = DarkExpressionDraft("42.00"),
+                        categoryId = hint.suggestedCategoryId,
+                        accountId = graph.paymentAccountId,
+                        recurringTarget = target.copy(expectedPlanRevision = pinned.planRevision),
+                    ),
+                )
+                assertEquals(null, operations.store.loadClaim(graph.ledgerId, key.planId, key))
+                assertEquals(
+                    DarkEntrySubmitOutcome.Success,
+                    controller.submit(
+                        kind = DarkEntryKind.EXPENSE,
+                        draft = DarkExpressionDraft("42.00"),
+                        categoryId = hint.suggestedCategoryId,
+                        accountId = graph.paymentAccountId,
+                        recurringTarget = target,
+                    ),
+                )
+                assertSingleExpense(graph)
+                assertIs<RecurringBillOperationResult.Success<*>>(
+                    operations.refreshOccurrences(graph.ledgerId, key.planId, today, today, today),
+                )
+                assertIs<RecurringBillAutoPostResult.Rejected>(operations.executeAutoPost(graph.ledgerId, key.planId, key))
+                assertSingleExpense(graph)
+            } finally {
+                driver.close()
+            }
+        }
+
+    @Test
+    fun autoPostWinsBeforeSavingAnOpenDueSuggestionWithoutSecondFormalExpense() =
+        runBlocking {
+            val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+            try {
+                val graph = buildLedgerGraph(driver, createSchema = true)
+                val today = MonthlyBuckets.localDate(graph.ledgerClock.now()).toRecurringBillDate()
+                val scope = LedgerLeaseScope(ownerFor(graph))
+                val hint = authorizedDueSuggestion(graph, scope, today)
+                val target = assertNotNull(hint.recurringTarget)
+                val key = target.occurrenceKey
+                val operations = assertNotNull(graph.facade.recurringBills)
+                val gateway = LedgerLeaseDarkEntryGateway(scope) {}
+                gateway.prewarmOptions()
+                val controller = DarkEntryController(gateway)
+                val auto = assertIs<RecurringBillAutoPostResult.Committed>(operations.executeAutoPost(graph.ledgerId, key.planId, key))
+                assertIs<DarkEntrySubmitOutcome.Rejected>(
+                    controller.submit(
+                        kind = DarkEntryKind.EXPENSE,
+                        draft = DarkExpressionDraft("42.00"),
+                        categoryId = hint.suggestedCategoryId,
+                        accountId = graph.paymentAccountId,
+                        recurringTarget = target,
+                    ),
+                )
+                assertSingleExpense(graph)
+                val link = assertNotNull(operations.store.loadActiveLinkForOccurrence(graph.ledgerId, key.planId, key))
+                assertEquals(auto.transactionId, link.transactionId)
+                assertEquals(RecurringBillOccurrenceLinkSource.AUTO_POST, link.source)
             } finally {
                 driver.close()
             }

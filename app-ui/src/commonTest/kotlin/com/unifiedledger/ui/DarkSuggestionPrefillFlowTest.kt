@@ -1,6 +1,7 @@
 package com.unifiedledger.ui
 
 import androidx.compose.runtime.mutableStateOf
+import com.unifiedledger.application.RecurringBillSuggestionTarget
 import com.unifiedledger.application.SuggestionDismissState
 import com.unifiedledger.application.SuggestionEntryKind
 import com.unifiedledger.application.SuggestionPrefillCandidate
@@ -10,6 +11,9 @@ import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerId
+import com.unifiedledger.domain.RecurringBillDate
+import com.unifiedledger.domain.RecurringBillOccurrenceKey
+import com.unifiedledger.domain.RecurringBillPlanId
 import com.unifiedledger.ui.shell.DarkBudgetProgress
 import com.unifiedledger.ui.shell.DarkBudgetReadState
 import com.unifiedledger.ui.shell.DarkEntryAccountOption
@@ -227,6 +231,13 @@ class DarkSuggestionPrefillFlowTest {
     @Test
     fun recurringSuggestionCandidateFromTheProductionEvaluatorSeedsOnlyTheFormAndWritesOnConfirm() {
         val now = 1_000_000_000L
+        val date = RecurringBillDate(2026, 12, 17)
+        val target =
+            RecurringBillSuggestionTarget(
+                RecurringBillOccurrenceKey(LedgerId("ledger-prefill"), RecurringBillPlanId("plan-prefill"), date),
+                date,
+                1,
+            )
         val snapshot =
             assertNotNull(
                 darkLocalSuggestionSnapshot(
@@ -245,11 +256,12 @@ class DarkSuggestionPrefillFlowTest {
                     recurringItems =
                         listOf(
                             SuggestionRecurringItem(
-                                recurringId = "rec-prefill",
+                                recurringId = target.occurrenceKey.value,
                                 categoryId = food,
                                 expectedAmountMinor = 4_200L,
                                 dueAtEpochMs = now + 1_000L,
                                 active = true,
+                                recurringTarget = target,
                             ),
                         ),
                 ),
@@ -267,6 +279,7 @@ class DarkSuggestionPrefillFlowTest {
             )
         val recurring = evaluation.suggestions.single { suggestion -> suggestion.ruleId == SuggestionRuleId.RECURRING_DUE_SOON }
         val hint = assertNotNull(darkSuggestionPrefillCandidate(recurring, masked = false))
+        assertEquals(target, hint.recurringTarget)
         val gateway = RecordingEntryGateway(options)
         runBlocking { gateway.prewarmOptions() }
         val controller = DarkEntryController(gateway)
@@ -294,6 +307,7 @@ class DarkSuggestionPrefillFlowTest {
                     writeBusy = false,
                     kind = seed.kind,
                     onSaved = { savedCount += 1 },
+                    recurringTarget = hint.recurringTarget,
                 )
             assertTrue(gateway.requests.isEmpty(), "building the submit action performs zero writes")
             action()
@@ -304,6 +318,7 @@ class DarkSuggestionPrefillFlowTest {
         assertEquals(4_200L, request.amount.minorUnits)
         assertEquals(food, request.categoryId)
         assertEquals(AccountId("a1"), request.paymentAccountId)
+        assertEquals(target, request.recurringTarget)
     }
 
     private fun draftStateFor(seed: com.unifiedledger.ui.shell.DarkQuickEntrySuggestionSeed): DarkQuickEntryDraftState =
