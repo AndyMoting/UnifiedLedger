@@ -539,6 +539,7 @@ private fun DarkTransactionRecordSheet(
                             onStartRefund = { if (actionsEnabled) onStartRefund(loaded.transactionId) },
                             onEditTags = { if (actionsEnabled) annotationField = DarkDetailAnnotationField.TAGS },
                             onEditMerchant = { if (actionsEnabled) annotationField = DarkDetailAnnotationField.MERCHANT },
+                            onEditAnnotations = { if (actionsEnabled) onEditAnnotations(loaded.transactionId) },
                             onOpenRouteReplacement = { if (actionsEnabled) onOpenRouteReplacement(loaded.transactionId) },
                             voidExpanded = voidExpanded,
                             onToggleVoid = {

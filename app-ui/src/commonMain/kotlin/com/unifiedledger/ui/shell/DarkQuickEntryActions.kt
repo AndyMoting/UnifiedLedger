@@ -80,7 +80,7 @@ internal fun darkQuickEntrySubmitAction(
             message.value = null
             var originalAmountMessage: String? = null
             val originalAmountInfo =
-                if (kind == DarkEntryKind.EXPENSE || kind == DarkEntryKind.INCOME) {
+                if (darkEntryKindSupportsOriginalAmount(kind)) {
                     when (val form = draftState.originalAmountFormResult()) {
                         DarkOriginalAmountFormResult.Absent -> null
                         is DarkOriginalAmountFormResult.Valid -> form.info
@@ -128,6 +128,18 @@ internal fun darkQuickEntrySubmitAction(
                 }
             }
         }
+    }
+
+/** Entry kinds whose downstream manual-create path accepts [com.unifiedledger.domain.OriginalAmountInfo]. */
+internal fun darkEntryKindSupportsOriginalAmount(kind: DarkEntryKind): Boolean =
+    when (kind) {
+        DarkEntryKind.EXPENSE,
+        DarkEntryKind.INCOME,
+        DarkEntryKind.TRANSFER,
+        DarkEntryKind.LEND,
+        DarkEntryKind.COLLECT,
+        -> true
+        DarkEntryKind.REFUND -> false
     }
 
 internal fun DarkQuickEntryDraftState.originalAmountFormResult(): DarkOriginalAmountFormResult =

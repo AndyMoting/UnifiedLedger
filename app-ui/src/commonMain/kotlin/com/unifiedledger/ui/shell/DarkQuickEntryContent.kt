@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
@@ -344,135 +346,149 @@ private fun DarkQuickEntryBody(
             )
         }
         Spacer(Modifier.height(8.dp))
-        DarkQuickEntryKindSection(
-            kind = draftState.kind,
-            options = options,
-            categories = categories,
-            selectedCategoryId = draftState.selectedCategoryId,
-            onSelectCategory = {
-                draftState.selectedCategoryId = it
-                draftState.categoryEdited = true
-                message.value = null
-            },
-            sourceAccountId = draftState.sourceAccountId,
-            destinationAccountId = draftState.destinationAccountId,
-            onSelectSourceAccount = {
-                draftState.sourceAccountId = it
-                draftState.accountEdited = true
-                message.value = null
-            },
-            onSelectDestinationAccount = {
-                draftState.destinationAccountId = it
-                draftState.accountEdited = true
-                message.value = null
-            },
-            onSwapAccounts = {
-                val previous = draftState.sourceAccountId
-                draftState.sourceAccountId = draftState.destinationAccountId
-                draftState.destinationAccountId = previous
-                draftState.accountEdited = true
-                message.value = null
-            },
-            selectedRefundCandidate = selectedRefundCandidate,
-            selectedOriginalTransactionId = draftState.selectedOriginalTransactionId,
-            refundCandidates = refundState.candidates,
-            refundHasMore = refundState.hasMore,
-            refundLoading = refundState.loading,
-            refundLoaded = refundState.loaded,
-            refundError = refundState.error,
-            refundPickerExpanded = draftState.refundPickerExpanded,
-            onToggleRefundPicker = { draftState.refundPickerExpanded = !draftState.refundPickerExpanded },
-            onSelectRefundCandidate = {
-                draftState.selectedOriginalTransactionId = it.transactionId.value
-                draftState.refundPickerExpanded = false
-                message.value = null
-            },
-            onLoadMoreRefund = { refundState.loadMore(controller, scope) },
-            onRetryRefund = { refundState.retry(controller, scope) },
-            selectedCounterpartyId = draftState.selectedCounterpartyId,
-            onSelectCounterparty = {
-                draftState.selectedCounterpartyId = it
-                draftState.counterpartyEdited = true
-                message.value = null
-            },
-            counterpartyExpanded = draftState.counterpartyExpanded,
-            newCounterpartyName = draftState.newCounterpartyName,
-            onToggleNewCounterparty = {
-                draftState.counterpartyExpanded = !draftState.counterpartyExpanded
-                counterpartyMessage.value = null
-            },
-            onChangeNewCounterpartyName = { draftState.newCounterpartyName = it },
-            onCreateCounterparty = createCounterparty,
-            creatingCounterparty = creatingCounterparty,
-            counterpartyWriteEnabled = !writeLocked,
-            counterpartyMessage = counterpartyMessage.value,
-            selectedInterestCategoryId = draftState.selectedInterestCategoryId,
-            onSelectInterestCategory = {
-                draftState.selectedInterestCategoryId = it
-                message.value = null
-            },
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-        )
-        if (draftState.kind == DarkEntryKind.EXPENSE || draftState.kind == DarkEntryKind.INCOME) {
-            DarkQuickEntryOriginalAmountSection(
-                draftState = draftState,
-                message = message,
-                writeBusy = writeBusy,
+        Column(
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+        ) {
+            DarkQuickEntryKindSection(
+                kind = draftState.kind,
+                options = options,
+                categories = categories,
+                selectedCategoryId = draftState.selectedCategoryId,
+                onSelectCategory = {
+                    draftState.selectedCategoryId = it
+                    draftState.categoryEdited = true
+                    message.value = null
+                },
+                sourceAccountId = draftState.sourceAccountId,
+                destinationAccountId = draftState.destinationAccountId,
+                onSelectSourceAccount = {
+                    draftState.sourceAccountId = it
+                    draftState.accountEdited = true
+                    message.value = null
+                },
+                onSelectDestinationAccount = {
+                    draftState.destinationAccountId = it
+                    draftState.accountEdited = true
+                    message.value = null
+                },
+                onSwapAccounts = {
+                    val previous = draftState.sourceAccountId
+                    draftState.sourceAccountId = draftState.destinationAccountId
+                    draftState.destinationAccountId = previous
+                    draftState.accountEdited = true
+                    message.value = null
+                },
+                selectedRefundCandidate = selectedRefundCandidate,
+                selectedOriginalTransactionId = draftState.selectedOriginalTransactionId,
+                refundCandidates = refundState.candidates,
+                refundHasMore = refundState.hasMore,
+                refundLoading = refundState.loading,
+                refundLoaded = refundState.loaded,
+                refundError = refundState.error,
+                refundPickerExpanded = draftState.refundPickerExpanded,
+                onToggleRefundPicker = { draftState.refundPickerExpanded = !draftState.refundPickerExpanded },
+                onSelectRefundCandidate = {
+                    draftState.selectedOriginalTransactionId = it.transactionId.value
+                    draftState.refundPickerExpanded = false
+                    message.value = null
+                },
+                onLoadMoreRefund = { refundState.loadMore(controller, scope) },
+                onRetryRefund = { refundState.retry(controller, scope) },
+                selectedCounterpartyId = draftState.selectedCounterpartyId,
+                onSelectCounterparty = {
+                    draftState.selectedCounterpartyId = it
+                    draftState.counterpartyEdited = true
+                    message.value = null
+                },
+                counterpartyExpanded = draftState.counterpartyExpanded,
+                newCounterpartyName = draftState.newCounterpartyName,
+                onToggleNewCounterparty = {
+                    draftState.counterpartyExpanded = !draftState.counterpartyExpanded
+                    counterpartyMessage.value = null
+                },
+                onChangeNewCounterpartyName = { draftState.newCounterpartyName = it },
+                onCreateCounterparty = createCounterparty,
+                creatingCounterparty = creatingCounterparty,
+                counterpartyWriteEnabled = !writeLocked,
+                counterpartyMessage = counterpartyMessage.value,
+                selectedInterestCategoryId = draftState.selectedInterestCategoryId,
+                onSelectInterestCategory = {
+                    draftState.selectedInterestCategoryId = it
+                    message.value = null
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (darkEntryKindSupportsOriginalAmount(draftState.kind)) {
+                DarkQuickEntryOriginalAmountSection(
+                    draftState = draftState,
+                    message = message,
+                    writeBusy = writeBusy,
+                )
+            }
+            DarkQuickEntryDetailsSection(
+                kind = draftState.kind,
+                options = options,
+                sourceAccountId = draftState.sourceAccountId,
+                onSelectSourceAccount = {
+                    draftState.sourceAccountId = it
+                    draftState.accountEdited = true
+                    message.value = null
+                },
+                interestText = draftState.interestText,
+                interestError = interestError,
+                onInterestTextChange = {
+                    draftState.interestText = it
+                    message.value = null
+                },
+                associationExpanded = draftState.associationExpanded,
+                onToggleAssociation = { draftState.associationExpanded = !draftState.associationExpanded },
+                selectedTagIds = draftState.selectedTagIds,
+                onToggleTag = { id ->
+                    draftState.selectedTagIds =
+                        if (id in draftState.selectedTagIds) {
+                            draftState.selectedTagIds - id
+                        } else {
+                            draftState.selectedTagIds + id
+                        }
+                    draftState.associationEdited = true
+                    message.value = null
+                },
+                selectedMerchantId = draftState.selectedMerchantId,
+                onSelectMerchant = { id ->
+                    draftState.selectedMerchantId = id
+                    draftState.associationEdited = true
+                    message.value = null
+                },
+                expressionText = draft.expression,
+                preview = preview,
+                currency = options.currency,
+                inlineMessage = inlineMessage,
+                amountCaption = amountCaption,
+                note = draftState.note,
+                onNoteChange = {
+                    draftState.note = capDarkEntryNote(it)
+                    message.value = null
+                },
+                onExpressionChange = {
+                    draftState.expression = it
+                    message.value = null
+                },
+                canDismiss = controller.canDismiss,
+                amountPrefilled = amountPrefilled,
             )
         }
-        DarkQuickEntryDetailsSection(
-            kind = draftState.kind,
-            options = options,
-            sourceAccountId = draftState.sourceAccountId,
-            onSelectSourceAccount = {
-                draftState.sourceAccountId = it
-                draftState.accountEdited = true
-                message.value = null
-            },
-            interestText = draftState.interestText,
-            interestError = interestError,
-            onInterestTextChange = {
-                draftState.interestText = it
-                message.value = null
-            },
-            associationExpanded = draftState.associationExpanded,
-            onToggleAssociation = { draftState.associationExpanded = !draftState.associationExpanded },
-            selectedTagIds = draftState.selectedTagIds,
-            onToggleTag = { id ->
-                draftState.selectedTagIds =
-                    if (id in draftState.selectedTagIds) {
-                        draftState.selectedTagIds - id
-                    } else {
-                        draftState.selectedTagIds + id
-                    }
-                draftState.associationEdited = true
-                message.value = null
-            },
-            selectedMerchantId = draftState.selectedMerchantId,
-            onSelectMerchant = { id ->
-                draftState.selectedMerchantId = id
-                draftState.associationEdited = true
-                message.value = null
-            },
-            expressionText = draft.expression,
-            preview = preview,
-            currency = options.currency,
-            inlineMessage = inlineMessage,
-            amountCaption = amountCaption,
-            note = draftState.note,
-            onNoteChange = {
-                draftState.note = capDarkEntryNote(it)
-                message.value = null
-            },
-            onExpressionChange = {
-                draftState.expression = it
-                message.value = null
-            },
-            canDismiss = controller.canDismiss,
-            onKey = onKey,
-            onClearInput = {
-                draftState.expression = ""
-                message.value = null
+        Spacer(Modifier.height(6.dp))
+        DarkEntryKeypad(
+            onKey = { key -> if (controller.canDismiss) onKey(key) },
+            onClear = {
+                if (controller.canDismiss) {
+                    draftState.expression = ""
+                    message.value = null
+                }
             },
             onSubmit = onSubmit,
             submitting = controller.submitting,
@@ -480,7 +496,6 @@ private fun DarkQuickEntryBody(
                 !writeBusy &&
                     preview is DarkEntryAmountPreview.Valid &&
                     preview.money.minorUnits > 0L,
-            amountPrefilled = amountPrefilled,
         )
         Spacer(Modifier.height(6.dp))
     }
@@ -510,11 +525,6 @@ internal fun DarkQuickEntryDetailsSection(
     onNoteChange: (String) -> Unit,
     onExpressionChange: (String) -> Unit,
     canDismiss: Boolean,
-    onKey: (DarkExpressionKey) -> Unit,
-    onClearInput: () -> Unit,
-    onSubmit: () -> Unit,
-    submitting: Boolean,
-    submitEnabled: Boolean,
     amountPrefilled: Boolean = false,
 ) {
     val colors = DarkLedgerTheme.colors
@@ -578,13 +588,6 @@ internal fun DarkQuickEntryDetailsSection(
         )
         Spacer(Modifier.height(8.dp))
     }
-    DarkEntryKeypad(
-        onKey = { key -> if (canDismiss) onKey(key) },
-        onClear = { if (canDismiss) onClearInput() },
-        onSubmit = onSubmit,
-        submitting = submitting,
-        submitEnabled = submitEnabled,
-    )
 }
 
 @Composable
@@ -792,7 +795,7 @@ internal fun DarkQuickEntryKindSection(
                     categories = options.interestCategories,
                     selectedId = selectedInterestCategoryId,
                     onSelect = onSelectInterestCategory,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth(),
                 )
                 DarkLendingCounterpartySection(
                     options = options,

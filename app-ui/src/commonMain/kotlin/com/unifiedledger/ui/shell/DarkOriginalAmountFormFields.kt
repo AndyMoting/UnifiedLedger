@@ -9,12 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -25,6 +20,23 @@ import com.unifiedledger.ui.theme.DarkLedgerTheme
 import ui.feice.mochi.basic.MochiTextField
 
 internal const val DARK_ORIGINAL_AMOUNT_FORM_CLEAR_LABEL = "清空原币信息"
+internal const val DARK_ORIGINAL_AMOUNT_MASKED_EDIT_HINT = "隐私模式已开启，原币信息已隐藏；关闭隐私模式后可编辑"
+
+/**
+ * Display value for one original-amount/rate field. While masking is active the stored value stays
+ * masked regardless of focus, so neither the editable surface nor its accessibility semantics ever
+ * expose the raw amount or rate.
+ */
+internal fun darkOriginalAmountFieldDisplay(
+    value: String,
+    masked: Boolean,
+): String = if (masked) darkDisplayAmount(value, true) else value
+
+/** Editing stored original-amount/rate values requires unmasking first. */
+internal fun darkOriginalAmountFieldEditable(
+    enabled: Boolean,
+    masked: Boolean,
+): Boolean = enabled && !masked
 
 @Composable
 internal fun DarkOriginalAmountFormFields(
@@ -58,6 +70,8 @@ internal fun DarkOriginalAmountFormFields(
     error: String? = null,
 ) {
     val colors = DarkLedgerTheme.colors
+    val masked = LocalAmountMask.current || LocalAppearancePreferences.current.amountMasked()
+    val clearEnabled = enabled && !masked
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -74,9 +88,16 @@ internal fun DarkOriginalAmountFormFields(
             )
             Text(
                 text = DARK_ORIGINAL_AMOUNT_FORM_CLEAR_LABEL,
-                color = if (enabled) colors.muted else colors.faint,
+                color = if (clearEnabled) colors.muted else colors.faint,
                 fontSize = 12.sp,
-                modifier = Modifier.clickable(enabled = enabled, onClick = onClear),
+                modifier = Modifier.clickable(enabled = clearEnabled, onClick = onClear),
+            )
+        }
+        if (masked) {
+            Text(
+                text = DARK_ORIGINAL_AMOUNT_MASKED_EDIT_HINT,
+                color = colors.muted,
+                fontSize = 12.sp,
             )
         }
         DarkOriginalAmountTextField(
@@ -173,7 +194,7 @@ internal fun DarkOriginalAmountFormFields(
                 DarkChip(
                     text = option.displayLabel,
                     selected = option == source,
-                    enabled = enabled,
+                    enabled = darkOriginalAmountFieldEditable(enabled, masked),
                     onClick = { onSourceChange(option) },
                 )
             }
@@ -211,15 +232,14 @@ private fun DarkOriginalAmountTextField(
     modifier: Modifier = Modifier,
 ) {
     val masked = LocalAmountMask.current || LocalAppearancePreferences.current.amountMasked()
-    var focused by remember { mutableStateOf(false) }
-    val displayValue = if (masked && !focused) darkDisplayAmount(value, true) else value
+    val editable = darkOriginalAmountFieldEditable(enabled, masked)
     MochiTextField(
-        value = displayValue,
-        onValueChange = onValueChange,
-        modifier = modifier.onFocusChanged { focused = it.isFocused },
+        value = darkOriginalAmountFieldDisplay(value, masked),
+        onValueChange = { next -> if (editable) onValueChange(next) },
+        modifier = modifier,
         placeholder = placeholder,
-        enabled = enabled,
+        enabled = editable,
         singleLine = true,
-        clearButton = true,
+        clearButton = !masked,
     )
 }

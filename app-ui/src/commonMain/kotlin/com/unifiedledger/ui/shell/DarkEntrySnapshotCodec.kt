@@ -8,7 +8,10 @@ import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.Money
+import com.unifiedledger.domain.OriginalAmountInfo
 import com.unifiedledger.domain.TagId
+import com.unifiedledger.domain.decodeOriginalAmountCanonical
+import com.unifiedledger.domain.encodeOriginalAmountCanonical
 import kotlin.time.Instant
 import com.unifiedledger.domain.CounterpartyId as DomainCounterpartyId
 
@@ -16,7 +19,8 @@ internal const val SNAPSHOT_FIELD_SEPARATOR = "|"
 internal const val SNAPSHOT_LIST_SEPARATOR = "\u001F"
 private const val REFUND_SNAPSHOT_VERSION = "R2"
 private const val REFUND_SNAPSHOT_LEGACY_VERSION = "R1"
-private const val LENDING_SNAPSHOT_VERSION = "L2"
+private const val LENDING_SNAPSHOT_VERSION = "L3"
+private const val LENDING_SNAPSHOT_V2_VERSION = "L2"
 private const val LENDING_SNAPSHOT_LEGACY_VERSION = "L1"
 private const val SNAPSHOT_NULL_MARKER = "0"
 private const val SNAPSHOT_PRESENT_PREFIX = "1"
@@ -258,6 +262,7 @@ internal fun encodeFrozenSnapshot(frozen: DarkEntryFrozenSnapshot): String =
                 encodeField(encodeSnapshotTagSetV2(frozen.snapshot.tagIds)),
                 encodeNullableField(frozen.snapshot.merchantId?.value),
                 encodeField(frozen.generationKey),
+                encodeNullableField(encodeOriginalAmountCanonical(frozen.snapshot.originalAmountInfo)),
             ).joinToString(SNAPSHOT_FIELD_SEPARATOR)
     }
 
@@ -272,11 +277,30 @@ internal fun decodeFrozenSnapshotOrNull(encoded: String): DarkEntryFrozenSnapsho
             decodeRefund(parts, expectedParts = 5, generationKey = generationKey)
         }
         LENDING_SNAPSHOT_LEGACY_VERSION ->
-            decodeLending(parts, expectedParts = 16, legacyTags = true, generationKey = "")
-        LENDING_SNAPSHOT_VERSION -> {
+            decodeLending(parts, expectedParts = 16, legacyTags = true, generationKey = "", originalAmountInfo = null)
+        LENDING_SNAPSHOT_V2_VERSION -> {
             if (parts.size != 17) return null
             val generationKey = decodeField(parts[16]) ?: return null
-            decodeLending(parts, expectedParts = 17, legacyTags = false, generationKey = generationKey)
+            // L2 snapshots predate the trailing original-amount field: decode with honest null.
+            decodeLending(parts, expectedParts = 17, legacyTags = false, generationKey = generationKey, originalAmountInfo = null)
+        }
+        LENDING_SNAPSHOT_VERSION -> {
+            if (parts.size != 18) return null
+            val generationKey = decodeField(parts[16]) ?: return null
+            val originalAmountField = decodeNullableField(parts[17]) ?: return null
+            val originalAmountInfo =
+                when (originalAmountField) {
+                    DecodedNullableField.Null -> null
+                    is DecodedNullableField.Present ->
+                        decodeOriginalAmountCanonical(originalAmountField.value) ?: return null
+                }
+            decodeLending(
+                parts,
+                expectedParts = 18,
+                legacyTags = false,
+                generationKey = generationKey,
+                originalAmountInfo = originalAmountInfo,
+            )
         }
         else -> null
     }
@@ -305,6 +329,7 @@ private fun decodeLending(
     expectedParts: Int,
     legacyTags: Boolean,
     generationKey: String,
+    originalAmountInfo: OriginalAmountInfo?,
 ): DarkEntryFrozenSnapshot? {
     if (parts.size != expectedParts) return null
     val ledger = decodeNullableField(parts[1]) ?: return null
@@ -354,6 +379,7 @@ private fun decodeLending(
                 note = note,
                 tagIds = tagIds,
                 merchantId = merchantId.value?.let(::MerchantId),
+                originalAmountInfo = originalAmountInfo,
             ),
         generationKey = generationKey,
     )

@@ -83,6 +83,15 @@ class SqlDelightTransactionAnnotationStore private constructor(
                 .selectTransactionAnnotationCurrentRevision(ledger, transaction)
                 .executeAsOneOrNull()
         val revision = pointer ?: NO_ANNOTATION_REVISION
+        val currentRevisionRow =
+            if (pointer == null) {
+                null
+            } else {
+                database.ledgerQueries
+                    .selectTransactionAnnotationRevision(ledger, transaction, revision) { _, observedVersion, merchant, _, _ ->
+                        AnnotationRevisionLookup(observedVersion, merchant.orEmpty())
+                    }.executeAsOneOrNull()
+            }
         val tags =
             if (pointer == null) {
                 emptyList()
@@ -91,19 +100,16 @@ class SqlDelightTransactionAnnotationStore private constructor(
                     .selectTransactionAnnotationCurrentTagIds(ledger, transaction)
                     .executeAsList()
             }
-        val merchantId =
-            if (pointer == null) {
-                null
-            } else {
-                // The generated mapper is `<T : Any>`, so the nullable column cannot be returned
-                // directly; box it, then unbox after the query resolves.
-                database.ledgerQueries
-                    .selectTransactionAnnotationRevision(ledger, transaction, revision) { _, _, merchant, _, _ -> merchant.orEmpty() }
-                    .executeAsOneOrNull()
-                    ?.takeIf { it.isNotEmpty() }
-            }
+        // The generated mapper is `<T : Any>`, so the nullable merchant column cannot be returned
+        // directly; box it as an empty string in the revision lookup and unbox it here.
+        val merchantId = currentRevisionRow?.merchant?.takeIf { it.isNotEmpty() }
         val originalAmountInfo =
-            if (pointer == null) {
+            if (currentRevisionRow == null || currentRevisionRow.observedTransactionVersionId != currentVersionId) {
+                // The original-amount annotation is bound to the immutable transaction version the
+                // revision observed. A financial correction creates a new current version without
+                // touching the surviving annotation revision, so that older revision's original
+                // amount must never surface as the corrected version's current original amount;
+                // it remains readable only through the immutable revision history.
                 null
             } else {
                 database.ledgerQueries
@@ -402,6 +408,11 @@ private data class StoredAnnotationRequest(
 
 private data class OriginalAmountLookup(
     val info: OriginalAmountInfo?,
+)
+
+private data class AnnotationRevisionLookup(
+    val observedTransactionVersionId: String,
+    val merchant: String,
 )
 
 private class AnnotationTypedRollback(

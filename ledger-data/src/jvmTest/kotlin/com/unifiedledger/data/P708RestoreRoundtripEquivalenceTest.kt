@@ -1099,14 +1099,44 @@ class P708RestoreRoundtripEquivalenceTest {
                         DomainResult.Success(TransactionAnnotation(emptyList(), null, value))
                     }
                 assertIs<TransactionAnnotationResult.Accepted>(committed)
-                database.ledgerQueries.insertManualCreateRequestOriginalAmount(
-                    ledger_id = ledgerId,
-                    request_kind = "EXPENSE",
-                    request_id = "req-original-roundtrip",
-                    original_amount_canonical = checkNotNull(encodeOriginalAmountCanonical(value)),
+                // Exercise the REAL manual-create commit path instead of manually seeding the
+                // replay side row: a non-null original amount must be persisted by the product
+                // writer into both the annotation owner table and the manual-create oracle.
+                val manualIdentity = ManualExpenseRequestIdentity(ledger, RequestId("req-original-roundtrip"))
+                val manualSnapshot =
+                    ManualExpenseRequestSnapshot(
+                        ledgerId = ledger,
+                        amount = Money.ofMinor(4_200L, CurrencyUnit("CNY", 2)),
+                        categoryId = categoryLocal,
+                        paymentAccountId = AccountId("asset-payment-local"),
+                        occurredAt = Instant.parse("2026-03-06T02:00:00Z"),
+                        note = "dinner",
+                        originalAmountInfo = value,
+                    )
+                assertIs<ConfirmedManualExpenseResult.Created>(
+                    SqlDelightConfirmedManualExpenseCommitPort(database, driver).commitOnce(
+                        manualIdentity,
+                        manualSnapshot,
+                        Instant.parse("2026-03-06T03:00:00Z"),
+                    ) { DomainResult.Success(unknownManualExpenseCommit()) },
+                )
+                assertEquals(
+                    1L,
+                    countOn(
+                        driver,
+                        "SELECT count(*) FROM manual_create_request_original_amount WHERE ledger_id = '$ledgerId' " +
+                            "AND request_kind = 'EXPENSE' AND request_id = 'req-original-roundtrip' " +
+                            "AND original_amount_canonical = '${checkNotNull(encodeOriginalAmountCanonical(value))}'",
+                    ),
+                    "the real manual-create port must write the replay side row with the canonical original amount",
                 )
                 assertEquals(value, store.load(ledger, transactionId)?.originalAmountInfo)
+                assertEquals(value, store.load(ledger, TransactionId("tx-unknown"))?.originalAmountInfo)
                 assertEquals(listOf(value), store.loadHistory(ledger, transactionId).orEmpty().mapNotNull { it.originalAmountInfo })
+                assertEquals(
+                    listOf(value),
+                    store.loadHistory(ledger, TransactionId("tx-unknown")).orEmpty().mapNotNull { it.originalAmountInfo },
+                )
             }
             JdbcSqliteDriver("jdbc:sqlite:${migrated.path}").use { migratedDriver ->
                 runSnapshotIntoOn(migratedDriver, snapshot.path)
@@ -1125,6 +1155,12 @@ class P708RestoreRoundtripEquivalenceTest {
                 assertEquals("1 USD = 7.2 CNY", info.quotedRateDirection)
                 assertEquals("ref-roundtrip", info.referenceId)
                 assertEquals(listOf(info), store.loadHistory(ledger, transactionId).orEmpty().mapNotNull { it.originalAmountInfo })
+                val recoveredManual = assertNotNull(store.load(ledger, TransactionId("tx-unknown")))
+                assertEquals(info, recoveredManual.originalAmountInfo)
+                assertEquals(
+                    listOf(info),
+                    store.loadHistory(ledger, TransactionId("tx-unknown")).orEmpty().mapNotNull { it.originalAmountInfo },
+                )
             }
         } finally {
             dir.deleteRecursively()
@@ -1417,6 +1453,17 @@ class P708RestoreRoundtripEquivalenceTest {
             seedCurrentLibrary("jdbc:sqlite:${source.path}", Stage.V35)
             // The Unknown state: the commit lands, the caller never observes the outcome.
             val identity = ManualExpenseRequestIdentity(LedgerId(ledgerId), RequestId("req-unknown-restored"))
+            val restoredOriginalAmount =
+                OriginalAmountInfo(
+                    originalAmount = Money.ofMinor(1_000L, CurrencyUnit("USD", 2)),
+                    sourceReportedSettlementAmount = Money.ofMinor(7_200L, CurrencyUnit("CNY", 2)),
+                    channel = "channel-a",
+                    quotedRate = ExactDecimalRate.parse("7.2"),
+                    quotedRateDirection = "1 USD = 7.2 CNY",
+                    source = OriginalAmountSource.USER_ENTERED,
+                    note = "travel",
+                    referenceId = "ref-a",
+                )
             val unknownSnapshot =
                 ManualExpenseRequestSnapshot(
                     ledgerId = LedgerId(ledgerId),
@@ -1427,6 +1474,7 @@ class P708RestoreRoundtripEquivalenceTest {
                     note = "dinner",
                     tagIds = setOf(TagId("tag-a")),
                     merchantId = MerchantId("merchant-1"),
+                    originalAmountInfo = restoredOriginalAmount,
                 )
             val createdReceipt: ConfirmedExpenseReceipt
             JdbcSqliteDriver("jdbc:sqlite:${source.path}", foreignKeyProperties()).use { sourceDriver ->
@@ -1469,6 +1517,8 @@ class P708RestoreRoundtripEquivalenceTest {
                         "transaction_annotation_current",
                         "transaction_annotation_command_request",
                         "transaction_annotation_command_receipt",
+                        "transaction_annotation_original_amount",
+                        "manual_create_request_original_amount",
                     )
                 val beforeResolution = resolutionFacingCountTables.associateWith { table -> restoredCount(table) }
                 assertEquals(
@@ -1485,6 +1535,8 @@ class P708RestoreRoundtripEquivalenceTest {
                         "transaction_annotation_current" to 2L,
                         "transaction_annotation_command_request" to 1L,
                         "transaction_annotation_command_receipt" to 1L,
+                        "transaction_annotation_original_amount" to 3L,
+                        "manual_create_request_original_amount" to 2L,
                     ),
                     beforeResolution,
                     "the restored graph must already carry the committed-but-unobserved Unknown request",
@@ -1506,6 +1558,13 @@ class P708RestoreRoundtripEquivalenceTest {
                 )
                 assertIs<ManualExpenseCommitResolution.SnapshotConflict>(
                     resolver.resolve(LedgerId(ledgerId), identity.requestId, unknownSnapshot.copy(merchantId = null)),
+                )
+                assertIs<ManualExpenseCommitResolution.SnapshotConflict>(
+                    resolver.resolve(
+                        LedgerId(ledgerId),
+                        identity.requestId,
+                        unknownSnapshot.copy(originalAmountInfo = restoredOriginalAmount.copy(note = "different")),
+                    ),
                 )
 
                 // The only legal action for the recovered caller: replay the SAME request — the
@@ -1566,6 +1625,23 @@ class P708RestoreRoundtripEquivalenceTest {
                             "AND transaction_id = 'tx-unknown' AND annotation_revision = 1",
                     ),
                     "the restored current pointer must name the commit's single annotation revision",
+                )
+                val restoredStore = SqlDelightTransactionAnnotationStore.forPlatformConfiguredDatabase(database)
+                val restoredAnnotation = assertNotNull(restoredStore.load(LedgerId(ledgerId), TransactionId("tx-unknown")))
+                assertEquals(
+                    restoredOriginalAmount,
+                    restoredAnnotation.originalAmountInfo,
+                    "the real manual-create path must persist the original amount through snapshot and restore",
+                )
+                assertEquals(
+                    1L,
+                    countOn(
+                        restored,
+                        "SELECT count(*) FROM manual_create_request_original_amount WHERE ledger_id = '$ledgerId' " +
+                            "AND request_kind = 'EXPENSE' AND request_id = 'req-unknown-restored' " +
+                            "AND original_amount_canonical = '${checkNotNull(encodeOriginalAmountCanonical(restoredOriginalAmount))}'",
+                    ),
+                    "the real manual-create replay side row must carry the canonical original amount after restore",
                 )
             }
         } finally {

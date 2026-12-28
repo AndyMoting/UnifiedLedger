@@ -103,6 +103,7 @@ internal fun DarkDetailContent(
     onStartRefund: () -> Unit,
     onEditTags: () -> Unit,
     onEditMerchant: () -> Unit,
+    onEditAnnotations: () -> Unit,
     onOpenRouteReplacement: () -> Unit,
     voidExpanded: Boolean,
     onToggleVoid: () -> Unit,
@@ -263,6 +264,7 @@ internal fun DarkDetailContent(
                 editable = annotationActionVisible && actionsEnabled && !inlineState.isEditing,
                 onEditTags = onEditTags,
                 onEditMerchant = onEditMerchant,
+                onEditAnnotations = onEditAnnotations,
             )
         }
         if (refundActionVisible) {

@@ -24,6 +24,7 @@ import com.unifiedledger.ui.shell.DarkExpressionKey
 import com.unifiedledger.ui.shell.DarkQuickEntryDraftState
 import com.unifiedledger.ui.shell.capDarkEntryNote
 import com.unifiedledger.ui.shell.darkCodePointCount
+import com.unifiedledger.ui.shell.darkEntryKindSupportsOriginalAmount
 import com.unifiedledger.ui.shell.darkExpressionErrorMessage
 import com.unifiedledger.ui.shell.darkQuickEntryHasUnsavedInput
 import com.unifiedledger.ui.shell.darkQuickEntryInitialKind
@@ -838,4 +839,19 @@ class DarkQuickEntryTest {
             assertEquals("请选择有效的转出账户", assertIs<DarkEntrySubmitOutcome.Rejected>(transfer).message)
             assertEquals(0, gateway.requests.size)
         }
+
+    @Test
+    fun originalAmountSubmissionCoversEveryManualCreateKindExceptRefund() {
+        assertEquals(
+            setOf(
+                DarkEntryKind.EXPENSE,
+                DarkEntryKind.INCOME,
+                DarkEntryKind.TRANSFER,
+                DarkEntryKind.LEND,
+                DarkEntryKind.COLLECT,
+            ),
+            DarkEntryKind.entries.filter(::darkEntryKindSupportsOriginalAmount).toSet(),
+        )
+        assertFalse(darkEntryKindSupportsOriginalAmount(DarkEntryKind.REFUND))
+    }
 }
