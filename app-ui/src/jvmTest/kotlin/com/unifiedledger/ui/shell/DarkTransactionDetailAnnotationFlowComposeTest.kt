@@ -24,7 +24,6 @@ import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
 import com.unifiedledger.domain.TransactionVersionId
 import com.unifiedledger.domain.VoidReason
-import com.unifiedledger.ui.FakeDarkTagMerchantGateway
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.datetime.YearMonth
