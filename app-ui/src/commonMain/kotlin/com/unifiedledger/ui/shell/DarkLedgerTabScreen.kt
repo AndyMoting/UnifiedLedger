@@ -87,7 +87,7 @@ import ui.feice.mochi.basic.MochiEmptyState
 import ui.feice.mochi.basic.MochiSurface
 
 @Composable
-fun DarkLedgerTabScreen(
+internal fun DarkLedgerTabScreen(
     readGateway: DarkLedgerReadGateway?,
     dataVersion: Int,
     onOpenTransaction: (TransactionId) -> Unit,
