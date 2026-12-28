@@ -220,6 +220,7 @@ internal fun DarkInsightsTabScreen(
             }
             darkInsightsThemeItems(
                 controller = controller,
+                dataVersion = dataVersion,
                 onEditDashboard = openDashboardEditor,
                 onManageBudget = openBudgetSheet,
                 onRetryBudget = controller::retryBudget,

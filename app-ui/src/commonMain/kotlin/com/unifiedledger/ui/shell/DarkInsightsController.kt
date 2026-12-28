@@ -9,6 +9,7 @@ import com.unifiedledger.application.MonthlyBuckets
 import com.unifiedledger.application.P806Period
 import com.unifiedledger.application.P806PeriodKind
 import com.unifiedledger.domain.AccountId
+import com.unifiedledger.domain.CurrencyUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.YearMonth
@@ -46,6 +47,12 @@ internal class DarkInsightsController(
 
     private data class BudgetQueryKey(
         val month: YearMonth,
+        val scope: InsightsQueryKey,
+    )
+
+    private data class SuggestionInputsQueryKey(
+        val month: YearMonth,
+        val currency: CurrencyUnit,
         val scope: InsightsQueryKey,
     )
 
@@ -103,6 +110,13 @@ internal class DarkInsightsController(
     var forecastResult by mutableStateOf<DarkInsightsForecastResult?>(null)
         private set
 
+    /** Landed suggestion inputs for the currently requested month/currency scope; null until loaded. */
+    var suggestionInputs by mutableStateOf<DarkSuggestionInputsRead?>(null)
+        private set
+
+    var suggestionInputsLoading by mutableStateOf(false)
+        private set
+
     var selectedForecastHorizon by mutableStateOf(ForecastHorizon.DAYS_30)
         private set
 
@@ -131,6 +145,9 @@ internal class DarkInsightsController(
     var forecastReloadNonce by mutableStateOf(0)
         private set
 
+    var suggestionInputsReloadNonce by mutableStateOf(0)
+        private set
+
     private val themePeriods = mutableMapOf<DashboardTheme, ThemePeriodState>()
     private var reportRequestId = 0L
     private var reportResultKey: ReportQueryKey? = null
@@ -142,6 +159,8 @@ internal class DarkInsightsController(
     private var assetsResultKey: InsightsQueryKey? = null
     private var forecastRequestId = 0L
     private var forecastResultKey: ForecastQueryKey? = null
+    private var suggestionInputsRequestId = 0L
+    private var suggestionInputsResultKey: SuggestionInputsQueryKey? = null
 
     val reportSurfaceAvailable: Boolean
         get() = gateway?.available == true
@@ -365,6 +384,10 @@ internal class DarkInsightsController(
         budgetState = DarkBudgetReadState.Loading
         budgetResultKey = null
         budgetLoading = false
+        suggestionInputsRequestId += 1
+        suggestionInputsLoading = false
+        suggestionInputs = null
+        suggestionInputsResultKey = null
     }
 
     fun retry() {
@@ -381,6 +404,11 @@ internal class DarkInsightsController(
         budgetState = DarkBudgetReadState.Loading
         budgetResultKey = null
         budgetLoading = false
+        suggestionInputsRequestId += 1
+        suggestionInputsLoading = false
+        suggestionInputs = null
+        suggestionInputsResultKey = null
+        suggestionInputsReloadNonce += 1
     }
 
     fun retryTrend() {
@@ -398,6 +426,14 @@ internal class DarkInsightsController(
         budgetState = DarkBudgetReadState.Loading
         budgetResultKey = null
         budgetReloadNonce += 1
+    }
+
+    fun retrySuggestionInputs() {
+        suggestionInputsRequestId += 1
+        suggestionInputsLoading = false
+        suggestionInputs = null
+        suggestionInputsResultKey = null
+        suggestionInputsReloadNonce += 1
     }
 
     fun retryAssets() {
@@ -643,6 +679,115 @@ internal class DarkInsightsController(
         budgetLoading = false
     }
 
+    /**
+     * The suggestion inputs only when they belong to the current month, scope currency,
+     * ledger/generation/dataVersion: a result for another key is treated as not loaded, so the
+     * card never shows a previous month's, ledger's or currency's figures. A landed failure for
+     * the same month/currency/dataVersion/ledger stays visible as a retryable failure even after
+     * a generation change (its message is the generation-changed notice).
+     */
+    fun suggestionInputsForScope(dataVersion: Int): DarkSuggestionInputsRead? {
+        val current = suggestionInputs ?: return null
+        val month = budgetMonth ?: return null
+        val currency = darkSuggestionScopeCurrency(budgetState, reportData, gateway?.ledgerCurrency) ?: return null
+        val key = suggestionInputsQueryKey(gateway, month, currency, dataVersion)
+        val landedKey = suggestionInputsResultKey ?: return null
+        if (landedKey == key) return current
+        if (
+            current is DarkSuggestionInputsRead.Failed &&
+            landedKey.month == month &&
+            landedKey.currency == currency &&
+            landedKey.scope.ledgerId == key.scope.ledgerId &&
+            landedKey.scope.dataVersion == dataVersion
+        ) {
+            return current
+        }
+        return null
+    }
+
+    /**
+     * Loads the recurring-bill overview and two-month category spending behind the local
+     * suggestions card inside one leased read. The query key covers the budget month, scope
+     * currency and the shared ledger/generation/dataVersion scope: a cached Ready answer is
+     * reused only for the identical query, a scope change clears the old state, and a late
+     * response from an older request or scope is discarded.
+     */
+    suspend fun loadSuggestionInputs(
+        dataVersion: Int = 0,
+        reuseLoaded: Boolean = false,
+    ) {
+        val currentGateway = gateway
+        val month = budgetMonth
+        val currency = darkSuggestionScopeCurrency(budgetState, reportData, currentGateway?.ledgerCurrency)
+        if (month == null || currency == null) {
+            suggestionInputsRequestId += 1
+            suggestionInputsLoading = false
+            suggestionInputs = null
+            suggestionInputsResultKey = null
+            return
+        }
+        val queryKey = suggestionInputsQueryKey(currentGateway, month, currency, dataVersion)
+        if (
+            reuseLoaded &&
+            suggestionInputs is DarkSuggestionInputsRead.Ready &&
+            suggestionInputsResultKey == queryKey
+        ) {
+            suggestionInputsLoading = false
+            return
+        }
+        val requestId = ++suggestionInputsRequestId
+        suggestionInputs = null
+        suggestionInputsResultKey = null
+        suggestionInputsLoading = true
+        if (currentGateway == null || !currentGateway.suggestionInputsAvailable) {
+            if (requestId == suggestionInputsRequestId) {
+                suggestionInputsLoading = false
+                suggestionInputs = DarkSuggestionInputsRead.Unavailable
+                suggestionInputsResultKey = queryKey
+            }
+            return
+        }
+        val startLedgerId = currentGateway.ledgerId
+        val envelope =
+            try {
+                currentGateway.loadSuggestionInputsForLanding(month, currency)
+            } catch (cancelled: CancellationException) {
+                if (requestId == suggestionInputsRequestId) suggestionInputsLoading = false
+                throw cancelled
+            } catch (failure: Exception) {
+                DarkInsightsReadEnvelope(
+                    generation = null,
+                    value = DarkSuggestionInputsRead.Failed(DARK_SUGGESTIONS_INPUTS_FAILED_MESSAGE),
+                )
+            }
+        if (requestId != suggestionInputsRequestId) return
+        if (month != budgetMonth || currency != darkSuggestionScopeCurrency(budgetState, reportData, currentGateway?.ledgerCurrency)) {
+            suggestionInputsRequestId += 1
+            suggestionInputsLoading = false
+            suggestionInputs = null
+            suggestionInputsResultKey = null
+            return
+        }
+        if (
+            currentGateway.ledgerId != startLedgerId ||
+            suggestionInputsQueryKey(currentGateway, month, currency, dataVersion) != queryKey
+        ) {
+            suggestionInputsLoading = false
+            suggestionInputs = DarkSuggestionInputsRead.Failed(DARK_INSIGHTS_GENERATION_CHANGED_MESSAGE)
+            suggestionInputsResultKey = queryKey
+            return
+        }
+        val landed =
+            if (currentGateway.isCurrentGeneration(envelope.generation)) {
+                envelope.value
+            } else {
+                DarkSuggestionInputsRead.Failed(DARK_INSIGHTS_GENERATION_CHANGED_MESSAGE)
+            }
+        suggestionInputs = landed
+        suggestionInputsResultKey = queryKey
+        suggestionInputsLoading = false
+    }
+
     suspend fun loadAssets(
         dataVersion: Int = 0,
         reuseLoaded: Boolean = false,
@@ -786,6 +931,18 @@ internal class DarkInsightsController(
         month: YearMonth,
         dataVersion: Int,
     ): BudgetQueryKey = BudgetQueryKey(month = month, scope = queryScopeKey(activeGateway, dataVersion))
+
+    private fun suggestionInputsQueryKey(
+        activeGateway: DarkInsightsGateway?,
+        month: YearMonth,
+        currency: CurrencyUnit,
+        dataVersion: Int,
+    ): SuggestionInputsQueryKey =
+        SuggestionInputsQueryKey(
+            month = month,
+            currency = currency,
+            scope = queryScopeKey(activeGateway, dataVersion),
+        )
 
     private fun forecastQueryKey(
         activeGateway: DarkInsightsGateway?,

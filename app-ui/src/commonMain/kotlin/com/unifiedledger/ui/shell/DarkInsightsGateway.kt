@@ -9,9 +9,14 @@ import com.unifiedledger.application.P806Period
 import com.unifiedledger.application.P806ReportView
 import com.unifiedledger.application.P806SnapshotFailure
 import com.unifiedledger.application.P806SnapshotResult
+import com.unifiedledger.application.SuggestionCategorySpending
 import com.unifiedledger.application.SuggestionDismissState
+import com.unifiedledger.application.SuggestionInputsResult
+import com.unifiedledger.application.SuggestionRecurringItem
+import com.unifiedledger.application.buildSuggestionInputs
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.BudgetScope
+import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.ui.Generation
 import com.unifiedledger.ui.LeaseOutcome
@@ -22,7 +27,9 @@ import com.unifiedledger.ui.p806ReportPayloadAccepts
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.YearMonth
+import kotlinx.datetime.minus
 
 /**
  * The dark shell's insights read seam. Implementations answer only honest typed states: an
@@ -32,6 +39,13 @@ import kotlinx.datetime.YearMonth
 interface DarkInsightsGateway {
     val available: Boolean get() = false
     val ledgerId: LedgerId? get() = null
+
+    /**
+     * The confirmed ledger currency, available even when the ledger has no budget and no report
+     * rows (an empty ledger), so local suggestions can still resolve their one scope currency.
+     * Unwired test doubles keep null and fall back to the budget/report currency.
+     */
+    val ledgerCurrency: CurrencyUnit? get() = null
     val recoveryGeneration: Int? get() = null
 
     /** The active graph generation at the moment a caller lands a read result (null when unknown). */
@@ -127,6 +141,20 @@ interface DarkInsightsGateway {
         state: SuggestionDismissState,
         emittedAtEpochMs: Long,
     ): Boolean = false
+
+    /** Whether the ledger-scoped suggestion inputs read (recurring bills + category spending) is wired. */
+    val suggestionInputsAvailable: Boolean get() = false
+
+    /** Reads the ledger-scoped recurring items and two-month category spending for [month] in [currency]. */
+    suspend fun loadSuggestionInputs(
+        month: YearMonth,
+        currency: CurrencyUnit,
+    ): DarkSuggestionInputsRead = DarkSuggestionInputsRead.Unavailable
+
+    suspend fun loadSuggestionInputsForLanding(
+        month: YearMonth,
+        currency: CurrencyUnit,
+    ): DarkInsightsReadEnvelope<DarkSuggestionInputsRead> = DarkInsightsReadEnvelope(generation = null, value = loadSuggestionInputs(month, currency))
 }
 
 /** Result of one ledger-scoped local suggestion state read; unwired never fabricates state. */
@@ -136,6 +164,26 @@ sealed interface DarkSuggestionStateRead {
     ) : DarkSuggestionStateRead
 
     data object Unavailable : DarkSuggestionStateRead
+}
+
+/** Suggestion inputs read from the ledger: recurring due items and two-month category spending. */
+data class DarkSuggestionInputs(
+    val recurringItems: List<SuggestionRecurringItem> = emptyList(),
+    val categorySpending: List<SuggestionCategorySpending> = emptyList(),
+)
+
+/** Result of one ledger-scoped suggestion inputs read; a failure is typed, never an empty read. */
+sealed interface DarkSuggestionInputsRead {
+    data class Ready(
+        val inputs: DarkSuggestionInputs,
+    ) : DarkSuggestionInputsRead
+
+    /** The recurring-bill or monthly-activity surface is not wired or the runtime is not ready. */
+    data object Unavailable : DarkSuggestionInputsRead
+
+    data class Failed(
+        val message: String,
+    ) : DarkSuggestionInputsRead
 }
 
 /** One leased read value together with the generation captured while its lease was held. */
@@ -502,6 +550,102 @@ class LedgerLeaseDarkInsightsGateway(
                 },
             stale = { DarkSuggestionStateRead.Unavailable },
         )
+
+    override val ledgerCurrency: CurrencyUnit?
+        get() = leaseScope.probe { facade -> facade.currency }
+
+    override val suggestionInputsAvailable: Boolean
+        get() = leaseScope.probe { facade -> facade.recurringBills != null && facade.queryMonthlyActivity != null } == true
+
+    /**
+     * Reads the recurring overview, the real today/now and the requested + previous natural
+     * month's monthly activity inside ONE acquire-first lease; recurring items are scoped to the
+     * requested month and the date-level today..today+3 window. An unwired port is
+     * [DarkSuggestionInputsRead.Unavailable]; an invalid/failed monthly read, a mixed ledger or a
+     * catalog advance while reading is a typed failure, never a zero/empty observation. A stale
+     * generation lands as a failure.
+     */
+    override suspend fun loadSuggestionInputs(
+        month: YearMonth,
+        currency: CurrencyUnit,
+    ): DarkSuggestionInputsRead =
+        landLegacyRead(
+            envelope = loadSuggestionInputsForLanding(month, currency),
+            stale = { DarkSuggestionInputsRead.Failed(DARK_INSIGHTS_GENERATION_CHANGED_MESSAGE) },
+        )
+
+    override suspend fun loadSuggestionInputsForLanding(
+        month: YearMonth,
+        currency: CurrencyUnit,
+    ): DarkInsightsReadEnvelope<DarkSuggestionInputsRead> =
+        leasedOnIoWithGeneration<DarkSuggestionInputsRead>(
+            notReady = { DarkSuggestionInputsRead.Unavailable },
+            failed = { DarkSuggestionInputsRead.Failed(DARK_SUGGESTIONS_INPUTS_FAILED_MESSAGE) },
+        ) { facade, _ ->
+            loadSuggestionInputsInLease(facade, month, currency)
+        }
+
+    private fun loadSuggestionInputsInLease(
+        facade: P503LedgerFacade,
+        month: YearMonth,
+        currency: CurrencyUnit,
+    ): DarkSuggestionInputsRead {
+        val recurringBills = facade.recurringBills ?: return DarkSuggestionInputsRead.Unavailable
+        val activityQuery = facade.queryMonthlyActivity ?: return DarkSuggestionInputsRead.Unavailable
+        val catalogVersion = facade.currentCatalogVersion
+        val previousMonth = month.minus(1, DateTimeUnit.MONTH)
+        val overview = recurringBills.overview(facade.ledgerId)
+        val today = recurringBills.today()
+        val nowEpochMs = recurringBills.now().toEpochMilliseconds()
+        val currentMonthActivity =
+            when (val result = activityQuery.query(month)) {
+                is MonthlyActivityResult.Success -> result.activity
+                MonthlyActivityResult.InvalidState,
+                MonthlyActivityResult.Unavailable,
+                -> return DarkSuggestionInputsRead.Failed(DARK_SUGGESTIONS_INPUTS_FAILED_MESSAGE)
+            }
+        val previousMonthActivity =
+            when (val result = activityQuery.query(previousMonth)) {
+                is MonthlyActivityResult.Success -> result.activity
+                MonthlyActivityResult.InvalidState,
+                MonthlyActivityResult.Unavailable,
+                -> return DarkSuggestionInputsRead.Failed(DARK_SUGGESTIONS_INPUTS_FAILED_MESSAGE)
+            }
+        if (facade.currentCatalogVersion != catalogVersion) {
+            return DarkSuggestionInputsRead.Failed(DARK_INSIGHTS_CATALOG_UPDATED_MESSAGE)
+        }
+        if (
+            overview.ledgerId != facade.ledgerId ||
+            currentMonthActivity.ledgerId != facade.ledgerId ||
+            previousMonthActivity.ledgerId != facade.ledgerId ||
+            currentMonthActivity.month != month ||
+            previousMonthActivity.month != previousMonth
+        ) {
+            return DarkSuggestionInputsRead.Failed(DARK_SUGGESTIONS_INPUTS_INVALID_MESSAGE)
+        }
+        return when (
+            val mapped =
+                buildSuggestionInputs(
+                    overview = overview,
+                    currentMonthActivity = currentMonthActivity,
+                    previousMonthActivity = previousMonthActivity,
+                    currency = currency,
+                    selectedMonth = month,
+                    today = today,
+                    nowEpochMs = nowEpochMs,
+                )
+        ) {
+            SuggestionInputsResult.InvalidState ->
+                DarkSuggestionInputsRead.Failed(DARK_SUGGESTIONS_INPUTS_INVALID_MESSAGE)
+            is SuggestionInputsResult.Ready ->
+                DarkSuggestionInputsRead.Ready(
+                    DarkSuggestionInputs(
+                        recurringItems = mapped.inputs.recurringItems,
+                        categorySpending = mapped.inputs.categorySpending,
+                    ),
+                )
+        }
+    }
 
     override suspend fun saveSuggestionState(
         state: SuggestionDismissState,
