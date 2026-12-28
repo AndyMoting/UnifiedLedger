@@ -3,6 +3,7 @@ package com.unifiedledger.ui.shell
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.unifiedledger.application.SuggestionPrefillCandidate
 
 /** Shell-scoped state that resets whenever `ledgerGenerationKey` increments. */
 internal class DarkShellRemaining6State {
@@ -14,6 +15,7 @@ internal class DarkShellRemaining6State {
     var quickEntryPrefillCounterpartyId by mutableStateOf<String?>(null)
     var quickEntryPrefillAccountId by mutableStateOf<String?>(null)
     var quickEntryPrefill by mutableStateOf<DarkQuickEntryPrefill?>(null)
+    var quickEntrySuggestionPrefill by mutableStateOf<SuggestionPrefillCandidate?>(null)
 
     fun openRouteReplacement(transactionId: String?) {
         routeReplacementTransactionId = transactionId
@@ -36,6 +38,7 @@ internal class DarkShellRemaining6State {
         quickEntryPrefillCounterpartyId = null
         quickEntryPrefillAccountId = null
         quickEntryPrefill = null
+        quickEntrySuggestionPrefill = null
     }
 
     fun prepareQuickEntry(
@@ -44,17 +47,22 @@ internal class DarkShellRemaining6State {
         accountId: String? = null,
     ) {
         clearTransientOverlays()
+        clearQuickEntryPrefill()
         quickEntryPrefillOriginalTransactionId = originalTransactionId
         quickEntryPrefillCounterpartyId = counterpartyId
         quickEntryPrefillAccountId = accountId
-        quickEntryPrefill = null
     }
 
     fun prepareQuickEntryPrefill(prefill: DarkQuickEntryPrefill) {
         clearTransientOverlays()
-        quickEntryPrefillOriginalTransactionId = null
-        quickEntryPrefillCounterpartyId = null
-        quickEntryPrefillAccountId = null
+        clearQuickEntryPrefill()
         quickEntryPrefill = prefill
+    }
+
+    /** Stores a read-only suggestion prefill; the shell opens quick entry via showEntrySheet. */
+    fun prepareSuggestionPrefill(candidate: SuggestionPrefillCandidate) {
+        clearTransientOverlays()
+        clearQuickEntryPrefill()
+        quickEntrySuggestionPrefill = candidate
     }
 }

@@ -194,6 +194,10 @@ _SCHEMA_VERSION = re.compile(
 _SCHEMA_RANGE = re.compile(
     r"`?1\.sqm`?[ \t]*[～~–—-][ \t]*`?(\d+)\.sqm`?"
 )
+# Historical merged-PR records cite the schema of their point in time and must not be
+# rewritten when the current schema advances. Lines carrying a PR reference are history,
+# not active schema declarations.
+_HISTORICAL_PR_RECORD = re.compile(r"#[0-9]+")
 
 _MACHINE_PATH = re.compile(
     r"(?P<external>\.external[\\/])"
@@ -829,7 +833,14 @@ def check_schema_version_sync(root: Path) -> list[Issue]:
         text = _read_text(path)
         if text is None:
             continue
+        historical_lines = {
+            number
+            for number, line in enumerate(text.splitlines(), start=1)
+            if _HISTORICAL_PR_RECORD.search(line)
+        }
         for match in _SCHEMA_VERSION.finditer(text):
+            if _line_at(text, match.start()) in historical_lines:
+                continue
             value = int(match.group(1))
             if value != current:
                 issues.append(
@@ -843,6 +854,8 @@ def check_schema_version_sync(root: Path) -> list[Issue]:
                     )
                 )
         for match in _SCHEMA_RANGE.finditer(text):
+            if _line_at(text, match.start()) in historical_lines:
+                continue
             value = int(match.group(1))
             if value != current - 1:
                 issues.append(

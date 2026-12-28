@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import com.unifiedledger.application.LedgerClock
 import com.unifiedledger.application.MonthlyBuckets
 import com.unifiedledger.application.P806PeriodKind
+import com.unifiedledger.application.SuggestionPrefillCandidate
 import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.LocalUiStylePreset
 import com.unifiedledger.ui.theme.DarkLedgerTheme
@@ -47,6 +48,7 @@ internal fun DarkInsightsTabScreen(
     requestedMonth: YearMonth? = null,
     onRequestedMonthChange: (YearMonth?) -> Unit = {},
     onHeaderStateChange: ((title: String, progress: Float) -> Unit)? = null,
+    onSuggestionPrefill: (SuggestionPrefillCandidate) -> Unit = {},
 ) {
     val colors = DarkLedgerTheme.colors
     val preset = LocalUiStylePreset.current
@@ -221,6 +223,7 @@ internal fun DarkInsightsTabScreen(
                 onEditDashboard = openDashboardEditor,
                 onManageBudget = openBudgetSheet,
                 onRetryBudget = controller::retryBudget,
+                onSuggestionPrefill = onSuggestionPrefill,
             )
         }
         if (showDashboardEditor) {

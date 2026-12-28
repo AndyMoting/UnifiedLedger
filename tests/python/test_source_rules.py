@@ -324,6 +324,19 @@ class SchemaVersionSyncTests(unittest.TestCase):
         self.assertEqual(1, len(issues))
         self.assertIn("v5", issues[0].message)
 
+    def test_historical_merged_pr_schema_records_are_not_document_drift(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write_consistent_schema(root, current=4)
+            write_file(
+                root,
+                "docs/CURRENT_STATE.md",
+                "当前 schema 为 `v4`，迁移文件 `1.sqm`～`3.sqm`。\n"
+                "- 已合入 `main`：`#524` SQLite `v2`（`1.sqm`～`1.sqm`）。\n",
+            )
+            issues = run_rule("schema-version-sync", root)
+        self.assertEqual([], issues)
+
 
 class NoBinaryFloatTests(unittest.TestCase):
     def test_reports_binary_float_usage_in_each_accounting_module(self):

@@ -64,6 +64,12 @@ class DesktopAppearancePreferences(
     private var ambientModeValue: AmbientMode by mutableStateOf(
         AmbientMode.fromStored(runCatching { store.get(KEY_AMBIENT_MODE, null) }.getOrNull()),
     )
+    private var suggestionsEnabledValue: Boolean by mutableStateOf(
+        runCatching { store.getBoolean(KEY_SUGGESTIONS_ENABLED, true) }.getOrDefault(true),
+    )
+    private var suggestionReducedFrequencyValue: Boolean by mutableStateOf(
+        runCatching { store.getBoolean(KEY_SUGGESTION_REDUCED_FREQUENCY, false) }.getOrDefault(false),
+    )
     private val cardFaces = mutableStateMapOf<String, String>()
     private val scopedCardFaces = mutableStateMapOf<String, String>()
     private val scopedCardPeel = mutableStateMapOf<String, CardPeelPreference>()
@@ -167,6 +173,20 @@ class DesktopAppearancePreferences(
         persist { store.put(KEY_AMBIENT_MODE, mode.storedToken) }
     }
 
+    override fun suggestionsEnabled(): Boolean = suggestionsEnabledValue
+
+    override fun setSuggestionsEnabled(enabled: Boolean) {
+        suggestionsEnabledValue = enabled
+        persist { store.putBoolean(KEY_SUGGESTIONS_ENABLED, enabled) }
+    }
+
+    override fun suggestionReducedFrequency(): Boolean = suggestionReducedFrequencyValue
+
+    override fun setSuggestionReducedFrequency(reduced: Boolean) {
+        suggestionReducedFrequencyValue = reduced
+        persist { store.putBoolean(KEY_SUGGESTION_REDUCED_FREQUENCY, reduced) }
+    }
+
     override fun accountCardFace(accountId: String): String? = cardFaces[accountId]
 
     override fun setAccountCardFace(
@@ -262,6 +282,8 @@ class DesktopAppearancePreferences(
         const val KEY_DASHBOARD_LAYOUT: String = "insights.dashboardLayout"
         const val KEY_LEDGER_MOUNTAIN: String = "appearance.ledgerMountain"
         const val KEY_AMBIENT_MODE: String = "calendar.offlineAmbientMode"
+        const val KEY_SUGGESTIONS_ENABLED: String = "appearance.suggestionsEnabled"
+        const val KEY_SUGGESTION_REDUCED_FREQUENCY: String = "appearance.suggestionReducedFrequency"
         const val CARD_FACE_KEY_PREFIX: String = CARD_FACE_LEGACY_KEY_PREFIX
 
         /** The product root: one user-scoped Preferences node per OS user. */

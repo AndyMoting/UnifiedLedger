@@ -116,6 +116,10 @@ class ImportEvidenceProbeIndexTest {
             "recurring_bill_plan_revision",
             "recurring_bill_plan",
         ).forEach { table -> driver.execute(null, "DROP TABLE IF EXISTS $table", 0) }
+        // ... and the current suggestion tables created by the 46.sqm edge: the fixture starts from
+        // the CURRENT schema, so they must go or the replay aborts on already-present tables.
+        driver.execute(null, "DROP TABLE IF EXISTS suggestion_dismissal", 0)
+        driver.execute(null, "DROP TABLE IF EXISTS suggestion_dedupe_state", 0)
     }
 
     /**

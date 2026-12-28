@@ -28,7 +28,7 @@ import kotlin.test.assertTrue
 class EnumerationPerfV29ToV30MigrationTest {
     @Test
     fun versionThirtyIsCurrent() {
-        assertEquals(46L, LedgerDatabase.Schema.version)
+        assertEquals(47L, LedgerDatabase.Schema.version)
     }
 
     @Test
@@ -40,7 +40,7 @@ class EnumerationPerfV29ToV30MigrationTest {
             JdbcSqliteDriver(url, migrationProperties()).use { driver ->
                 LedgerDatabase.Schema.create(driver)
                 driver.execute(null, "PRAGMA foreign_keys = OFF", 0)
-                // B12/B13/B14 owners were added after this simulated historical surface.
+                // B12/B13/B14/B16 owners were added after this simulated historical surface.
                 listOf(
                     "recurring_bill_occurrence_link",
                     "recurring_bill_auto_post_attempt",
@@ -55,6 +55,8 @@ class EnumerationPerfV29ToV30MigrationTest {
                     "quick_entry_template",
                     "transaction_annotation_original_amount",
                     "manual_create_request_original_amount",
+                    "suggestion_dismissal",
+                    "suggestion_dedupe_state",
                 ).forEach { table -> driver.execute(null, "DROP TABLE IF EXISTS $table", 0) }
                 driver.execute(null, "DROP INDEX import_duplicate_candidate_subject_idx", 0)
                 driver.execute(null, "PRAGMA user_version = 29", 0)
@@ -93,7 +95,7 @@ class EnumerationPerfV29ToV30MigrationTest {
             JdbcSqliteDriver(migratedUrl, migrationProperties()).use { driver ->
                 LedgerDatabase.Schema.create(driver)
                 driver.execute(null, "PRAGMA foreign_keys = OFF", 0)
-                // B12/B13/B14 owners were added after this simulated historical surface.
+                // B12/B13/B14/B16 owners were added after this simulated historical surface.
                 listOf(
                     "recurring_bill_occurrence_link",
                     "recurring_bill_auto_post_attempt",
@@ -108,6 +110,8 @@ class EnumerationPerfV29ToV30MigrationTest {
                     "quick_entry_template",
                     "transaction_annotation_original_amount",
                     "manual_create_request_original_amount",
+                    "suggestion_dismissal",
+                    "suggestion_dedupe_state",
                 ).forEach { table -> driver.execute(null, "DROP TABLE IF EXISTS $table", 0) }
                 driver.execute(null, "DROP INDEX import_duplicate_candidate_subject_idx", 0)
                 driver.execute(null, "PRAGMA user_version = 29", 0)
@@ -154,7 +158,7 @@ class EnumerationPerfV29ToV30MigrationTest {
             JdbcSqliteDriver(url, migrationProperties()).use { driver ->
                 LedgerDatabase.Schema.create(driver)
                 driver.execute(null, "PRAGMA foreign_keys = OFF", 0)
-                // B12/B13/B14 owners were added after this simulated historical surface.
+                // B12/B13/B14/B16 owners were added after this simulated historical surface.
                 listOf(
                     "recurring_bill_occurrence_link",
                     "recurring_bill_auto_post_attempt",
@@ -169,6 +173,8 @@ class EnumerationPerfV29ToV30MigrationTest {
                     "quick_entry_template",
                     "transaction_annotation_original_amount",
                     "manual_create_request_original_amount",
+                    "suggestion_dismissal",
+                    "suggestion_dedupe_state",
                 ).forEach { table -> driver.execute(null, "DROP TABLE IF EXISTS $table", 0) }
                 driver.execute(null, "DROP INDEX import_duplicate_candidate_subject_idx", 0)
                 driver.execute(null, "PRAGMA user_version = 29", 0)

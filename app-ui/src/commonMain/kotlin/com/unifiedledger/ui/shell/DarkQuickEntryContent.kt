@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.ManualRefundCandidate
 import com.unifiedledger.application.QuickEntryTemplateDraft
+import com.unifiedledger.application.SuggestionPrefillCandidate
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.OriginalAmountSource
 import com.unifiedledger.ui.LocalAppearancePreferences
@@ -39,6 +40,7 @@ internal fun DarkQuickEntryContent(
     onSaved: () -> Unit,
     modifier: Modifier = Modifier,
     initialKind: DarkEntryKind = DarkEntryKind.EXPENSE,
+    prefillSuggestion: SuggestionPrefillCandidate? = null,
     onActivityChange: (DarkQuickEntryActivityState) -> Unit = {},
     onBusyChanged: ((Boolean) -> Unit)? = null,
     creatingCounterpartyState: MutableState<Boolean> = remember { mutableStateOf(false) },
@@ -50,12 +52,13 @@ internal fun DarkQuickEntryContent(
     val availableKinds = remember(options) { darkQuickEntryAvailableKinds(options) }
     val prefillResolution = remember(options, prefill) { prefill?.let { darkResolveQuickEntryPrefill(it, options) } }
     val prefillBlockers = darkQuickEntryPrefillBlockers(prefill, prefillResolution)
+    val suggestionSeed = remember(prefillSuggestion, options) { darkQuickEntrySuggestionSeed(prefillSuggestion, options) }
     val resolvedInitialKind =
-        prefillResolution?.kind ?: if (initialKind in availableKinds) initialKind else availableKinds.first()
-    val kindState = rememberSaveable(initialKind) { mutableStateOf(darkQuickEntryInitialKind(initialKind = resolvedInitialKind)) }
-    val expressionState = rememberSaveable { mutableStateOf(prefillResolution?.amountText ?: "") }
-    val noteState = rememberSaveable { mutableStateOf(prefillResolution?.note ?: "") }
-    val selectedCategoryIdState = rememberSaveable { mutableStateOf(prefillResolution?.categoryId) }
+        prefillResolution?.kind ?: suggestionSeed?.kind ?: if (initialKind in availableKinds) initialKind else availableKinds.first()
+    val kindState = rememberSaveable(initialKind, prefill, prefillSuggestion) { mutableStateOf(darkQuickEntryInitialKind(initialKind = resolvedInitialKind)) }
+    val expressionState = rememberSaveable(prefill, prefillSuggestion) { mutableStateOf(prefillResolution?.amountText ?: suggestionSeed?.expression ?: "") }
+    val noteState = rememberSaveable(prefill, prefillSuggestion) { mutableStateOf(prefillResolution?.note ?: "") }
+    val selectedCategoryIdState = rememberSaveable(prefill, prefillSuggestion) { mutableStateOf(prefillResolution?.categoryId ?: suggestionSeed?.categoryId) }
     val sourceAccountIdState =
         rememberSaveable {
             mutableStateOf(

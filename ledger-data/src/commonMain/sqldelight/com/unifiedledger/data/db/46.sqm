@@ -1,0 +1,18 @@
+-- B16 (T18): local suggestion dismiss/snooze/dedupe state, v46 -> v47.
+--
+-- Pure additive: two ledger-scoped local tables with no foreign keys and zero backfill.
+-- The CREATE TABLE texts match the fresh Ledger.sq terminal definitions byte for byte.
+CREATE TABLE suggestion_dismissal (
+  ledger_id TEXT NOT NULL,
+  dedupe_key TEXT NOT NULL,
+  dismissed INTEGER NOT NULL CHECK (dismissed IN (0,1)),
+  snoozed_until_epoch_ms INTEGER,
+  PRIMARY KEY (ledger_id, dedupe_key)
+);
+
+CREATE TABLE suggestion_dedupe_state (
+  ledger_id TEXT NOT NULL,
+  dedupe_key TEXT NOT NULL,
+  emitted_at_epoch_ms INTEGER NOT NULL,
+  PRIMARY KEY (ledger_id, dedupe_key)
+);

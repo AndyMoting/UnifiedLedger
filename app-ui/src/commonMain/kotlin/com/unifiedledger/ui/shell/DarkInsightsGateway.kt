@@ -9,6 +9,7 @@ import com.unifiedledger.application.P806Period
 import com.unifiedledger.application.P806ReportView
 import com.unifiedledger.application.P806SnapshotFailure
 import com.unifiedledger.application.P806SnapshotResult
+import com.unifiedledger.application.SuggestionDismissState
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.BudgetScope
 import com.unifiedledger.domain.LedgerId
@@ -117,6 +118,24 @@ interface DarkInsightsGateway {
         expectedRevision: Long,
         onDispatchUncertain: () -> Unit,
     ): DarkBudgetWriteResult = closeBudget(target, scope, expectedRevision)
+
+    /** B16: reads the ledger-scoped local suggestion dismiss/snooze/dedupe state. */
+    suspend fun loadSuggestionState(): DarkSuggestionStateRead = DarkSuggestionStateRead.Unavailable
+
+    /** B16: persists the ledger-scoped local suggestion dismiss/snooze/dedupe state. */
+    suspend fun saveSuggestionState(
+        state: SuggestionDismissState,
+        emittedAtEpochMs: Long,
+    ): Boolean = false
+}
+
+/** Result of one ledger-scoped local suggestion state read; unwired never fabricates state. */
+sealed interface DarkSuggestionStateRead {
+    data class Ready(
+        val state: SuggestionDismissState,
+    ) : DarkSuggestionStateRead
+
+    data object Unavailable : DarkSuggestionStateRead
 }
 
 /** One leased read value together with the generation captured while its lease was held. */
@@ -467,6 +486,48 @@ class LedgerLeaseDarkInsightsGateway(
                 expectedRevision = expectedRevision,
                 onCommitDispatch = markDispatched,
             )
+        }
+
+    override suspend fun loadSuggestionState(): DarkSuggestionStateRead =
+        landLegacyRead(
+            envelope =
+                leasedOnIoWithGeneration<DarkSuggestionStateRead>(
+                    notReady = { DarkSuggestionStateRead.Unavailable },
+                    failed = { DarkSuggestionStateRead.Unavailable },
+                ) { facade, _ ->
+                    val store =
+                        facade.suggestionStateStore
+                            ?: return@leasedOnIoWithGeneration DarkSuggestionStateRead.Unavailable
+                    DarkSuggestionStateRead.Ready(store.loadState(facade.ledgerId))
+                },
+            stale = { DarkSuggestionStateRead.Unavailable },
+        )
+
+    override suspend fun saveSuggestionState(
+        state: SuggestionDismissState,
+        emittedAtEpochMs: Long,
+    ): Boolean =
+        withContext(Dispatchers.IO) {
+            try {
+                when (
+                    val outcome =
+                        leaseScope.leasedCurrentGraph<Boolean> { facade, _ ->
+                            val store =
+                                facade.suggestionStateStore
+                                    ?: return@leasedCurrentGraph false
+                            store.saveState(facade.ledgerId, state, emittedAtEpochMs)
+                            true
+                        }
+                ) {
+                    LeaseOutcome.NotReady -> false
+                    is LeaseOutcome.Completed ->
+                        leaseScope.isCurrentGeneration(outcome.generation) && outcome.value
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                false
+            }
         }
 
     /**

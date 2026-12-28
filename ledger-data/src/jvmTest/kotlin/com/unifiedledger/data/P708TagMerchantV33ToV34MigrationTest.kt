@@ -88,6 +88,13 @@ class P708TagMerchantV33ToV34MigrationTest {
             "recurring_bill_plan",
         )
 
+    /** B16 suggestion-state owners added after v34, absent from the simulated v33 surface. */
+    private val postV34SuggestionTables =
+        listOf(
+            "suggestion_dismissal",
+            "suggestion_dedupe_state",
+        )
+
     /** The eleven new tables, in child-before-parent drop order. */
     private val newTables =
         listOf(
@@ -106,7 +113,7 @@ class P708TagMerchantV33ToV34MigrationTest {
 
     @Test
     fun versionThirtyEightIsCurrent() {
-        assertEquals(46L, LedgerDatabase.Schema.version)
+        assertEquals(47L, LedgerDatabase.Schema.version)
     }
 
     @Test
@@ -325,6 +332,7 @@ class P708TagMerchantV33ToV34MigrationTest {
             postV34RecurringBillTables.forEach { table -> driver.execute(null, "DROP TABLE $table", 0) }
             postV34QuickEntryTables.forEach { table -> driver.execute(null, "DROP TABLE $table", 0) }
             postV34OriginalAmountTables.forEach { table -> driver.execute(null, "DROP TABLE $table", 0) }
+            postV34SuggestionTables.forEach { table -> driver.execute(null, "DROP TABLE $table", 0) }
             newTables.forEach { table -> driver.execute(null, "DROP TABLE $table", 0) }
             driver.execute(null, "PRAGMA user_version = 33", 0)
         }

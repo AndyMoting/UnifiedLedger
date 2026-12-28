@@ -227,6 +227,7 @@ fun DarkLedgerShell(
         shareRejection = shareRejection,
         pendingShareDeliveryId = pendingShareDeliveryId,
         entrySheetInitialKindName = entrySheetInitialKindName,
+        quickEntrySuggestionPrefill = remaining6.quickEntrySuggestionPrefill,
         entrySheetRequestKey = entrySheetRequestKey,
         quickEntryReady = quickEntryReady,
         mineReady = mineReady,

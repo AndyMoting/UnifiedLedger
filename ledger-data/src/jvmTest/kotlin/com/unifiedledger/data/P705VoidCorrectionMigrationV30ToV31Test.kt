@@ -39,7 +39,7 @@ class P705VoidCorrectionMigrationV30ToV31Test {
 
     @Test
     fun versionThirtyOneIsCurrent() {
-        assertEquals(46L, LedgerDatabase.Schema.version)
+        assertEquals(47L, LedgerDatabase.Schema.version)
     }
 
     @Test
@@ -219,7 +219,7 @@ class P705VoidCorrectionMigrationV30ToV31Test {
         JdbcSqliteDriver(url, migrationProperties()).use { driver ->
             LedgerDatabase.Schema.create(driver)
             driver.execute(null, "PRAGMA foreign_keys = OFF", 0)
-            // B12/B13/B14 owners were added after this simulated historical surface.
+            // B12/B13/B14/B16 owners were added after this simulated historical surface.
             listOf(
                 "recurring_bill_occurrence_link",
                 "recurring_bill_auto_post_attempt",
@@ -234,6 +234,8 @@ class P705VoidCorrectionMigrationV30ToV31Test {
                 "quick_entry_template",
                 "transaction_annotation_original_amount",
                 "manual_create_request_original_amount",
+                "suggestion_dismissal",
+                "suggestion_dedupe_state",
             ).forEach { table -> driver.execute(null, "DROP TABLE IF EXISTS $table", 0) }
             driver.execute(null, "DROP VIEW transaction_effective_state", 0)
             driver.execute(null, "DROP TABLE transaction_void_fact", 0)

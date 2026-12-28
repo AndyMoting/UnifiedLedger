@@ -164,5 +164,7 @@
 5	com.unifiedledger.data.Rg11FullStateOracleTest
 5	com.unifiedledger.data.SqlDelightConfirmedManualTransferCommitPortTest
 5	com.unifiedledger.data.SqlDelightRg05StoreTest
+5	com.unifiedledger.data.SuggestionStateMigrationV46ToV47Test
+5	com.unifiedledger.data.SuggestionStateStoreTest
 5	com.unifiedledger.data.TagMerchantFilterReadTest
 5	com.unifiedledger.data.TagMerchantFilterScaleTest

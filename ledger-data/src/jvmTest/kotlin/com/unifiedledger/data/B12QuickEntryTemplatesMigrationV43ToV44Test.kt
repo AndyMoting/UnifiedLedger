@@ -17,7 +17,7 @@ class B12QuickEntryTemplatesMigrationV43ToV44Test : MigrationTestSupport() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         try {
             LedgerDatabase.Schema.create(driver)
-            assertEquals(46L, LedgerDatabase.Schema.version)
+            assertEquals(47L, LedgerDatabase.Schema.version)
             assertEquals(
                 listOf(
                     "ledger_id",
@@ -227,11 +227,12 @@ class B12QuickEntryTemplatesMigrationV43ToV44Test : MigrationTestSupport() {
 
     /**
      * Projects the CURRENT fresh schema back to the v44 surface this test verifies. The fresh
-     * database is created at [LedgerDatabase.Schema.version] (v46 once B13 and B14 land), while
-     * the migration leg stops at the v43 -> v44 edge, so the post-v44 B13 owners (the two tables
-     * and the two guard triggers from 44.sqm) plus the post-v44 B14 recurring-bill owners (the
-     * nine tables and nine indexes from 45.sqm) are removed before the object-for-object
-     * comparison. Everything v44 and earlier still compares exactly.
+     * database is created at [LedgerDatabase.Schema.version] (v47 once B13, B14 and B16 land),
+     * while the migration leg stops at the v43 -> v44 edge, so the post-v44 B13 owners (the two
+     * tables and the two guard triggers from 44.sqm), the post-v44 B14 recurring-bill owners (the
+     * nine tables and nine indexes from 45.sqm) and the post-v44 B16 suggestion-state owners (the
+     * two tables from 46.sqm) are removed before the object-for-object comparison. Everything v44
+     * and earlier still compares exactly.
      */
     private fun SchemaMetadata.projectToV44(): SchemaMetadata {
         val postV44TableNames =
@@ -247,6 +248,8 @@ class B12QuickEntryTemplatesMigrationV43ToV44Test : MigrationTestSupport() {
                 "recurring_bill_reminder",
                 "recurring_bill_draft",
                 "recurring_bill_auto_post_attempt",
+                "suggestion_dismissal",
+                "suggestion_dedupe_state",
             )
         val postV44ObjectNames =
             postV44TableNames +

@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import com.unifiedledger.application.LedgerClock
 import com.unifiedledger.application.MonthlyBuckets
+import com.unifiedledger.application.SuggestionPrefillCandidate
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CounterpartyId
 import com.unifiedledger.domain.LedgerId
@@ -76,6 +77,15 @@ private fun darkShellOpenLedgerMonth(
     if (showMine && !next.showMine) onMineReadyChange(false)
     onInsightsNestedBackHandlerChange(null)
     onShowMineChange(next.showMine)
+}
+
+private fun darkShellPrepareSuggestionPrefill(
+    remaining6: DarkShellRemaining6State,
+    openQuickEntry: (DarkEntryKind, String?, String?) -> Unit,
+    candidate: SuggestionPrefillCandidate,
+) {
+    openQuickEntry(darkEntryKindForSuggestion(candidate.entryKind), null, null)
+    remaining6.prepareSuggestionPrefill(candidate)
 }
 
 private fun darkShellOpenLedgerDay(
@@ -168,6 +178,7 @@ internal fun DarkLedgerShellScaffold(
     shareRejection: ShareRejectionReason?,
     pendingShareDeliveryId: String?,
     entrySheetInitialKindName: String,
+    quickEntrySuggestionPrefill: SuggestionPrefillCandidate? = null,
     entrySheetRequestKey: Int,
     quickEntryReady: Boolean,
     mineReady: Boolean,
@@ -401,7 +412,6 @@ internal fun DarkLedgerShellScaffold(
             onUpdateShellBusyState { darkResetQuickEntryBusy(it) }
             onShowEntrySheetChange(true)
         }
-
         Box(
             modifier =
                 modifier
@@ -520,6 +530,7 @@ internal fun DarkLedgerShellScaffold(
                             onShowEntrySheetChange(true)
                         }
                     },
+                    onSuggestionPrefill = { candidate -> darkShellPrepareSuggestionPrefill(remaining6, openQuickEntry, candidate) },
                     onInsightsBackHandlerChanged = { handler -> onInsightsNestedBackHandlerChange(handler) },
                     onLedgerNestedBackHandlerChange = onLedgerNestedBackHandlerChange,
                     calendarRequestedDate = calendarRequestedDate,
@@ -533,7 +544,6 @@ internal fun DarkLedgerShellScaffold(
                     ambientCovered = topOverlay != null || budgetSheetOpen,
                 )
             }
-
             CompositionLocalProvider(
                 LocalMochiBackdrop provides backdrop,
                 LocalActiveGlassBackdrop provides backdrop,
@@ -572,6 +582,7 @@ internal fun DarkLedgerShellScaffold(
                     entryGateway = entryGateway,
                     entrySheetInitialKind = entrySheetInitialKind,
                     entrySheetRequestKey = entrySheetRequestKey,
+                    quickEntrySuggestionPrefill = quickEntrySuggestionPrefill,
                     ledgerGenerationKey = ledgerGenerationKey,
                     remaining6 = remaining6,
                     remaining6Wiring = remaining6Wiring,
@@ -603,7 +614,6 @@ internal fun DarkLedgerShellScaffold(
                     onStartQuickEntry = openQuickEntry,
                     onDetailNestedBackHandlerChange = onDetailNestedBackHandlerChange,
                 )
-
                 DarkShellSwipeBannersHost(
                     showMine = showMine,
                     shareRejection = shareRejection,
@@ -626,6 +636,7 @@ private fun DarkShellOverlaysSection(
     entryGateway: DarkEntryGateway?,
     entrySheetInitialKind: DarkEntryKind,
     entrySheetRequestKey: Int,
+    quickEntrySuggestionPrefill: SuggestionPrefillCandidate? = null,
     ledgerGenerationKey: Int,
     remaining6: DarkShellRemaining6State,
     remaining6Wiring: DarkShellRemaining6Wiring,
@@ -668,6 +679,7 @@ private fun DarkShellOverlaysSection(
         entryPrefillCounterpartyId = remaining6.quickEntryPrefillCounterpartyId?.let(::CounterpartyId),
         entryPrefillAccountId = remaining6.quickEntryPrefillAccountId?.let(::AccountId),
         entryPrefill = remaining6.quickEntryPrefill,
+        entryPrefillSuggestion = quickEntrySuggestionPrefill,
         dataVersion = dataVersion,
         selectedAccount = selectedAccount,
         readGateway = readGateway,
@@ -806,6 +818,7 @@ internal fun DarkLedgerShellMainContent(
     quickEntryActionScope: CoroutineScope? = null,
     quickEntryTemplateController: DarkQuickEntryTemplatesController? = null,
     onOpenQuickEntry: () -> Unit = {},
+    onSuggestionPrefill: (SuggestionPrefillCandidate) -> Unit = {},
     onInsightsBackHandlerChanged: ((() -> Boolean)?) -> Unit,
     onLedgerNestedBackHandlerChange: ((() -> Boolean)?) -> Unit = {},
     backdrop: MochiBackdrop? = null,
@@ -1042,6 +1055,7 @@ internal fun DarkLedgerShellMainContent(
                                             onOpenBudget = openInsightsBudget,
                                             requestedMonth = insightsRequestedMonth,
                                             onRequestedMonthChange = onInsightsRequestedMonthChange,
+                                            onSuggestionPrefill = onSuggestionPrefill,
                                             onHeaderStateChange = { title, progress ->
                                                 headerState.update(DarkShellTab.INSIGHTS, title, progress)
                                             },

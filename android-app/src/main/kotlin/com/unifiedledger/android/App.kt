@@ -161,6 +161,7 @@ import com.unifiedledger.data.SqlDelightP801AccountReconciliationReadAdapter
 import com.unifiedledger.data.SqlDelightQuickEntryTemplateAdapter
 import com.unifiedledger.data.SqlDelightRecurringBillStore
 import com.unifiedledger.data.SqlDelightSearchReadAdapter
+import com.unifiedledger.data.SqlDelightSuggestionStateStore
 import com.unifiedledger.data.SqlDelightTagMerchantFilterReadAdapter
 import com.unifiedledger.data.createAndroidLedgerDatabase
 import com.unifiedledger.data.currentSupportedSchemaVersion
@@ -893,8 +894,10 @@ internal class AndroidRestoreUseCases(
  * backup must pass.
  * The set remains a spec-recognised EXPLICIT set, never
  * automatically derived.
+ * The B16 v47 local-suggestion-state slice extends it to include 46, the immediately preceding
+ * version whose `46.sqm` additive edge a v46 backup must pass.
  */
-internal val RESTORE_SUPPORTED_SOURCE_VERSIONS: Set<Long> = setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L, 41L, 42L, 43L, 44L, 45L)
+internal val RESTORE_SUPPORTED_SOURCE_VERSIONS: Set<Long> = setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L, 41L, 42L, 43L, 44L, 45L, 46L)
 
 /**
  * The product's fixed single-ledger identity. F-8: ONE constant, used both by [buildLedgerGraph]
@@ -1418,6 +1421,8 @@ internal fun buildLedgerGraph(
     val importDecisionDraftStore = SqlDelightImportDecisionDraftStore(database)
     val importSessionSelectionStore = SqlDelightImportSessionSelectionStore(database)
     val importMappingStore = SqlDelightImportMappingStore(database)
+    // B16 (T18): ledger-scoped local suggestion dismiss/snooze/dedupe persistence (v47).
+    val suggestionStateStore = SqlDelightSuggestionStateStore(database)
     // D-376 batch 2: the bounded preview store (account links, merchant memory, session prefill
     // reads) over the SAME connection, and the lazy fallback creator over the catalog authority
     // and the already-wired catalog command surface.
@@ -1715,6 +1720,7 @@ internal fun buildLedgerGraph(
             importDecisionDraft = importDecisionDraftStore,
             importSessionSelection = importSessionSelectionStore,
             importMapping = importMappingStore,
+            suggestionStateStore = suggestionStateStore,
             // D-376 batch 2: the preview prefill / account-linking seams over the same store.
             importAccountLinkRead = importPreviewStore,
             importAccountLinkWrite = importPreviewStore,
