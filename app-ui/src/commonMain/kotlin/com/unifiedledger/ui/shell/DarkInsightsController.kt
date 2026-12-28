@@ -3,10 +3,12 @@ package com.unifiedledger.ui.shell
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.unifiedledger.application.ForecastHorizon
 import com.unifiedledger.application.LedgerClock
 import com.unifiedledger.application.MonthlyBuckets
 import com.unifiedledger.application.P806Period
 import com.unifiedledger.application.P806PeriodKind
+import com.unifiedledger.domain.AccountId
 import kotlinx.coroutines.CancellationException
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.YearMonth
@@ -44,6 +46,12 @@ internal class DarkInsightsController(
 
     private data class BudgetQueryKey(
         val month: YearMonth,
+        val scope: InsightsQueryKey,
+    )
+
+    private data class ForecastQueryKey(
+        val horizon: ForecastHorizon,
+        val selectedAccountIds: Set<AccountId>,
         val scope: InsightsQueryKey,
     )
 
@@ -89,6 +97,22 @@ internal class DarkInsightsController(
     var assetsResult by mutableStateOf<DarkInsightsAssetsResult?>(null)
         private set
 
+    var forecastLoading by mutableStateOf(false)
+        private set
+
+    var forecastResult by mutableStateOf<DarkInsightsForecastResult?>(null)
+        private set
+
+    var selectedForecastHorizon by mutableStateOf(ForecastHorizon.DAYS_30)
+        private set
+
+    var selectedForecastAccountIds by mutableStateOf<Set<AccountId>>(emptySet())
+        private set
+
+    /** Eligible asset account ids observed by the latest Ready forecast, for optional filter chips. */
+    var forecastAccountIds by mutableStateOf<List<String>>(emptyList())
+        private set
+
     val budgetProgress: DarkBudgetProgress?
         get() = (budgetState as? DarkBudgetReadState.Ready)?.progress
 
@@ -104,6 +128,9 @@ internal class DarkInsightsController(
     var assetsReloadNonce by mutableStateOf(0)
         private set
 
+    var forecastReloadNonce by mutableStateOf(0)
+        private set
+
     private val themePeriods = mutableMapOf<DashboardTheme, ThemePeriodState>()
     private var reportRequestId = 0L
     private var reportResultKey: ReportQueryKey? = null
@@ -113,6 +140,8 @@ internal class DarkInsightsController(
     private var budgetResultKey: BudgetQueryKey? = null
     private var assetsRequestId = 0L
     private var assetsResultKey: InsightsQueryKey? = null
+    private var forecastRequestId = 0L
+    private var forecastResultKey: ForecastQueryKey? = null
 
     val reportSurfaceAvailable: Boolean
         get() = gateway?.available == true
@@ -125,6 +154,9 @@ internal class DarkInsightsController(
 
     val assetsSurfaceAvailable: Boolean
         get() = gateway?.assetsAvailable == true
+
+    val forecastSurfaceAvailable: Boolean
+        get() = gateway?.forecastAvailable == true
 
     val visibleModules: List<DashboardModule>
         get() = layout.visibleModulesFor(selectedTheme)
@@ -151,6 +183,10 @@ internal class DarkInsightsController(
 
     /** Assets theme exclusively reads current asset balances; it never triggers report reads. */
     val assetsReadNeeded: Boolean
+        get() = selectedTheme == DashboardTheme.ASSETS
+
+    /** The cashflow forecast read belongs only to the Assets theme. */
+    val forecastReadNeeded: Boolean
         get() = selectedTheme == DashboardTheme.ASSETS
 
     val period: P806Period
@@ -277,6 +313,8 @@ internal class DarkInsightsController(
         if (previousTheme == DashboardTheme.ASSETS && theme != DashboardTheme.ASSETS) {
             assetsRequestId += 1
             assetsLoading = false
+            forecastRequestId += 1
+            forecastLoading = false
         }
         if (period != previousPeriod) resetSurface()
     }
@@ -368,6 +406,50 @@ internal class DarkInsightsController(
         assetsResult = null
         assetsResultKey = null
         assetsReloadNonce += 1
+    }
+
+    fun retryForecast() {
+        forecastRequestId += 1
+        forecastLoading = true
+        forecastResult = null
+        forecastResultKey = null
+        forecastReloadNonce += 1
+    }
+
+    /** Switches the forecast horizon (30d default, 90d optional) and invalidates the loaded result. */
+    fun selectForecastHorizon(horizon: ForecastHorizon) {
+        if (selectedForecastHorizon == horizon) return
+        selectedForecastHorizon = horizon
+        resetForecastQuery()
+        forecastReloadNonce += 1
+    }
+
+    /** Toggles one optional account filter chip; an empty set means every eligible account. */
+    fun toggleForecastAccount(accountId: AccountId) {
+        val next =
+            if (accountId in selectedForecastAccountIds) {
+                selectedForecastAccountIds - accountId
+            } else {
+                selectedForecastAccountIds + accountId
+            }
+        if (next == selectedForecastAccountIds) return
+        selectedForecastAccountIds = next
+        resetForecastQuery()
+        forecastReloadNonce += 1
+    }
+
+    fun clearForecastAccountFilter() {
+        if (selectedForecastAccountIds.isEmpty()) return
+        selectedForecastAccountIds = emptySet()
+        resetForecastQuery()
+        forecastReloadNonce += 1
+    }
+
+    private fun resetForecastQuery() {
+        forecastRequestId += 1
+        forecastLoading = false
+        forecastResult = null
+        forecastResultKey = null
     }
 
     /**
@@ -613,6 +695,70 @@ internal class DarkInsightsController(
         assetsLoading = false
     }
 
+    suspend fun loadForecast(
+        dataVersion: Int = 0,
+        reuseLoaded: Boolean = false,
+    ) {
+        val currentGateway = gateway
+        val horizon = selectedForecastHorizon
+        val selectedAccounts = selectedForecastAccountIds
+        val queryKey = ForecastQueryKey(horizon, selectedAccounts, queryScopeKey(currentGateway, dataVersion))
+        if (reuseLoaded && forecastResult.isForecastReusable() && forecastResultKey == queryKey) {
+            forecastLoading = false
+            return
+        }
+        val requestId = ++forecastRequestId
+        if (forecastResultKey != queryKey) forecastResult = null
+        forecastLoading = true
+        if (currentGateway == null || !currentGateway.forecastAvailable) {
+            if (requestId == forecastRequestId) {
+                forecastLoading = false
+                forecastResult = DarkInsightsForecastResult.Unavailable
+                forecastResultKey = null
+            }
+            return
+        }
+        val startLedgerId = currentGateway.ledgerId
+        val envelope =
+            try {
+                currentGateway.loadForecastForLanding(horizon, selectedAccounts)
+            } catch (cancelled: CancellationException) {
+                if (requestId == forecastRequestId) forecastLoading = false
+                throw cancelled
+            } catch (failure: Exception) {
+                DarkInsightsReadEnvelope(
+                    generation = null,
+                    value = DarkInsightsForecastResult.Failed(DARK_INSIGHTS_FORECAST_FAILED_MESSAGE),
+                )
+            }
+        if (requestId != forecastRequestId) return
+        if (selectedForecastHorizon != horizon || selectedForecastAccountIds != selectedAccounts) return
+        if (
+            currentGateway.ledgerId != startLedgerId ||
+            forecastQueryKey(currentGateway, horizon, selectedAccounts, dataVersion) != queryKey
+        ) {
+            forecastLoading = false
+            forecastResult = DarkInsightsForecastResult.Failed(DARK_INSIGHTS_GENERATION_CHANGED_MESSAGE)
+            forecastResultKey = null
+            return
+        }
+        val landed =
+            if (currentGateway.isCurrentGeneration(envelope.generation)) {
+                envelope.value
+            } else {
+                DarkInsightsForecastResult.Failed(DARK_INSIGHTS_GENERATION_CHANGED_MESSAGE)
+            }
+        if (landed is DarkInsightsForecastResult.Ready) {
+            val known = LinkedHashSet(forecastAccountIds)
+            known += landed.result.includedAccountIds
+            val next = known.toList().sorted()
+            if (next != forecastAccountIds) forecastAccountIds = next
+        }
+        forecastResult = landed
+        forecastResultKey = if (landed.isForecastReusable()) queryKey else null
+        forecastLoading = false
+    }
+
     private fun DarkInsightsReportResult?.isReportReusable(): Boolean = this is DarkInsightsReportResult.Ready || this is DarkInsightsReportResult.Empty
 
     private fun DarkInsightsTrendResult?.isTrendReusable(): Boolean = this is DarkInsightsTrendResult.Ready
@@ -620,6 +766,8 @@ internal class DarkInsightsController(
     private fun DarkBudgetReadState.isBudgetReusable(): Boolean = this is DarkBudgetReadState.Ready || this is DarkBudgetReadState.Unset
 
     private fun DarkInsightsAssetsResult?.isAssetsReusable(): Boolean = this is DarkInsightsAssetsResult.Ready
+
+    private fun DarkInsightsForecastResult?.isForecastReusable(): Boolean = this is DarkInsightsForecastResult.Ready || this is DarkInsightsForecastResult.Empty
 
     private fun reportQueryKey(
         activeGateway: DarkInsightsGateway?,
@@ -639,6 +787,18 @@ internal class DarkInsightsController(
         dataVersion: Int,
     ): BudgetQueryKey = BudgetQueryKey(month = month, scope = queryScopeKey(activeGateway, dataVersion))
 
+    private fun forecastQueryKey(
+        activeGateway: DarkInsightsGateway?,
+        horizon: ForecastHorizon,
+        selectedAccountIds: Set<AccountId>,
+        dataVersion: Int,
+    ): ForecastQueryKey =
+        ForecastQueryKey(
+            horizon = horizon,
+            selectedAccountIds = selectedAccountIds,
+            scope = queryScopeKey(activeGateway, dataVersion),
+        )
+
     private fun queryScopeKey(
         activeGateway: DarkInsightsGateway?,
         dataVersion: Int,
@@ -655,6 +815,7 @@ internal class DarkInsightsController(
         if (trendReadNeeded) loadTrend(dataVersion, reuseLoaded = true)
         if (budgetReadNeeded) loadBudget(dataVersion, reuseLoaded = true)
         if (assetsReadNeeded) loadAssets(dataVersion, reuseLoaded = true)
+        if (forecastReadNeeded) loadForecast(dataVersion, reuseLoaded = true)
     }
 
     suspend fun reloadAll() {

@@ -2,11 +2,14 @@ package com.unifiedledger.ui.shell
 
 import com.unifiedledger.application.BudgetCommandResult
 import com.unifiedledger.application.BudgetMonthViewResult
+import com.unifiedledger.application.ForecastHorizon
 import com.unifiedledger.application.MonthlyActivity
 import com.unifiedledger.application.MonthlyActivityResult
 import com.unifiedledger.application.P806Period
 import com.unifiedledger.application.P806ReportView
+import com.unifiedledger.application.P806SnapshotFailure
 import com.unifiedledger.application.P806SnapshotResult
+import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.BudgetScope
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.ui.Generation
@@ -60,6 +63,19 @@ interface DarkInsightsGateway {
     suspend fun loadAssets(): DarkInsightsAssetsResult = DarkInsightsAssetsResult.Unavailable
 
     suspend fun loadAssetsForLanding(): DarkInsightsReadEnvelope<DarkInsightsAssetsResult> = DarkInsightsReadEnvelope(generation = null, value = loadAssets())
+
+    /** Whether the single-snapshot cashflow forecast read used by the Assets theme is wired. */
+    val forecastAvailable: Boolean get() = false
+
+    suspend fun loadForecast(
+        horizon: ForecastHorizon,
+        selectedAccountIds: Set<AccountId> = emptySet(),
+    ): DarkInsightsForecastResult = DarkInsightsForecastResult.Unavailable
+
+    suspend fun loadForecastForLanding(
+        horizon: ForecastHorizon,
+        selectedAccountIds: Set<AccountId> = emptySet(),
+    ): DarkInsightsReadEnvelope<DarkInsightsForecastResult> = DarkInsightsReadEnvelope(generation = null, value = loadForecast(horizon, selectedAccountIds))
 
     suspend fun loadBudgetEditorState(month: YearMonth): DarkBudgetEditorStateResult = DarkBudgetEditorStateResult.Unavailable(DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE)
 
@@ -248,6 +264,9 @@ class LedgerLeaseDarkInsightsGateway(
     override val assetsAvailable: Boolean
         get() = true
 
+    override val forecastAvailable: Boolean
+        get() = leaseScope.surfaces.p806CashflowForecast
+
     /**
      * Reads the same per-currency current balances the Assets page uses, stamped with the read
      * instant. It never derives asset balances from the report surplus and never synthesizes a
@@ -275,6 +294,74 @@ class LedgerLeaseDarkInsightsGateway(
                 is DarkAssetsResult.Unavailable -> DarkInsightsAssetsResult.Unavailable
             }
         }
+
+    /**
+     * Reads the single-snapshot cashflow forecast through the acquire-first lease order. An
+     * unwired surface is Unavailable; a stale catalog/generation is a typed failure; the single
+     * query call inside the lease is the only same-snapshot proof.
+     */
+    override suspend fun loadForecast(
+        horizon: ForecastHorizon,
+        selectedAccountIds: Set<AccountId>,
+    ): DarkInsightsForecastResult =
+        landLegacyRead(
+            envelope = loadForecastForLanding(horizon, selectedAccountIds),
+            stale = { DarkInsightsForecastResult.Failed(DARK_INSIGHTS_GENERATION_CHANGED_MESSAGE) },
+        )
+
+    override suspend fun loadForecastForLanding(
+        horizon: ForecastHorizon,
+        selectedAccountIds: Set<AccountId>,
+    ): DarkInsightsReadEnvelope<DarkInsightsForecastResult> {
+        if (!forecastAvailable) {
+            return DarkInsightsReadEnvelope(generation = null, value = DarkInsightsForecastResult.Unavailable)
+        }
+        return leasedOnIoWithGeneration<DarkInsightsForecastResult>(
+            notReady = { DarkInsightsForecastResult.Unavailable },
+            failed = { DarkInsightsForecastResult.Failed(DARK_INSIGHTS_FORECAST_FAILED_MESSAGE) },
+        ) { facade, _ ->
+            loadForecastInLease(facade, horizon, selectedAccountIds)
+        }
+    }
+
+    private fun loadForecastInLease(
+        facade: P503LedgerFacade,
+        horizon: ForecastHorizon,
+        selectedAccountIds: Set<AccountId>,
+    ): DarkInsightsForecastResult {
+        val query = facade.p806CashflowForecastQuery ?: return DarkInsightsForecastResult.Unavailable
+        val catalogVersion = query.catalogVersion
+        if (facade.currentCatalogVersion != catalogVersion) {
+            return DarkInsightsForecastResult.Failed(DARK_INSIGHTS_CATALOG_UPDATED_MESSAGE)
+        }
+        val result = query.query(facade.currency, horizon, selectedAccountIds)
+        if (facade.currentCatalogVersion != catalogVersion) {
+            return DarkInsightsForecastResult.Failed(DARK_INSIGHTS_CATALOG_UPDATED_MESSAGE)
+        }
+        return when (result) {
+            is P806SnapshotResult.Success -> {
+                val results = result.snapshot.results
+                when (results.size) {
+                    0 -> DarkInsightsForecastResult.Empty
+                    1 -> DarkInsightsForecastResult.Ready(results.single())
+                    else -> DarkInsightsForecastResult.Failed(DARK_INSIGHTS_FORECAST_INVALID_MESSAGE)
+                }
+            }
+            is P806SnapshotResult.Failed ->
+                when (result.failure) {
+                    P806SnapshotFailure.CatalogVersionMismatch ->
+                        DarkInsightsForecastResult.Failed(DARK_INSIGHTS_CATALOG_UPDATED_MESSAGE)
+                    P806SnapshotFailure.InvalidState,
+                    is P806SnapshotFailure.CatalogReference,
+                    P806SnapshotFailure.MissingProjection,
+                    P806SnapshotFailure.OccurredAtUnparseable,
+                    P806SnapshotFailure.InvalidWindow,
+                    -> DarkInsightsForecastResult.Failed(DARK_INSIGHTS_FORECAST_INVALID_MESSAGE)
+                    P806SnapshotFailure.Unavailable ->
+                        DarkInsightsForecastResult.Failed(DARK_INSIGHTS_FORECAST_FAILED_MESSAGE)
+                }
+        }
+    }
 
     /**
      * Reads the whole budget editor state for [month] through the acquire-first lease order. A

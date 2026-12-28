@@ -26,6 +26,8 @@ import com.unifiedledger.application.P806AccountStatsRequest
 import com.unifiedledger.application.P806AccountStatsSnapshot
 import com.unifiedledger.application.P806CalendarRequest
 import com.unifiedledger.application.P806CalendarSnapshot
+import com.unifiedledger.application.P806CashflowForecastRequest
+import com.unifiedledger.application.P806CashflowForecastSnapshot
 import com.unifiedledger.application.P806DrilldownRequest
 import com.unifiedledger.application.P806DrilldownSnapshot
 import com.unifiedledger.application.P806ReportRequest
@@ -94,6 +96,8 @@ class SqlDelightLedgerCurrentStateReadAdapter(
     override fun readAccountPostingsSnapshot(request: P806AccountRequest): P806SnapshotResult<P806AccountSnapshot> = p806Reader.account(request)
 
     override fun readAccountStatsSnapshot(request: P806AccountStatsRequest): P806SnapshotResult<P806AccountStatsSnapshot> = p806Reader.accountStats(request)
+
+    override fun readCashflowForecastSnapshot(request: P806CashflowForecastRequest): P806SnapshotResult<P806CashflowForecastSnapshot> = p806Reader.cashflowForecast(request)
 
     override fun loadCurrentRows(ledgerId: LedgerId): List<CurrentVersionRow> =
         database.ledgerQueries

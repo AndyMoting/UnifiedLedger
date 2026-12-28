@@ -13,6 +13,12 @@ import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.P806PeriodKind
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 
+internal const val DARK_INSIGHTS_ASSETS_ITEM_KEY: String = "insights-assets"
+internal const val DARK_INSIGHTS_FORECAST_ITEM_KEY: String = "insights-forecast"
+
+/** The forecast item key belongs exclusively to the ASSETS theme, right after the assets item. */
+internal fun darkInsightsForecastItemKey(theme: DashboardTheme): String? = if (theme == DashboardTheme.ASSETS) DARK_INSIGHTS_FORECAST_ITEM_KEY else null
+
 /**
  * Theme-aware dashboard content. Only the current theme's visible modules are emitted in the
  * saved layout order; hidden modules never reach a read and the fixed 编辑看板 entry stays
@@ -26,11 +32,14 @@ internal fun LazyListScope.darkInsightsThemeItems(
 ) {
     when (controller.selectedTheme) {
         DashboardTheme.ASSETS -> {
-            item(key = "insights-assets") {
+            item(key = DARK_INSIGHTS_ASSETS_ITEM_KEY) {
                 DarkInsightsAssetsSection(
                     assetsResult = controller.assetsResult,
                     onRetry = controller::retryAssets,
                 )
+            }
+            item(key = DARK_INSIGHTS_FORECAST_ITEM_KEY) {
+                DarkInsightsForecastSection(controller = controller)
             }
         }
         DashboardTheme.OVERVIEW,

@@ -137,6 +137,12 @@ class CatalogConsumerSession(
     var p806AccountPostingsQuery: P806AccountPostingsQuery = P806AccountPostingsQuery(readPort, ledgerId, authority)
         private set
 
+    /** B15 (T20): the single-snapshot cashflow forecast surface; `null` without a reporting clock. */
+    @Volatile
+    var p806CashflowForecastQuery: P806CashflowForecastQuery? =
+        clock?.let { P806CashflowForecastQuery(readPort, ledgerId, authority, it) }
+        private set
+
     /**
      * P7-05.C (D-156/D-158 slice 1b): the read-only recycle-bin projection, rebuilt from the
      * reloaded catalog by [refresh] exactly like [queryTransactionDetail], so the restore
@@ -168,6 +174,7 @@ class CatalogConsumerSession(
         p806CalendarQuery = clock?.let { P806CalendarQuery(readPort, ledgerId, reloaded, it) }
         p806DrilldownQuery = P806DrilldownQuery(readPort, ledgerId, reloaded)
         p806AccountPostingsQuery = P806AccountPostingsQuery(readPort, ledgerId, reloaded)
+        p806CashflowForecastQuery = clock?.let { P806CashflowForecastQuery(readPort, ledgerId, reloaded, it) }
         queryRecycleBin = QueryRecycleBin(readPort, ledgerId, reloaded.catalog)
         return reloaded
     }

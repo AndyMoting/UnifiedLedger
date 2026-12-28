@@ -401,3 +401,41 @@ data class P806AccountView(
     val page: P806AccountPostingsPage,
     val totalCount: Int,
 )
+
+/** One active formal link between a recurring-bill occurrence and a confirmed transaction. */
+data class P806ForecastFormalLink(
+    val occurrenceKey: String,
+    val transactionId: String,
+)
+
+/**
+ * B15 (T20): the single-snapshot composite cashflow-forecast request. The snapshot read is the
+ * only same-snapshot proof: every input (balances, occurrences, links, calculatedAt) comes from
+ * one read transaction, never from catalogVersion or a UI dataVersion.
+ */
+data class P806CashflowForecastRequest(
+    val ledgerId: LedgerId,
+    val currencyCode: CurrencyUnit,
+    val selectedAccountIds: Set<AccountId> = emptySet(),
+    val asOfDate: LocalDate,
+    val horizon: ForecastHorizon,
+    val expectedCatalogVersion: Long,
+)
+
+/** The raw payload of one composite cashflow-forecast read. */
+data class P806CashflowForecastSnapshot(
+    val catalogVersion: Long,
+    val calculatedAtEpochMs: Long,
+    val accountBalances: List<ForecastAccountBalance>,
+    val occurrences: List<ForecastSourceItem>,
+    val formalLinks: List<P806ForecastFormalLink> = emptyList(),
+)
+
+/**
+ * The single-currency forecast view: at most one Ready result for the requested currency, or an
+ * empty list when no eligible unarchived asset account exists in scope (projection Empty).
+ */
+data class P806CashflowForecastView(
+    val ledgerId: LedgerId,
+    val results: List<ForecastProjectionResult.Ready>,
+)

@@ -16,6 +16,7 @@ import com.unifiedledger.application.CurrentVersionRow
 import com.unifiedledger.application.ExecuteConfirmedManualExpense
 import com.unifiedledger.application.ExecuteManualExpenseSave
 import com.unifiedledger.application.ExecuteManualExpenseSubmission
+import com.unifiedledger.application.ForecastHorizon
 import com.unifiedledger.application.LedgerClock
 import com.unifiedledger.application.LedgerCurrentStateReadPort
 import com.unifiedledger.application.LedgerEntryRow
@@ -26,6 +27,8 @@ import com.unifiedledger.application.ManualTransferCommitRecord
 import com.unifiedledger.application.MonthlyActivity
 import com.unifiedledger.application.MonthlyCurrencyActivity
 import com.unifiedledger.application.P806AccountCurrencyTotal
+import com.unifiedledger.application.P806CashflowForecastRequest
+import com.unifiedledger.application.P806CashflowForecastSnapshot
 import com.unifiedledger.application.P806CategoryCurrencyTotal
 import com.unifiedledger.application.P806CategoryView
 import com.unifiedledger.application.P806CurrencyTransactionCount
@@ -66,6 +69,7 @@ import com.unifiedledger.domain.TransactionKind
 import com.unifiedledger.domain.TransactionVersionId
 import com.unifiedledger.ui.shell.DarkBudgetReadState
 import com.unifiedledger.ui.shell.DarkInsightsAssetsResult
+import com.unifiedledger.ui.shell.DarkInsightsForecastResult
 import com.unifiedledger.ui.shell.DarkInsightsGateway
 import com.unifiedledger.ui.shell.DarkInsightsReadEnvelope
 import com.unifiedledger.ui.shell.DarkInsightsReportResult
@@ -304,6 +308,18 @@ internal open class DarkInsightsFakeReadPort : LedgerCurrentStateReadPort {
         return reportAnswer(request)
     }
 
+    var forecastAnswer: (P806CashflowForecastRequest) -> P806SnapshotResult<P806CashflowForecastSnapshot> = {
+        error("forecast answer not configured")
+    }
+    val forecastRequests = mutableListOf<P806CashflowForecastRequest>()
+
+    override fun readCashflowForecastSnapshot(
+        request: P806CashflowForecastRequest,
+    ): P806SnapshotResult<P806CashflowForecastSnapshot> {
+        forecastRequests += request
+        return forecastAnswer(request)
+    }
+
     override fun loadLedgerEntryRows(ledgerId: LedgerId): List<LedgerEntryRow> = rows
 
     override fun loadLedgerActivityCurrencies(ledgerId: LedgerId): List<CurrencyUnit> = activityCurrencies
@@ -482,12 +498,15 @@ internal class DarkInsightsFakeGateway(
     var isAvailable: Boolean = true,
     var isTrendAvailable: Boolean? = null,
     var isAssetsAvailable: Boolean? = null,
+    var isForecastAvailable: Boolean? = null,
 ) : DarkInsightsGateway {
     override val available: Boolean get() = isAvailable
 
     override val trendAvailable: Boolean get() = isTrendAvailable ?: isAvailable
 
     override val assetsAvailable: Boolean get() = isAssetsAvailable ?: isAvailable
+
+    override val forecastAvailable: Boolean get() = isForecastAvailable ?: isAvailable
 
     override var ledgerId: LedgerId? = null
 
@@ -511,6 +530,12 @@ internal class DarkInsightsFakeGateway(
     var assetsResult: DarkInsightsAssetsResult = DarkInsightsAssetsResult.Unavailable
     var assetsCallCount: Int = 0
         private set
+    var forecastReadGeneration: Int? = null
+    var forecastFailure: Throwable? = null
+    var forecastResult: DarkInsightsForecastResult = DarkInsightsForecastResult.Unavailable
+    var forecastHandler: (suspend (ForecastHorizon, Set<AccountId>) -> DarkInsightsForecastResult)? = null
+    val forecastRequests = mutableListOf<Pair<ForecastHorizon, Set<AccountId>>>()
+    val forecastCallCount: Int get() = forecastRequests.size
 
     override val runtimeGeneration: Int? get() = currentGeneration
 
@@ -566,5 +591,24 @@ internal class DarkInsightsFakeGateway(
         DarkInsightsReadEnvelope(
             generation = assetsReadGeneration ?: readGeneration ?: currentGeneration,
             value = loadAssets(),
+        )
+
+    override suspend fun loadForecast(
+        horizon: ForecastHorizon,
+        selectedAccountIds: Set<AccountId>,
+    ): DarkInsightsForecastResult {
+        forecastRequests += horizon to selectedAccountIds
+        forecastHandler?.let { return it(horizon, selectedAccountIds) }
+        forecastFailure?.let { throw it }
+        return forecastResult
+    }
+
+    override suspend fun loadForecastForLanding(
+        horizon: ForecastHorizon,
+        selectedAccountIds: Set<AccountId>,
+    ): DarkInsightsReadEnvelope<DarkInsightsForecastResult> =
+        DarkInsightsReadEnvelope(
+            generation = forecastReadGeneration ?: readGeneration ?: currentGeneration,
+            value = loadForecast(horizon, selectedAccountIds),
         )
 }

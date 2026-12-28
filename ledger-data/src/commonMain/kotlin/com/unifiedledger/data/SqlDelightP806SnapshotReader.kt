@@ -1,5 +1,9 @@
 package com.unifiedledger.data
 
+import com.unifiedledger.application.ForecastAccountBalance
+import com.unifiedledger.application.ForecastItemKind
+import com.unifiedledger.application.ForecastItemStatus
+import com.unifiedledger.application.ForecastSourceItem
 import com.unifiedledger.application.LedgerEntryRow
 import com.unifiedledger.application.OrdinaryFlowClassification
 import com.unifiedledger.application.P806AccountCurrencyStats
@@ -14,9 +18,12 @@ import com.unifiedledger.application.P806AccountStatsSnapshot
 import com.unifiedledger.application.P806CalendarDaySnapshot
 import com.unifiedledger.application.P806CalendarRequest
 import com.unifiedledger.application.P806CalendarSnapshot
+import com.unifiedledger.application.P806CashflowForecastRequest
+import com.unifiedledger.application.P806CashflowForecastSnapshot
 import com.unifiedledger.application.P806CurrencyTransactionCount
 import com.unifiedledger.application.P806DrilldownRequest
 import com.unifiedledger.application.P806DrilldownSnapshot
+import com.unifiedledger.application.P806ForecastFormalLink
 import com.unifiedledger.application.P806PeriodResolution
 import com.unifiedledger.application.P806Periods
 import com.unifiedledger.application.P806ReportRequest
@@ -41,6 +48,7 @@ import com.unifiedledger.domain.PostingId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
 import com.unifiedledger.domain.TransactionVersionId
+import kotlinx.datetime.LocalDate
 import kotlin.time.Instant
 
 /**
@@ -228,6 +236,38 @@ internal class SqlDelightP806SnapshotReader(
                 P806AccountStatsSnapshot(
                     catalogVersion = version,
                     rows = accountStatsRows(request.ledgerId, request.accountId),
+                ),
+            )
+        }
+
+    /**
+     * B15 (T20): one same-snapshot composite cashflow-forecast read. Balances, occurrences,
+     * active formal links and the calculation instant all run inside the SAME
+     * `transactionWithResult(noEnclosing = true)` wrapper — the single-snapshot proof.
+     */
+    fun cashflowForecast(request: P806CashflowForecastRequest): P806SnapshotResult<P806CashflowForecastSnapshot> =
+        read {
+            val version = catalogVersion(request.ledgerId) ?: return@read failedUnavailable()
+            if (version != request.expectedCatalogVersion) return@read failed(P806SnapshotFailure.CatalogVersionMismatch)
+            val balances = cashflowForecastAccountBalances(request.ledgerId)
+            val links =
+                database.ledgerQueries
+                    .p806CashflowForecastFormalLinks(request.ledgerId.value)
+                    .executeAsList()
+                    .map { row -> P806ForecastFormalLink(occurrenceKey = row.occurrence_key, transactionId = row.transaction_id) }
+            val occurrences = cashflowForecastOccurrences(request.ledgerId, links)
+            // SQLDelight maps a single-column SELECT directly to that column's Kotlin type.
+            val calculatedAtEpochMs =
+                database.ledgerQueries
+                    .p806CashflowForecastCalculatedAtEpochMs()
+                    .executeAsOne()
+            P806SnapshotResult.Success(
+                P806CashflowForecastSnapshot(
+                    catalogVersion = version,
+                    calculatedAtEpochMs = calculatedAtEpochMs,
+                    accountBalances = balances,
+                    occurrences = occurrences,
+                    formalLinks = links,
                 ),
             )
         }
@@ -586,6 +626,87 @@ internal class SqlDelightP806SnapshotReader(
                     postingCount = row.posting_count.countOrFail(),
                 )
             }
+
+    private fun cashflowForecastAccountBalances(ledgerId: LedgerId): List<ForecastAccountBalance> =
+        database.ledgerQueries
+            .p806CashflowForecastAccountBalances(ledgerId.value)
+            .executeAsList()
+            .map { row ->
+                val kind =
+                    try {
+                        AccountKind.valueOf(row.kind)
+                    } catch (rejected: IllegalArgumentException) {
+                        throw P806InvalidProjection("forecast account kind is not a known AccountKind")
+                    }
+                ForecastAccountBalance(
+                    accountId = row.account_id,
+                    currencyCode = row.currency_code,
+                    balanceMinor = row.total_minor ?: 0L,
+                    archived = row.active == 0L,
+                    kind = kind,
+                )
+            }
+
+    private fun cashflowForecastOccurrences(
+        ledgerId: LedgerId,
+        formalLinks: List<P806ForecastFormalLink>,
+    ): List<ForecastSourceItem> {
+        val linksByOccurrence = formalLinks.associateBy { link -> link.occurrenceKey }
+        val items = ArrayList<ForecastSourceItem>()
+        database.ledgerQueries
+            .p806CashflowForecastOpenOccurrences(ledgerId.value)
+            .executeAsList()
+            .forEach { row ->
+                val scheduledDate =
+                    try {
+                        LocalDate.parse(row.scheduled_date)
+                    } catch (rejected: IllegalArgumentException) {
+                        throw P806InvalidProjection("forecast occurrence scheduled_date does not parse")
+                    }
+                val amountKind = row.amount_kind
+                val fixedAmount = row.fixed_amount_minor
+                // An ESTIMATED plan carries no exact amount (schema CHECK fixed_amount_minor IS NULL),
+                // so it cannot supply a positive-magnitude forecast item and is skipped.
+                if (amountKind == "ESTIMATED" && fixedAmount == null) return@forEach
+                if (fixedAmount == null || fixedAmount <= 0L) {
+                    throw P806InvalidProjection("forecast occurrence has no positive fixed amount")
+                }
+                val kind =
+                    when {
+                        row.category_kind == "INCOME" -> ForecastItemKind.EXPECTED_INCOME
+                        amountKind == "ESTIMATED" -> ForecastItemKind.EXPECTED_OTHER_EXPENSE
+                        amountKind == "FIXED" -> ForecastItemKind.FIXED_EXPENSE
+                        else -> throw P806InvalidProjection("forecast occurrence amount_kind is unknown")
+                    }
+                val selectedForExpected =
+                    kind == ForecastItemKind.EXPECTED_INCOME || kind == ForecastItemKind.EXPECTED_OTHER_EXPENSE
+                val baseStatus =
+                    when (row.stage) {
+                        "UPCOMING", "DUE_REMINDER", "DRAFT_READY" -> ForecastItemStatus.OPEN
+                        "OVERDUE_PENDING_REVIEW", "UNKNOWN_COMMIT_FROZEN" -> ForecastItemStatus.OVERDUE_UNCONFIRMED
+                        "LINKED_CONFIRMED" -> ForecastItemStatus.LINKED_CONFIRMED
+                        "SKIPPED" -> ForecastItemStatus.SKIPPED
+                        else -> throw P806InvalidProjection("forecast occurrence stage is unknown")
+                    }
+                val link = linksByOccurrence[row.occurrence_key]
+                items.add(
+                    ForecastSourceItem(
+                        occurrenceKey = row.occurrence_key,
+                        planId = row.plan_id,
+                        date = scheduledDate,
+                        amountMinor = fixedAmount,
+                        currencyCode = row.currency_code,
+                        kind = kind,
+                        status = if (link != null) ForecastItemStatus.LINKED_CONFIRMED else baseStatus,
+                        selectedForExpected = selectedForExpected,
+                        label = row.plan_name.ifBlank { row.note },
+                        linkedTransactionId = link?.transactionId ?: row.linked_transaction_id,
+                    ),
+                )
+            }
+        items.sortWith(compareBy<ForecastSourceItem> { item -> item.date }.thenBy { item -> item.occurrenceKey })
+        return items
+    }
 
     // ---------------------------------------------------------------- plumbing
 
