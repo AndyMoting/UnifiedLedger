@@ -16643,3 +16643,101 @@ updateRecurringBillAutoPostAttempt:
 UPDATE recurring_bill_auto_post_attempt
 SET state = :state, transaction_id = :transaction_id, updated_at = :updated_at
 WHERE ledger_id = :ledger_id AND attempt_id = :attempt_id;
+
+-- B15 (T20): single-snapshot composite cashflow forecast reads. SELECT-only queries appended to
+-- the B14 schema; B15 adds no DDL and no .sqm migration.
+
+-- Every catalog account joined with the same effective current-version posting sums the HOME
+-- balance read uses. An account with no postings is a real zero; active == 0 maps to archived.
+p806CashflowForecastAccountBalances:
+SELECT
+  account.account_id,
+  account.kind,
+  account.currency_code,
+  account.currency_precision,
+  account.active,
+  COALESCE(balance.total_minor, 0) AS total_minor
+FROM catalog_account AS account
+LEFT JOIN (
+  SELECT
+    posting.account_id AS account_id,
+    posting.currency_code AS currency_code,
+    posting.currency_precision AS currency_precision,
+    SUM(posting.amount_minor) AS total_minor
+  FROM ledger_transaction AS tx
+  JOIN ledger_transaction_current_version AS current_version
+    ON current_version.ledger_id = tx.ledger_id
+   AND current_version.transaction_id = tx.transaction_id
+  JOIN transaction_version AS version
+    ON version.ledger_id = tx.ledger_id
+   AND version.transaction_id = tx.transaction_id
+   AND version.version_id = current_version.current_version_id
+  JOIN posting_set AS posting_set
+    ON posting_set.ledger_id = version.ledger_id
+   AND posting_set.posting_set_id = version.posting_set_id
+  JOIN posting AS posting
+    ON posting.ledger_id = posting_set.ledger_id
+   AND posting.posting_set_id = posting_set.posting_set_id
+  JOIN transaction_effective_state AS effective
+    ON effective.ledger_id = tx.ledger_id
+   AND effective.transaction_id = tx.transaction_id
+   AND effective.is_effective = 1
+  WHERE tx.ledger_id = :ledger_id
+  GROUP BY posting.account_id, posting.currency_code, posting.currency_precision
+) AS balance
+  ON balance.account_id = account.account_id
+ AND balance.currency_code = account.currency_code
+ AND balance.currency_precision = account.currency_precision
+WHERE account.ledger_id = :ledger_id
+ORDER BY account.account_id;
+
+-- Recurring bill occurrences with the plan name, the occurrence's pinned plan revision terms and
+-- the active formal link (if any). ESTIMATED rows carry no exact amount; the reader skips them
+-- because an exact forecast amount is required.
+p806CashflowForecastOpenOccurrences:
+SELECT
+  occurrence.plan_id,
+  occurrence.occurrence_key,
+  occurrence.scheduled_date,
+  occurrence.stage,
+  plan.name AS plan_name,
+  revision.amount_kind,
+  revision.fixed_amount_minor,
+  revision.currency_code,
+  revision.currency_precision,
+  revision.note,
+  revision.paused,
+  category.kind AS category_kind,
+  link.transaction_id AS linked_transaction_id
+FROM recurring_bill_occurrence AS occurrence
+JOIN recurring_bill_plan AS plan
+  ON plan.ledger_id = occurrence.ledger_id
+ AND plan.plan_id = occurrence.plan_id
+JOIN recurring_bill_plan_revision AS revision
+  ON revision.ledger_id = occurrence.ledger_id
+ AND revision.plan_id = occurrence.plan_id
+ AND revision.revision = occurrence.plan_revision
+LEFT JOIN catalog_category AS category
+  ON category.ledger_id = revision.ledger_id
+ AND category.category_id = revision.category_id
+LEFT JOIN recurring_bill_occurrence_link AS link
+  ON link.ledger_id = occurrence.ledger_id
+ AND link.plan_id = occurrence.plan_id
+ AND link.occurrence_key = occurrence.occurrence_key
+ AND link.link_state = 'ACTIVE'
+WHERE occurrence.ledger_id = :ledger_id
+ORDER BY occurrence.scheduled_date, occurrence.plan_id, occurrence.occurrence_key;
+
+-- Active formal links only: a revoked link is history and never turns an occurrence into an
+-- already-confirmed exclusion.
+p806CashflowForecastFormalLinks:
+SELECT occurrence_key, transaction_id
+FROM recurring_bill_occurrence_link
+WHERE ledger_id = :ledger_id
+  AND link_state = 'ACTIVE'
+ORDER BY occurrence_key, transaction_id;
+
+-- The snapshot calculation instant read inside the same transaction as the three reads above
+-- (exact integer seconds projected to epoch milliseconds, never a second clock read).
+p806CashflowForecastCalculatedAtEpochMs:
+SELECT CAST(strftime('%s', 'now') AS INTEGER) * 1000 AS calculated_at_epoch_ms;

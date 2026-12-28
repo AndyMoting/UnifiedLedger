@@ -47,6 +47,7 @@ import com.unifiedledger.application.ManualTransferOptionsProvider
 import com.unifiedledger.application.ManualTransferRequestIdSource
 import com.unifiedledger.application.P806AccountPostingsQuery
 import com.unifiedledger.application.P806CalendarQuery
+import com.unifiedledger.application.P806CashflowForecastQuery
 import com.unifiedledger.application.P806DrilldownQuery
 import com.unifiedledger.application.P806ReportQuery
 import com.unifiedledger.application.ParseManualExpenseAmount
@@ -548,6 +549,10 @@ class P503LedgerFacade(
     /** P8-06 foundation: the session's account-postings surface; `null` only without a session. */
     val p806AccountPostingsQuery: P806AccountPostingsQuery?
         get() = session?.p806AccountPostingsQuery
+
+    /** B15 (T20): the session's single-snapshot cashflow forecast surface; `null` without a session or clock. */
+    val p806CashflowForecastQuery: P806CashflowForecastQuery?
+        get() = session?.p806CashflowForecastQuery
 
     /**
      * P8-06 foundation: the session's catalog version for comparison only. Never a payload label

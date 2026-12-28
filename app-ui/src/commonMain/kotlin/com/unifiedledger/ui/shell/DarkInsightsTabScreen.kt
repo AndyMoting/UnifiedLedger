@@ -95,6 +95,7 @@ internal fun DarkInsightsTabScreen(
     val trendReadNeeded = controller.trendReadNeeded
     val budgetReadNeeded = controller.budgetReadNeeded
     val assetsReadNeeded = controller.assetsReadNeeded
+    val forecastReadNeeded = controller.forecastReadNeeded
     val selectedTheme = controller.selectedTheme
     val isAssetsTheme = selectedTheme == DashboardTheme.ASSETS
     LaunchedEffect(controller, dataVersion, controller.period, controller.reloadNonce, reportReadNeeded) {
@@ -116,6 +117,16 @@ internal fun DarkInsightsTabScreen(
     }
     LaunchedEffect(controller, dataVersion, controller.assetsReloadNonce, assetsReadNeeded) {
         if (assetsReadNeeded) controller.loadAssets(dataVersion, reuseLoaded = true)
+    }
+    LaunchedEffect(
+        controller,
+        dataVersion,
+        controller.forecastReloadNonce,
+        controller.selectedForecastHorizon,
+        controller.selectedForecastAccountIds,
+        forecastReadNeeded,
+    ) {
+        if (forecastReadNeeded) controller.loadForecast(dataVersion, reuseLoaded = true)
     }
     val openBudgetSheet: () -> Unit = {
         resolvedMonth?.let { month -> onOpenBudget(month) }

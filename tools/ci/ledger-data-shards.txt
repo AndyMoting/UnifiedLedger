@@ -88,6 +88,7 @@
 3	com.unifiedledger.data.P707TimeProjectionMigrationV31ToV32Test
 3	com.unifiedledger.data.P708ManualCreateAnnotationV34ToV35MigrationTest
 3	com.unifiedledger.data.P803ManualRefundReceiptMigrationV36ToV37Test
+3	com.unifiedledger.data.P806CashflowForecastSnapshotReadTest
 3	com.unifiedledger.data.P806SnapshotReadTest
 3	com.unifiedledger.data.ReadableExportRealLedgerReconciliationTest
 3	com.unifiedledger.data.Rg01RawJsonEndToEndTest

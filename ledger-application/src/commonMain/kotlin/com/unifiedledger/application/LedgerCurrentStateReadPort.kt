@@ -617,6 +617,19 @@ interface LedgerCurrentStateReadPort {
             "readAccountStatsSnapshot is not implemented by this read port; a missing bounded account " +
                 "stats read must surface as a typed read failure, never as zero totals (D-343)",
         )
+
+    /**
+     * B15 (T20): one same-snapshot composite cashflow-forecast read: account balances, recurring
+     * bill occurrences, active formal links and the calculation instant in ONE read transaction.
+     *
+     * The default fails loudly: an unimplemented forecast read must surface as a typed read
+     * failure, never as a neutral empty forecast.
+     */
+    fun readCashflowForecastSnapshot(request: P806CashflowForecastRequest): P806SnapshotResult<P806CashflowForecastSnapshot> =
+        throw UnsupportedOperationException(
+            "readCashflowForecastSnapshot is not implemented by this read port; a missing B15 forecast " +
+                "read must surface as a typed read failure, never as a neutral empty forecast",
+        )
 }
 
 /** DEF-B (D-268): full-precision epoch nanoseconds — the projection column's unit, never milliseconds. */

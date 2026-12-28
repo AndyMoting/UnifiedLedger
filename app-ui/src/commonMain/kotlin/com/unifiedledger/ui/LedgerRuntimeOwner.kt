@@ -958,6 +958,9 @@ class LedgerLeaseScope(
                 // session-only calendar query (never an invocation), so the HOME month row renders
                 // the calendar entry only when that capability exists.
                 p806Calendar = facade.p806CalendarQuery != null,
+                // B15 (T20): the single-snapshot cashflow forecast read surface. A pure null check
+                // of the session-only forecast query (never an invocation).
+                p806CashflowForecast = facade.p806CashflowForecastQuery != null,
                 // D-376 batch 2: the bounded preview-prefill read half is fully wired — the
                 // session prefill read, the account mapping read, the merchant memory and the
                 // lazy fallback creator. Pure null checks, never invocations; the host runs the
@@ -1287,6 +1290,9 @@ data class LedgerSurfaces(
     // built the calendar read. A pure field probe, never an invocation, so the HOME month row
     // renders the 收支日历 entry only when the month can actually be read.
     val p806Calendar: Boolean = false,
+    // B15 (T20): the composition root's catalog session built the single-snapshot cashflow
+    // forecast read. A pure field probe, never an invocation.
+    val p806CashflowForecast: Boolean = false,
     // D-376 batch 2: the preview prefill surface — the bounded session-prefill read, the account
     // mapping read, the merchant memory and the lazy fallback creator. All four feed one projection,
     // so the host renders no prefill affordance unless the whole bounded read half exists.

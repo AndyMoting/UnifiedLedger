@@ -2,6 +2,7 @@ package com.unifiedledger.application
 
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
+import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerId
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.YearMonth
@@ -342,4 +343,127 @@ class P806AccountPostingsQuery(
             is P806SnapshotResult.Failed -> P806SnapshotResult.Failed(result.failure)
         }
     }
+}
+
+/**
+ * B15 (T20): single-snapshot composite cashflow-forecast read.
+ *
+ * Same-snapshot proof: this query reads `today` and `calculatedAt` from ONE clock call, makes
+ * EXACTLY ONE [LedgerCurrentStateReadPort.readCashflowForecastSnapshot] call for balances,
+ * occurrences, formal links and the calculation instant, validates the snapshot's integrity,
+ * then runs the pure [projectCashflowForecast]. It never sources a starting balance from a
+ * second read and never trusts catalogVersion or a UI dataVersion as snapshot proof.
+ */
+class P806CashflowForecastQuery(
+    private val readPort: LedgerCurrentStateReadPort,
+    private val ledgerId: LedgerId,
+    private val authority: CatalogAuthority,
+    private val clock: LedgerClock,
+) {
+    /** The catalog generation this query binds at construction. */
+    val catalogVersion: Long = authority.catalogVersion
+
+    fun query(
+        currencyCode: CurrencyUnit,
+        horizon: ForecastHorizon = ForecastHorizon.DAYS_30,
+        selectedAccountIds: Set<AccountId> = emptySet(),
+    ): P806SnapshotResult<P806CashflowForecastView> {
+        val today: LocalDate
+        try {
+            val now = clock.now()
+            today = now.toLocalDateTime(MonthlyBuckets.REPORT_TIME_ZONE).date
+        } catch (clockFailure: Exception) {
+            return P806SnapshotResult.Failed(P806SnapshotFailure.Unavailable)
+        }
+        val request =
+            P806CashflowForecastRequest(
+                ledgerId = ledgerId,
+                currencyCode = currencyCode,
+                selectedAccountIds = selectedAccountIds,
+                asOfDate = today,
+                horizon = horizon,
+                expectedCatalogVersion = authority.catalogVersion,
+            )
+        val result =
+            try {
+                readPort.readCashflowForecastSnapshot(request)
+            } catch (readFailure: Exception) {
+                return P806SnapshotResult.Failed(P806SnapshotFailure.Unavailable)
+            }
+        return when (result) {
+            is P806SnapshotResult.Success -> {
+                val snapshot = result.snapshot
+                if (snapshot.catalogVersion != catalogVersion) {
+                    return P806SnapshotResult.Failed(P806SnapshotFailure.CatalogVersionMismatch)
+                }
+                if (!p806CashflowForecastSnapshotIsValid(snapshot)) {
+                    return P806SnapshotResult.Failed(P806SnapshotFailure.InvalidState)
+                }
+                val linksByOccurrence = snapshot.formalLinks.associateBy { link -> link.occurrenceKey }
+                val occurrences =
+                    snapshot.occurrences.map { item ->
+                        val link = linksByOccurrence[item.occurrenceKey]
+                        if (link == null) {
+                            item
+                        } else {
+                            item.copy(
+                                status = ForecastItemStatus.LINKED_CONFIRMED,
+                                linkedTransactionId = link.transactionId,
+                            )
+                        }
+                    }
+                when (
+                    val projected =
+                        projectCashflowForecast(
+                            accounts = snapshot.accountBalances,
+                            selectedAccountIds = request.selectedAccountIds.map { accountId -> accountId.value },
+                            currencyCode = request.currencyCode.code,
+                            items = occurrences,
+                            asOfDate = today,
+                            horizon = horizon,
+                            calculatedAtEpochMs = snapshot.calculatedAtEpochMs,
+                        )
+                ) {
+                    is ForecastProjectionResult.Ready ->
+                        P806SnapshotResult.Success(P806CashflowForecastView(ledgerId, listOf(projected)))
+                    ForecastProjectionResult.Empty ->
+                        P806SnapshotResult.Success(P806CashflowForecastView(ledgerId, emptyList()))
+                    is ForecastProjectionResult.Overflow,
+                    is ForecastProjectionResult.InvalidInput,
+                    -> P806SnapshotResult.Failed(P806SnapshotFailure.InvalidState)
+                }
+            }
+            is P806SnapshotResult.Failed -> P806SnapshotResult.Failed(result.failure)
+        }
+    }
+}
+
+/** Snapshot integrity: no duplicate identity, no invalid amount/reference, consistent active links. */
+private fun p806CashflowForecastSnapshotIsValid(snapshot: P806CashflowForecastSnapshot): Boolean {
+    if (snapshot.calculatedAtEpochMs < 0L) return false
+    val accountIds = HashSet<String>()
+    for (account in snapshot.accountBalances) {
+        if (account.accountId.isBlank() || account.currencyCode.isBlank()) return false
+        if (!accountIds.add(account.accountId)) return false
+    }
+    val occurrenceKeys = HashSet<String>()
+    for (item in snapshot.occurrences) {
+        if (item.occurrenceKey.isBlank() || item.planId.isBlank() || item.currencyCode.isBlank()) return false
+        if (item.amountMinor <= 0L) return false
+        if (!occurrenceKeys.add(item.occurrenceKey)) return false
+    }
+    val linkOccurrences = HashSet<String>()
+    val linkTransactions = HashSet<String>()
+    for (link in snapshot.formalLinks) {
+        if (link.occurrenceKey.isBlank() || link.transactionId.isBlank()) return false
+        if (!linkOccurrences.add(link.occurrenceKey)) return false
+        if (!linkTransactions.add(link.transactionId)) return false
+    }
+    val occurrencesByKey = snapshot.occurrences.associateBy { item -> item.occurrenceKey }
+    for (link in snapshot.formalLinks) {
+        val occurrence = occurrencesByKey[link.occurrenceKey] ?: continue
+        val linked = occurrence.linkedTransactionId
+        if (linked != null && linked != link.transactionId) return false
+    }
+    return true
 }
