@@ -4,6 +4,9 @@ import com.unifiedledger.application.P806Period
 import com.unifiedledger.application.P806PeriodKind
 import com.unifiedledger.application.P806ResolvedPeriod
 import com.unifiedledger.application.P806Window
+import com.unifiedledger.application.SuggestionCategorySpending
+import com.unifiedledger.application.SuggestionRecurringItem
+import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.ui.shell.BudgetEditSource
 import com.unifiedledger.ui.shell.BudgetEditTarget
 import com.unifiedledger.ui.shell.DARK_BUDGET_EDITOR_UNAVAILABLE_MESSAGE
@@ -16,10 +19,13 @@ import com.unifiedledger.ui.shell.DarkInsightsGateway
 import com.unifiedledger.ui.shell.DarkInsightsReportResult
 import com.unifiedledger.ui.shell.DarkInsightsTrendResult
 import com.unifiedledger.ui.shell.DarkShellTab
+import com.unifiedledger.ui.shell.DarkSuggestionInputs
+import com.unifiedledger.ui.shell.DarkSuggestionInputsRead
 import com.unifiedledger.ui.shell.darkInsightsReportDataFrom
 import com.unifiedledger.ui.shell.darkInsightsTrendDataFrom
 import com.unifiedledger.ui.shell.darkInsightsTrendMonths
 import com.unifiedledger.ui.shell.darkShellBudgetSheetDismissal
+import com.unifiedledger.ui.shell.darkSuggestionInputsLoadNeeded
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -637,5 +643,294 @@ class DarkInsightsControllerTest {
             controller.loadReport()
             controller.loadBudget()
             assertEquals(listOf(selected), gateway.budgetMonths)
+        }
+
+    @Test
+    fun suggestionInputsUseBudgetMonthAndScopeCurrencyAndReuseTheReadyKey() =
+        runBlocking {
+            val gateway = DarkInsightsFakeGateway()
+            gateway.budgetResult =
+                DarkBudgetReadState.Ready(
+                    DarkBudgetProgress(
+                        currency = darkInsightsCny,
+                        netExpenseMinorUnits = 1_000L,
+                        limitMinorUnits = 5_000L,
+                        remainingMinorUnits = 4_000L,
+                        overspentMinorUnits = 0L,
+                    ),
+                )
+            val inputs =
+                DarkSuggestionInputs(
+                    recurringItems =
+                        listOf(
+                            SuggestionRecurringItem(
+                                recurringId = "rec-1",
+                                categoryId = CategoryId("cat-food"),
+                                expectedAmountMinor = 4_200L,
+                                dueAtEpochMs = 1_000L,
+                                active = true,
+                            ),
+                        ),
+                    categorySpending =
+                        listOf(
+                            SuggestionCategorySpending(
+                                categoryId = CategoryId("cat-food"),
+                                currentPeriodExpenseMinorUnits = 15_000L,
+                                previousPeriodExpenseMinorUnits = 10_000L,
+                            ),
+                        ),
+                )
+            gateway.suggestionInputsResult = DarkSuggestionInputsRead.Ready(inputs)
+            val controller = DarkInsightsController(gateway, fallbackMonth = YearMonth(2026, 3))
+
+            controller.loadBudget()
+            controller.loadSuggestionInputs(dataVersion = 0)
+            assertEquals(listOf(YearMonth(2026, 3) to darkInsightsCny), gateway.suggestionInputsRequests)
+            assertFalse(controller.suggestionInputsLoading)
+            assertEquals(DarkSuggestionInputsRead.Ready(inputs), controller.suggestionInputs)
+            assertEquals(DarkSuggestionInputsRead.Ready(inputs), controller.suggestionInputsForScope(0))
+            assertNull(controller.suggestionInputsForScope(1), "another dataVersion is not this result")
+
+            controller.loadSuggestionInputs(dataVersion = 0, reuseLoaded = true)
+            assertEquals(1, gateway.suggestionInputsRequests.size, "a cached Ready answer is reused")
+            controller.loadSuggestionInputs(dataVersion = 1, reuseLoaded = true)
+            assertEquals(2, gateway.suggestionInputsRequests.size, "a new dataVersion reloads")
+            assertEquals(DarkSuggestionInputsRead.Ready(inputs), controller.suggestionInputsForScope(1))
+            assertNull(controller.suggestionInputsForScope(0))
+
+            controller.retry()
+            assertNull(controller.suggestionInputs)
+            assertFalse(controller.suggestionInputsLoading)
+            assertEquals(1, controller.suggestionInputsReloadNonce)
+        }
+
+    @Test
+    fun suggestionInputsDiscardLateMonthResponseAndClearOnStep() =
+        runBlocking {
+            val firstStarted = CompletableDeferred<Unit>()
+            val firstGate = CompletableDeferred<DarkSuggestionInputsRead>()
+            val secondStarted = CompletableDeferred<Unit>()
+            val secondGate = CompletableDeferred<DarkSuggestionInputsRead>()
+            val gateway = DarkInsightsFakeGateway()
+            val novemberData = darkInsightsReportDataFrom(darkInsightsReportView(), P806Period(P806PeriodKind.MONTH))
+            val decemberData =
+                darkInsightsReportDataFrom(
+                    darkInsightsReportView(
+                        period =
+                            P806ResolvedPeriod(
+                                window = P806Window(startEpochNanos = 1_000L, endEpochNanos = 2_000L),
+                                startDate = LocalDate(2026, 12, 1),
+                                endDateInclusive = LocalDate(2026, 12, 31),
+                                dayCount = 31,
+                            ),
+                    ),
+                    P806Period(P806PeriodKind.MONTH),
+                )
+            var reportCalls = 0
+            gateway.reportHandler = {
+                reportCalls += 1
+                DarkInsightsReportResult.Ready(if (reportCalls == 1) novemberData else decemberData)
+            }
+            gateway.budgetResult =
+                DarkBudgetReadState.Ready(
+                    DarkBudgetProgress(
+                        currency = darkInsightsCny,
+                        netExpenseMinorUnits = 0L,
+                        limitMinorUnits = 10_000L,
+                        remainingMinorUnits = 10_000L,
+                        overspentMinorUnits = 0L,
+                    ),
+                )
+            var inputCalls = 0
+            gateway.suggestionInputsHandler = {
+                inputCalls += 1
+                if (inputCalls == 1) {
+                    firstStarted.complete(Unit)
+                    firstGate.await()
+                } else {
+                    secondStarted.complete(Unit)
+                    secondGate.await()
+                }
+            }
+            val controller = DarkInsightsController(gateway)
+            controller.loadReport()
+            controller.loadBudget()
+            val november =
+                DarkSuggestionInputs(
+                    categorySpending =
+                        listOf(SuggestionCategorySpending(CategoryId("cat-nov"), 10_000L, 1_000L)),
+                )
+            val december =
+                DarkSuggestionInputs(
+                    categorySpending =
+                        listOf(SuggestionCategorySpending(CategoryId("cat-dec"), 20_000L, 2_000L)),
+                )
+
+            val firstJob = async { controller.loadSuggestionInputs(dataVersion = 0) }
+            firstStarted.await()
+            controller.stepPeriod(1)
+            assertNull(controller.suggestionInputs)
+            assertFalse(controller.suggestionInputsLoading)
+            assertNull(controller.suggestionInputsForScope(0))
+            controller.loadReport()
+            controller.loadBudget()
+            assertEquals(YearMonth(2026, 12), controller.budgetMonth)
+
+            val secondJob = async { controller.loadSuggestionInputs(dataVersion = 0) }
+            secondStarted.await()
+            secondGate.complete(DarkSuggestionInputsRead.Ready(december))
+            secondJob.await()
+            assertEquals(DarkSuggestionInputsRead.Ready(december), controller.suggestionInputsForScope(0))
+            firstGate.complete(DarkSuggestionInputsRead.Ready(november))
+            firstJob.await()
+            assertEquals(
+                DarkSuggestionInputsRead.Ready(december),
+                controller.suggestionInputsForScope(0),
+                "the late response for the previous month never lands",
+            )
+            assertEquals(
+                listOf(YearMonth(2026, 11) to darkInsightsCny, YearMonth(2026, 12) to darkInsightsCny),
+                gateway.suggestionInputsRequests,
+            )
+        }
+
+    @Test
+    fun suggestionInputsClearOldCurrencyAndLedgerResultsAndFailTypedOnGenerationChange() =
+        runBlocking {
+            val gateway = DarkInsightsFakeGateway()
+            val cnyData = darkInsightsReportDataFrom(darkInsightsReportView(), P806Period(P806PeriodKind.MONTH))
+            val usdData =
+                darkInsightsReportDataFrom(
+                    darkInsightsReportView(
+                        currencies = listOf(darkInsightsCurrencyView(currency = darkInsightsUsd)),
+                    ),
+                    P806Period(P806PeriodKind.MONTH),
+                )
+            var reportCalls = 0
+            gateway.reportHandler = {
+                reportCalls += 1
+                DarkInsightsReportResult.Ready(if (reportCalls == 1) cnyData else usdData)
+            }
+            val cnyInputs =
+                DarkSuggestionInputs(
+                    categorySpending =
+                        listOf(SuggestionCategorySpending(CategoryId("cat-food"), 15_000L, 10_000L)),
+                )
+            val usdInputs =
+                DarkSuggestionInputs(
+                    categorySpending =
+                        listOf(SuggestionCategorySpending(CategoryId("cat-usd"), 500L, 100L)),
+                )
+            gateway.suggestionInputsHandler = { _, currency ->
+                DarkSuggestionInputsRead.Ready(if (currency == darkInsightsUsd) usdInputs else cnyInputs)
+            }
+            val controller = DarkInsightsController(gateway, fallbackMonth = YearMonth(2026, 11))
+            controller.loadReport()
+            controller.loadSuggestionInputs(dataVersion = 0)
+            assertEquals(DarkSuggestionInputsRead.Ready(cnyInputs), controller.suggestionInputsForScope(0))
+            assertEquals(darkInsightsCny, gateway.suggestionInputsRequests.single().second)
+
+            controller.loadReport()
+            assertNull(
+                controller.suggestionInputsForScope(0),
+                "the previous currency's rows are not served for the current scope",
+            )
+            controller.loadSuggestionInputs(dataVersion = 0, reuseLoaded = true)
+            assertEquals(
+                listOf(darkInsightsCny, darkInsightsUsd),
+                gateway.suggestionInputsRequests.map { request -> request.second },
+            )
+            assertEquals(DarkSuggestionInputsRead.Ready(usdInputs), controller.suggestionInputsForScope(0))
+
+            gateway.ledgerId = darkInsightsOtherLedgerId
+            assertNull(controller.suggestionInputsForScope(0), "the previous ledger's rows are not served")
+            controller.loadSuggestionInputs(dataVersion = 0, reuseLoaded = true)
+            assertEquals(3, gateway.suggestionInputsRequests.size)
+            assertEquals(DarkSuggestionInputsRead.Ready(usdInputs), controller.suggestionInputsForScope(0))
+
+            gateway.currentGeneration = 5
+            gateway.readGeneration = 5
+            gateway.suggestionInputsHandler = {
+                gateway.currentGeneration = 6
+                DarkSuggestionInputsRead.Ready(usdInputs)
+            }
+            controller.loadSuggestionInputs(dataVersion = 0, reuseLoaded = false)
+            val failed = assertIs<DarkSuggestionInputsRead.Failed>(controller.suggestionInputs)
+            assertEquals(DARK_INSIGHTS_GENERATION_CHANGED_MESSAGE, failed.message)
+            assertEquals(
+                failed,
+                controller.suggestionInputsForScope(0),
+                "a generation change lands as a retryable failure, never old data",
+            )
+            assertFalse(controller.suggestionInputsLoading)
+
+            gateway.readGeneration = 6
+            gateway.suggestionInputsHandler = { DarkSuggestionInputsRead.Ready(usdInputs) }
+            controller.retrySuggestionInputs()
+            assertEquals(2, controller.suggestionInputsReloadNonce)
+            controller.loadSuggestionInputs(dataVersion = 0, reuseLoaded = true)
+            assertEquals(DarkSuggestionInputsRead.Ready(usdInputs), controller.suggestionInputsForScope(0))
+        }
+
+    @Test
+    fun suggestionInputsFailureIsRetryableAndCancellationIsRethrown() =
+        runBlocking {
+            val gateway = DarkInsightsFakeGateway()
+            gateway.budgetResult =
+                DarkBudgetReadState.Ready(
+                    DarkBudgetProgress(
+                        currency = darkInsightsCny,
+                        netExpenseMinorUnits = 0L,
+                        limitMinorUnits = 10_000L,
+                        remainingMinorUnits = 10_000L,
+                        overspentMinorUnits = 0L,
+                    ),
+                )
+            val inputs = DarkSuggestionInputs(recurringItems = listOf(SuggestionRecurringItem(recurringId = "rec-retry")))
+            var calls = 0
+            gateway.suggestionInputsHandler = {
+                calls += 1
+                if (calls == 1) {
+                    DarkSuggestionInputsRead.Failed("本地建议数据读取失败，请稍后再试")
+                } else {
+                    DarkSuggestionInputsRead.Ready(inputs)
+                }
+            }
+            val controller = DarkInsightsController(gateway, fallbackMonth = YearMonth(2026, 3))
+            controller.loadBudget()
+            controller.loadSuggestionInputs(dataVersion = 0)
+            val failed = assertIs<DarkSuggestionInputsRead.Failed>(controller.suggestionInputsForScope(0))
+            assertEquals("本地建议数据读取失败，请稍后再试", failed.message)
+            assertFalse(controller.suggestionInputsLoading)
+
+            controller.retrySuggestionInputs()
+            assertNull(controller.suggestionInputs)
+            assertNull(controller.suggestionInputsForScope(0))
+            controller.loadSuggestionInputs(dataVersion = 0, reuseLoaded = true)
+            assertEquals(DarkSuggestionInputsRead.Ready(inputs), controller.suggestionInputsForScope(0))
+            assertEquals(2, gateway.suggestionInputsRequests.size)
+
+            gateway.suggestionInputsHandler = { throw CancellationException("cancel suggestion inputs") }
+            controller.retrySuggestionInputs()
+            assertFailsWith<CancellationException> { controller.loadSuggestionInputs(dataVersion = 0) }
+            assertFalse(controller.suggestionInputsLoading)
+        }
+
+    @Test
+    fun suggestionInputsLoadGateSkipsCollapsedDisabledAndUnpreparedScopes() =
+        runBlocking {
+            val month = YearMonth(2026, 3)
+            assertTrue(darkSuggestionInputsLoadNeeded(expanded = true, suggestionsEnabled = true, month = month, currency = darkInsightsCny))
+            assertFalse(darkSuggestionInputsLoadNeeded(expanded = false, suggestionsEnabled = true, month = month, currency = darkInsightsCny))
+            assertFalse(darkSuggestionInputsLoadNeeded(expanded = true, suggestionsEnabled = false, month = month, currency = darkInsightsCny))
+            assertFalse(darkSuggestionInputsLoadNeeded(expanded = true, suggestionsEnabled = true, month = null, currency = darkInsightsCny))
+            assertFalse(darkSuggestionInputsLoadNeeded(expanded = true, suggestionsEnabled = true, month = month, currency = null))
+
+            val gateway = DarkInsightsFakeGateway()
+            val controller = DarkInsightsController(gateway, fallbackMonth = month)
+            controller.loadSuggestionInputs(dataVersion = 0)
+            assertTrue(gateway.suggestionInputsRequests.isEmpty(), "no report/budget currency means no read")
+            assertNull(controller.suggestionInputs)
+            assertFalse(controller.suggestionInputsLoading)
         }
 }

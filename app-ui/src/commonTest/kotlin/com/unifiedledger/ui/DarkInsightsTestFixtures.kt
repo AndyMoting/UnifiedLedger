@@ -52,6 +52,7 @@ import com.unifiedledger.application.QueryManualExpenseOptions
 import com.unifiedledger.application.RequestId
 import com.unifiedledger.application.ResolveManualExpenseCommitStatus
 import com.unifiedledger.application.SaveBudgetConfiguration
+import com.unifiedledger.application.SuggestionDismissState
 import com.unifiedledger.application.SummarizeLedgerActivity
 import com.unifiedledger.domain.Account
 import com.unifiedledger.domain.AccountId
@@ -75,6 +76,9 @@ import com.unifiedledger.ui.shell.DarkInsightsReadEnvelope
 import com.unifiedledger.ui.shell.DarkInsightsReportResult
 import com.unifiedledger.ui.shell.DarkInsightsTrendData
 import com.unifiedledger.ui.shell.DarkInsightsTrendResult
+import com.unifiedledger.ui.shell.DarkSuggestionInputsRead
+import com.unifiedledger.ui.shell.DarkSuggestionStateRead
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.YearMonth
 import kotlin.time.Instant
@@ -510,6 +514,8 @@ internal class DarkInsightsFakeGateway(
 
     override var ledgerId: LedgerId? = null
 
+    override var ledgerCurrency: CurrencyUnit? = null
+
     val reportPeriods = mutableListOf<P806Period>()
     val reportResults = ArrayDeque<DarkInsightsReportResult>()
     val trendMonthsCalls = mutableListOf<List<YearMonth>>()
@@ -611,4 +617,56 @@ internal class DarkInsightsFakeGateway(
             generation = forecastReadGeneration ?: readGeneration ?: currentGeneration,
             value = loadForecast(horizon, selectedAccountIds),
         )
+
+    var isSuggestionInputsAvailable: Boolean? = null
+
+    override val suggestionInputsAvailable: Boolean get() = isSuggestionInputsAvailable ?: isAvailable
+
+    val suggestionInputsRequests = mutableListOf<Pair<YearMonth, CurrencyUnit>>()
+    var suggestionInputsResult: DarkSuggestionInputsRead = DarkSuggestionInputsRead.Unavailable
+    var suggestionInputsFailure: Throwable? = null
+    var suggestionInputsReadGeneration: Int? = null
+    var suggestionInputsHandler: (suspend (YearMonth, CurrencyUnit) -> DarkSuggestionInputsRead)? = null
+
+    override suspend fun loadSuggestionInputs(
+        month: YearMonth,
+        currency: CurrencyUnit,
+    ): DarkSuggestionInputsRead {
+        suggestionInputsRequests += month to currency
+        suggestionInputsHandler?.let { return it(month, currency) }
+        suggestionInputsFailure?.let { throw it }
+        return suggestionInputsResult
+    }
+
+    override suspend fun loadSuggestionInputsForLanding(
+        month: YearMonth,
+        currency: CurrencyUnit,
+    ): DarkInsightsReadEnvelope<DarkSuggestionInputsRead> =
+        DarkInsightsReadEnvelope(
+            generation = suggestionInputsReadGeneration ?: readGeneration ?: currentGeneration,
+            value = loadSuggestionInputs(month, currency),
+        )
+
+    var suggestionStateRead: DarkSuggestionStateRead = DarkSuggestionStateRead.Ready(SuggestionDismissState())
+    var suggestionStateFailure: Throwable? = null
+    val savedSuggestionStates = mutableListOf<SuggestionDismissState>()
+    val saveStartedSuggestionStates = mutableListOf<SuggestionDismissState>()
+    var saveSuggestionStateResult: Boolean = true
+    var saveSuggestionStateGate: CompletableDeferred<Unit>? = null
+
+    override suspend fun loadSuggestionState(): DarkSuggestionStateRead {
+        suggestionStateFailure?.let { throw it }
+        return suggestionStateRead
+    }
+
+    override suspend fun saveSuggestionState(
+        state: SuggestionDismissState,
+        emittedAtEpochMs: Long,
+    ): Boolean {
+        saveStartedSuggestionStates += state
+        saveSuggestionStateGate?.await()
+        if (!saveSuggestionStateResult) return false
+        savedSuggestionStates += state
+        return true
+    }
 }

@@ -26,6 +26,7 @@ internal fun darkInsightsForecastItemKey(theme: DashboardTheme): String? = if (t
  */
 internal fun LazyListScope.darkInsightsThemeItems(
     controller: DarkInsightsController,
+    dataVersion: Int = 0,
     onEditDashboard: () -> Unit,
     onManageBudget: () -> Unit,
     onRetryBudget: () -> Unit = {},
@@ -54,6 +55,7 @@ internal fun LazyListScope.darkInsightsThemeItems(
     item(key = "insights-suggestions") {
         DarkInsightsSuggestionsCard(
             controller = controller,
+            dataVersion = dataVersion,
             onSuggestionPrefill = onSuggestionPrefill,
         )
     }

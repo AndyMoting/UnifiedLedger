@@ -46,6 +46,7 @@ import com.unifiedledger.ui.shell.DarkBudgetReadState
 import com.unifiedledger.ui.shell.DarkBudgetWriteResult
 import com.unifiedledger.ui.shell.DarkInsightsReportResult
 import com.unifiedledger.ui.shell.DarkInsightsTrendResult
+import com.unifiedledger.ui.shell.DarkSuggestionInputsRead
 import com.unifiedledger.ui.shell.LedgerLeaseDarkInsightsGateway
 import com.unifiedledger.ui.shell.darkInsightsFailureText
 import kotlinx.coroutines.CancellationException
@@ -937,5 +938,72 @@ class DarkInsightsGatewayTest {
             assertEquals("cancelled before dispatch", preDispatch.message)
             assertEquals(1, commitCalls)
             assertEquals(1, uncertainCalls)
+        }
+
+    @Test
+    fun suggestionInputsAreUnavailableWhenTheRecurringSurfaceIsUnwiredAndTheDefaultIsTyped() =
+        runBlocking {
+            val defaultGateway =
+                object : DarkInsightsGateway {
+                    override val available: Boolean get() = true
+
+                    override suspend fun loadReport(period: P806Period): DarkInsightsReportResult = DarkInsightsReportResult.Unavailable
+                }
+            assertFalse(defaultGateway.suggestionInputsAvailable)
+            assertNull(defaultGateway.ledgerCurrency, "an unwired gateway exposes no confirmed currency")
+            assertEquals(
+                DarkSuggestionInputsRead.Unavailable,
+                defaultGateway.loadSuggestionInputs(YearMonth(2026, 11), darkInsightsCny),
+            )
+            assertEquals(
+                DarkSuggestionInputsRead.Unavailable,
+                defaultGateway.loadSuggestionInputsForLanding(YearMonth(2026, 11), darkInsightsCny).value,
+            )
+
+            val setup = darkInsightsSessionSetup()
+            val depths = mutableListOf<Int>()
+            val (scope, owner) = darkInsightsOwnerWithRecordedLeaseDepths(setup.facade, depths)
+            val gateway = LedgerLeaseDarkInsightsGateway(scope)
+            assertNull(setup.facade.recurringBills)
+            assertFalse(gateway.suggestionInputsAvailable)
+            assertEquals(setup.facade.currency, gateway.ledgerCurrency, "the confirmed ledger currency is exposed while leased")
+            assertEquals(0, owner.inFlightLeaseCount)
+            assertEquals(
+                DarkSuggestionInputsRead.Unavailable,
+                gateway.loadSuggestionInputs(YearMonth(2026, 11), darkInsightsCny),
+            )
+            assertTrue(depths.contains(1), "the leased read resolves the facade while the lease is held")
+            assertEquals(0, owner.inFlightLeaseCount)
+
+            val unwiredMinimal = LedgerLeaseDarkInsightsGateway(darkInsightsScopeFor(minimalP503LedgerFacade()))
+            assertEquals(
+                DarkSuggestionInputsRead.Unavailable,
+                unwiredMinimal.loadSuggestionInputs(YearMonth(2026, 11), darkInsightsCny),
+            )
+        }
+
+    @Test
+    fun suggestionInputsReadRethrowsCancellationExceptionAndReleasesTheLease() =
+        runBlocking {
+            val setup = darkInsightsSessionSetup()
+            val ownerHolder = arrayOfNulls<LedgerRuntimeOwner<DarkInsightsGraph>>(1)
+            val owner =
+                LedgerRuntimeOwner(
+                    openGeneration = { DarkInsightsGraph(setup.facade) },
+                    closeGraph = {},
+                    facadeOf = { graph ->
+                        val current = ownerHolder[0] ?: error("owner not initialized")
+                        if (current.inFlightLeaseCount > 0) throw CancellationException("cancelled")
+                        graph.facade
+                    },
+                )
+            ownerHolder[0] = owner
+            owner.startup()
+            val gateway = LedgerLeaseDarkInsightsGateway(LedgerLeaseScope(owner))
+
+            assertFailsWith<CancellationException> {
+                gateway.loadSuggestionInputs(YearMonth(2026, 11), darkInsightsCny)
+            }
+            assertEquals(0, owner.inFlightLeaseCount)
         }
 }

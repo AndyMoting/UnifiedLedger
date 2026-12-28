@@ -1,11 +1,17 @@
 package com.unifiedledger.ui
 
 import androidx.compose.runtime.mutableStateOf
+import com.unifiedledger.application.SuggestionDismissState
 import com.unifiedledger.application.SuggestionEntryKind
 import com.unifiedledger.application.SuggestionPrefillCandidate
+import com.unifiedledger.application.SuggestionRecurringItem
+import com.unifiedledger.application.SuggestionRuleId
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.domain.LedgerId
+import com.unifiedledger.ui.shell.DarkBudgetProgress
+import com.unifiedledger.ui.shell.DarkBudgetReadState
 import com.unifiedledger.ui.shell.DarkEntryAccountOption
 import com.unifiedledger.ui.shell.DarkEntryCategoryOption
 import com.unifiedledger.ui.shell.DarkEntryController
@@ -19,9 +25,13 @@ import com.unifiedledger.ui.shell.DarkExpressionDraft
 import com.unifiedledger.ui.shell.DarkQuickEntryDraftState
 import com.unifiedledger.ui.shell.DarkShellRemaining6State
 import com.unifiedledger.ui.shell.darkEntryKindForSuggestion
+import com.unifiedledger.ui.shell.darkEvaluateLocalSuggestionsForUi
+import com.unifiedledger.ui.shell.darkLocalSuggestionSnapshot
 import com.unifiedledger.ui.shell.darkQuickEntrySubmitAction
 import com.unifiedledger.ui.shell.darkQuickEntrySuggestionSeed
+import com.unifiedledger.ui.shell.darkSuggestionPrefillCandidate
 import kotlinx.coroutines.runBlocking
+import kotlinx.datetime.YearMonth
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -212,6 +222,88 @@ class DarkSuggestionPrefillFlowTest {
         assertEquals(food, request.categoryId)
         assertEquals(AccountId("a1"), request.paymentAccountId)
         assertEquals("", request.note)
+    }
+
+    @Test
+    fun recurringSuggestionCandidateFromTheProductionEvaluatorSeedsOnlyTheFormAndWritesOnConfirm() {
+        val now = 1_000_000_000L
+        val snapshot =
+            assertNotNull(
+                darkLocalSuggestionSnapshot(
+                    ledgerId = LedgerId("ledger-prefill"),
+                    month = YearMonth(2026, 12),
+                    budgetState =
+                        DarkBudgetReadState.Ready(
+                            DarkBudgetProgress(
+                                currency = cny,
+                                netExpenseMinorUnits = 0L,
+                                limitMinorUnits = 100_000L,
+                                remainingMinorUnits = 100_000L,
+                                overspentMinorUnits = 0L,
+                            ),
+                        ),
+                    recurringItems =
+                        listOf(
+                            SuggestionRecurringItem(
+                                recurringId = "rec-prefill",
+                                categoryId = food,
+                                expectedAmountMinor = 4_200L,
+                                dueAtEpochMs = now + 1_000L,
+                                active = true,
+                            ),
+                        ),
+                ),
+            )
+        val evaluation =
+            assertNotNull(
+                darkEvaluateLocalSuggestionsForUi(
+                    snapshot = snapshot,
+                    storedState = SuggestionDismissState(),
+                    suggestionsEnabled = true,
+                    reducedFrequency = false,
+                    masked = false,
+                    nowEpochMs = now,
+                ),
+            )
+        val recurring = evaluation.suggestions.single { suggestion -> suggestion.ruleId == SuggestionRuleId.RECURRING_DUE_SOON }
+        val hint = assertNotNull(darkSuggestionPrefillCandidate(recurring, masked = false))
+        val gateway = RecordingEntryGateway(options)
+        runBlocking { gateway.prewarmOptions() }
+        val controller = DarkEntryController(gateway)
+        val seed = assertNotNull(darkQuickEntrySuggestionSeed(hint, options))
+        assertEquals(DarkEntryKind.EXPENSE, seed.kind)
+        assertEquals("42.00", seed.expression)
+        assertEquals("cat-food", seed.categoryId)
+        val draftState = draftStateFor(seed)
+        assertTrue(gateway.requests.isEmpty(), "reaching the prefilled form performs zero writes")
+        // Cancelling just drops the draft state; nothing was ever submitted.
+        assertNull(draftState.selectedOriginalTransactionIdState.value)
+        assertTrue(gateway.requests.isEmpty())
+
+        val message = mutableStateOf<String?>(null)
+        var savedCount = 0
+        runBlocking {
+            val action =
+                darkQuickEntrySubmitAction(
+                    controller = controller,
+                    scope = this,
+                    draftState = draftState,
+                    draft = DarkExpressionDraft(seed.expression),
+                    selectedRefundCandidate = null,
+                    message = message,
+                    writeBusy = false,
+                    kind = seed.kind,
+                    onSaved = { savedCount += 1 },
+                )
+            assertTrue(gateway.requests.isEmpty(), "building the submit action performs zero writes")
+            action()
+        }
+        assertEquals(1, savedCount)
+        assertEquals(1, gateway.requests.size, "only the explicit confirm writes")
+        val request = assertIs<DarkEntrySubmitRequest.Expense>(gateway.requests.single())
+        assertEquals(4_200L, request.amount.minorUnits)
+        assertEquals(food, request.categoryId)
+        assertEquals(AccountId("a1"), request.paymentAccountId)
     }
 
     private fun draftStateFor(seed: com.unifiedledger.ui.shell.DarkQuickEntrySuggestionSeed): DarkQuickEntryDraftState =
