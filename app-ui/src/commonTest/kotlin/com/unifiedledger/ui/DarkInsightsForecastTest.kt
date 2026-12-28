@@ -60,6 +60,7 @@ class DarkInsightsForecastTest {
         ForecastSourceItem(
             occurrenceKey = "occ-fixed",
             planId = "plan-fixed",
+            accountId = "asset-cash",
             date = LocalDate(2026, 11, 20),
             amountMinor = 300L,
             currencyCode = "CNY",
@@ -73,6 +74,7 @@ class DarkInsightsForecastTest {
         ForecastSourceItem(
             occurrenceKey = "occ-income",
             planId = "plan-income",
+            accountId = "asset-cash",
             date = LocalDate(2026, 11, 21),
             amountMinor = 200L,
             currencyCode = "CNY",
@@ -86,6 +88,7 @@ class DarkInsightsForecastTest {
         ForecastSourceItem(
             occurrenceKey = "occ-linked",
             planId = "plan-linked",
+            accountId = "asset-cash",
             date = LocalDate(2026, 11, 22),
             amountMinor = 150L,
             currencyCode = "CNY",
@@ -130,6 +133,112 @@ class DarkInsightsForecastTest {
             endExpectedMinor = 900L,
             includedItems = listOf(fixedItem, incomeItem),
         )
+
+    @Test
+    fun singleAccountForecastExcludesOtherAccountsBillsAndKeepsDetailsInSync() =
+        runBlocking {
+            val accountA = AccountId("asset-cash")
+            val bExpense =
+                ForecastSourceItem(
+                    occurrenceKey = "occ-b-open",
+                    planId = "plan-b-open",
+                    accountId = "asset-b",
+                    date = LocalDate(2026, 11, 20),
+                    amountMinor = 300L,
+                    currencyCode = "CNY",
+                    kind = ForecastItemKind.FIXED_EXPENSE,
+                    status = ForecastItemStatus.OPEN,
+                    label = "B房租",
+                )
+            val bOverdue =
+                ForecastSourceItem(
+                    occurrenceKey = "occ-b-overdue",
+                    planId = "plan-b-overdue",
+                    accountId = "asset-b",
+                    date = LocalDate(2026, 11, 10),
+                    amountMinor = 80L,
+                    currencyCode = "CNY",
+                    kind = ForecastItemKind.FIXED_EXPENSE,
+                    status = ForecastItemStatus.OVERDUE_UNCONFIRMED,
+                    label = "B逾期账单",
+                )
+            val snapshot =
+                P806CashflowForecastSnapshot(
+                    catalogVersion = 7L,
+                    calculatedAtEpochMs = 1234L,
+                    accountBalances =
+                        listOf(
+                            ForecastAccountBalance(
+                                accountId = "asset-cash",
+                                currencyCode = "CNY",
+                                balanceMinor = 1_000L,
+                            ),
+                            ForecastAccountBalance(
+                                accountId = "asset-b",
+                                currencyCode = "CNY",
+                                balanceMinor = 500L,
+                            ),
+                        ),
+                    occurrences = listOf(bOverdue, bExpense),
+                    formalLinks = emptyList(),
+                )
+            val setup = darkInsightsSessionSetup()
+            setup.port.forecastAnswer = { P806SnapshotResult.Success(snapshot) }
+            val gateway = LedgerLeaseDarkInsightsGateway(darkInsightsScopeFor(setup.facade))
+
+            val aOnly =
+                assertIs<DarkInsightsForecastResult.Ready>(
+                    gateway.loadForecast(ForecastHorizon.DAYS_30, setOf(accountA)),
+                ).result
+            assertEquals(1_000L, aOnly.startingBalanceMinor)
+            assertEquals(1_000L, aOnly.endConservativeMinor)
+            assertEquals(1_000L, aOnly.endExpectedMinor)
+            assertEquals(listOf("asset-cash"), aOnly.includedAccountIds)
+            assertTrue(aOnly.includedItems.isEmpty())
+            assertTrue(aOnly.pendingReviewItems.isEmpty())
+            val aReasons = aOnly.excludedItems.associate { item -> item.occurrenceKey to item.exclusionReason }
+            assertEquals(ForecastExclusionReason.OUTSIDE_ACCOUNT_SCOPE, aReasons["occ-b-open"])
+            assertEquals(ForecastExclusionReason.OUTSIDE_ACCOUNT_SCOPE, aReasons["occ-b-overdue"])
+
+            val outOfScopeDetail = darkInsightsForecastSourceDetail(bOverdue, aOnly, masked = false)
+            assertFalse(outOfScopeDetail.included)
+            assertEquals(FORECAST_SOURCE_DETAIL_EXCLUDED_STATUS, outOfScopeDetail.statusText)
+            assertEquals(
+                forecastExclusionReasonLabel(ForecastExclusionReason.OUTSIDE_ACCOUNT_SCOPE),
+                outOfScopeDetail.exclusionReasonLabel,
+            )
+            assertEquals("账户不在预测范围", outOfScopeDetail.exclusionReasonLabel)
+            assertTrue(outOfScopeDetail.accessibilityText.contains("账户不在预测范围"))
+            val maskedDetail = darkInsightsForecastSourceDetail(bOverdue, aOnly, masked = true)
+            assertEquals(FORECAST_SOURCE_DETAIL_MASKED_ACCESSIBILITY_TEXT, maskedDetail.accessibilityText)
+            assertTrue(maskedDetail.accessibilityText.none { character -> character in '0'..'9' })
+            assertTrue(maskedDetail.amountText.none { character -> character in '0'..'9' })
+
+            val all =
+                assertIs<DarkInsightsForecastResult.Ready>(
+                    gateway.loadForecast(ForecastHorizon.DAYS_30, emptySet()),
+                ).result
+            assertEquals(1_500L, all.startingBalanceMinor)
+            assertEquals(1_200L, all.endConservativeMinor)
+            assertEquals(1_200L, all.endExpectedMinor)
+            assertEquals(listOf("occ-b-open"), all.includedItems.map { it.occurrenceKey })
+            assertEquals(listOf("occ-b-overdue"), all.pendingReviewItems.map { it.occurrenceKey })
+            val allReasons = all.excludedItems.associate { item -> item.occurrenceKey to item.exclusionReason }
+            assertEquals(ForecastExclusionReason.OVERDUE_PENDING_CONFIRMATION, allReasons["occ-b-overdue"])
+            assertEquals(
+                setOf(accountA),
+                setup.port.forecastRequests
+                    .first()
+                    .selectedAccountIds,
+            )
+            assertEquals(
+                emptySet(),
+                setup.port.forecastRequests
+                    .last()
+                    .selectedAccountIds,
+            )
+            assertEquals(2, setup.port.forecastRequests.size)
+        }
 
     @Test
     fun forecastReadIsNeededOnlyOnTheAssetsTheme() {

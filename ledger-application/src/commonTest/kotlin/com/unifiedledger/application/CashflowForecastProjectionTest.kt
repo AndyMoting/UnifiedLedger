@@ -76,11 +76,18 @@ class CashflowForecastProjectionTest {
     fun inputPermutationNeverChangesTheResult() {
         val items =
             listOf(
-                sourceItem("a-2", ForecastItemKind.FIXED_EXPENSE, 15_000L, day = 5),
-                sourceItem("a-1", ForecastItemKind.EXPECTED_INCOME, 12_000L, day = 3, selectedForExpected = true),
-                sourceItem("a-3", ForecastItemKind.EXPECTED_OTHER_EXPENSE, 4_000L, day = 3, selectedForExpected = true),
-                sourceItem("a-4", ForecastItemKind.FIXED_EXPENSE, 9_000L, day = 20),
-                sourceItem("a-5", ForecastItemKind.FIXED_EXPENSE, 7_000L, day = 5, status = ForecastItemStatus.CANCELLED),
+                sourceItem("a-2", ForecastItemKind.FIXED_EXPENSE, 15_000L, day = 5, accountId = "a"),
+                sourceItem("a-1", ForecastItemKind.EXPECTED_INCOME, 12_000L, day = 3, selectedForExpected = true, accountId = "a"),
+                sourceItem("a-3", ForecastItemKind.EXPECTED_OTHER_EXPENSE, 4_000L, day = 3, selectedForExpected = true, accountId = "a"),
+                sourceItem("a-4", ForecastItemKind.FIXED_EXPENSE, 9_000L, day = 20, accountId = "a"),
+                sourceItem(
+                    "a-5",
+                    ForecastItemKind.FIXED_EXPENSE,
+                    7_000L,
+                    day = 5,
+                    status = ForecastItemStatus.CANCELLED,
+                    accountId = "a",
+                ),
             )
         val accounts = listOf(ForecastAccountBalance("b", "CNY", 20_000L), ForecastAccountBalance("a", "CNY", 80_000L))
 
@@ -336,8 +343,15 @@ class CashflowForecastProjectionTest {
             )
         val items =
             listOf(
-                sourceItem("cny-exp", ForecastItemKind.FIXED_EXPENSE, 10_000L, day = 2),
-                sourceItem("usd-exp", ForecastItemKind.FIXED_EXPENSE, 10_000L, day = 2, currencyCode = "USD"),
+                sourceItem("cny-exp", ForecastItemKind.FIXED_EXPENSE, 10_000L, day = 2, accountId = "cny-account"),
+                sourceItem(
+                    "usd-exp",
+                    ForecastItemKind.FIXED_EXPENSE,
+                    10_000L,
+                    day = 2,
+                    currencyCode = "USD",
+                    accountId = "usd-account",
+                ),
             )
         val ready =
             assertIs<ForecastProjectionResult.Ready>(
@@ -354,7 +368,26 @@ class CashflowForecastProjectionTest {
         assertEquals(100_000L, ready.startingBalanceMinor)
         assertEquals(listOf("cny-account"), ready.includedAccountIds)
         assertEquals(90_000L, ready.endConservativeMinor)
-        assertEquals(ForecastExclusionReason.DIFFERENT_CURRENCY, ready.excludedItems.single().reason)
+        assertEquals(ForecastExclusionReason.OUTSIDE_ACCOUNT_SCOPE, ready.excludedItems.single().reason)
+
+        // The USD series mirrors the scope: the CNY account and its plan never enter it.
+        val usdReady =
+            assertIs<ForecastProjectionResult.Ready>(
+                projectCashflowForecast(
+                    accounts,
+                    emptySet(),
+                    "USD",
+                    items,
+                    asOf,
+                    ForecastHorizon.DAYS_30,
+                    calculatedAt,
+                ),
+            )
+        assertEquals(999_999L, usdReady.startingBalanceMinor)
+        assertEquals(listOf("usd-account"), usdReady.includedAccountIds)
+        assertEquals(989_999L, usdReady.endConservativeMinor)
+        assertEquals("usd-exp", usdReady.includedItems.single().occurrenceKey)
+        assertEquals(ForecastExclusionReason.OUTSIDE_ACCOUNT_SCOPE, usdReady.excludedItems.single().reason)
     }
 
     @Test
@@ -459,7 +492,7 @@ class CashflowForecastProjectionTest {
         val sum = projectCashflowForecast(starts, emptySet(), "CNY", emptyList(), asOf, ForecastHorizon.DAYS_30, calculatedAt)
         assertIs<ForecastProjectionResult.Overflow>(sum)
 
-        val income = sourceItem("inc", ForecastItemKind.EXPECTED_INCOME, 1L, day = 2, selectedForExpected = true)
+        val income = sourceItem("inc", ForecastItemKind.EXPECTED_INCOME, 1L, day = 2, selectedForExpected = true, accountId = "a")
         val add =
             projectCashflowForecast(
                 listOf(ForecastAccountBalance("a", "CNY", Long.MAX_VALUE)),
@@ -475,7 +508,7 @@ class CashflowForecastProjectionTest {
 
     @Test
     fun longMinValueOverflowReturnsOverflowInsteadOfWrapping() {
-        val expense = sourceItem("exp", ForecastItemKind.FIXED_EXPENSE, 1L, day = 2)
+        val expense = sourceItem("exp", ForecastItemKind.FIXED_EXPENSE, 1L, day = 2, accountId = "a")
         val subtract =
             projectCashflowForecast(
                 listOf(ForecastAccountBalance("a", "CNY", Long.MIN_VALUE)),
@@ -575,6 +608,328 @@ class CashflowForecastProjectionTest {
         assertTrue(forwardInvalid.message.contains("a-invalid"))
     }
 
+    @Test
+    fun singleAccountScopeExcludesAnotherAccountsFutureFixedExpense() {
+        val accounts =
+            listOf(
+                ForecastAccountBalance("a", "CNY", 100_000L),
+                ForecastAccountBalance("b", "CNY", 50_000L),
+            )
+        val bExpense = sourceItem("b-exp", ForecastItemKind.FIXED_EXPENSE, 30_000L, day = 2, accountId = "b")
+
+        fun run(
+            selected: Collection<String>,
+            inputAccounts: List<ForecastAccountBalance>,
+            inputItems: List<ForecastSourceItem>,
+        ) = projectCashflowForecast(
+            accounts = inputAccounts,
+            selectedAccountIds = selected,
+            currencyCode = "CNY",
+            items = inputItems,
+            asOfDate = asOf,
+            horizon = ForecastHorizon.DAYS_30,
+            calculatedAt = calculatedAt,
+        )
+
+        val aOnly = assertIs<ForecastProjectionResult.Ready>(run(setOf("a"), accounts, listOf(bExpense)))
+        assertEquals(100_000L, aOnly.startingBalanceMinor)
+        assertEquals(100_000L, aOnly.endConservativeMinor)
+        assertEquals(100_000L, aOnly.endExpectedMinor)
+        assertEquals(listOf("a"), aOnly.includedAccountIds)
+        assertTrue(aOnly.includedItems.isEmpty())
+        assertFalse(aOnly.hasUpcomingItems)
+        assertEquals(ForecastExclusionReason.OUTSIDE_ACCOUNT_SCOPE, aOnly.excludedItems.single().reason)
+        assertTrue(aOnly.pendingReviewItems.isEmpty())
+
+        val bOnly = assertIs<ForecastProjectionResult.Ready>(run(setOf("b"), accounts, listOf(bExpense)))
+        assertEquals(50_000L, bOnly.startingBalanceMinor)
+        assertEquals(20_000L, bOnly.endConservativeMinor)
+        assertEquals(20_000L, bOnly.endExpectedMinor)
+        assertEquals(listOf("b-exp"), bOnly.includedItems.map { it.occurrenceKey })
+
+        val all = assertIs<ForecastProjectionResult.Ready>(run(emptySet(), accounts, listOf(bExpense)))
+        assertEquals(150_000L, all.startingBalanceMinor)
+        assertEquals(120_000L, all.endConservativeMinor)
+        assertEquals(120_000L, all.endExpectedMinor)
+        assertEquals(listOf("a", "b"), all.includedAccountIds)
+        assertEquals(listOf("b-exp"), all.includedItems.map { it.occurrenceKey })
+        assertTrue(all.excludedItems.isEmpty())
+        assertEquals(all, run(emptySet(), accounts.reversed(), listOf(bExpense)))
+        assertEquals(bOnly, run(setOf("b"), accounts.reversed(), listOf(bExpense)))
+    }
+
+    @Test
+    fun selectedSingleAccountKeepsA15ConservativeAndExpectedValues() {
+        val items =
+            listOf(
+                sourceItem("exp-rent", ForecastItemKind.FIXED_EXPENSE, 30_000L, day = 2, accountId = "a"),
+                sourceItem(
+                    "inc-salary",
+                    ForecastItemKind.EXPECTED_INCOME,
+                    20_000L,
+                    day = 3,
+                    selectedForExpected = true,
+                    accountId = "a",
+                ),
+            )
+        val ready =
+            assertIs<ForecastProjectionResult.Ready>(
+                projectCashflowForecast(
+                    accounts =
+                        listOf(
+                            ForecastAccountBalance("a", "CNY", 100_000L),
+                            ForecastAccountBalance("b", "CNY", 50_000L),
+                        ),
+                    selectedAccountIds = setOf("a"),
+                    currencyCode = "CNY",
+                    items = items,
+                    asOfDate = asOf,
+                    horizon = ForecastHorizon.DAYS_30,
+                    calculatedAt = calculatedAt,
+                ),
+            )
+        assertEquals(100_000L, ready.startingBalanceMinor)
+        assertEquals(70_000L, ready.endConservativeMinor)
+        assertEquals(90_000L, ready.endExpectedMinor)
+        assertEquals(listOf("a"), ready.includedAccountIds)
+    }
+
+    @Test
+    fun outOfScopeLifecycleItemsReportScopeFirstAndNeverEnterPendingReview() {
+        val accounts =
+            listOf(
+                ForecastAccountBalance("a", "CNY", 100_000L),
+                ForecastAccountBalance("b", "CNY", 50_000L),
+            )
+        val items =
+            listOf(
+                sourceItem(
+                    "b-overdue",
+                    ForecastItemKind.FIXED_EXPENSE,
+                    10_000L,
+                    day = -3,
+                    status = ForecastItemStatus.OVERDUE_UNCONFIRMED,
+                    accountId = "b",
+                ),
+                sourceItem("b-open", ForecastItemKind.FIXED_EXPENSE, 30_000L, day = 2, accountId = "b"),
+                sourceItem("b-cancelled", ForecastItemKind.FIXED_EXPENSE, 5_000L, day = 2, status = ForecastItemStatus.CANCELLED, accountId = "b"),
+                sourceItem("b-skipped", ForecastItemKind.FIXED_EXPENSE, 6_000L, day = 2, status = ForecastItemStatus.SKIPPED, accountId = "b"),
+                sourceItem(
+                    "b-linked",
+                    ForecastItemKind.FIXED_EXPENSE,
+                    7_000L,
+                    day = 2,
+                    status = ForecastItemStatus.LINKED_CONFIRMED,
+                    accountId = "b",
+                ),
+                sourceItem(
+                    "b-transfer",
+                    ForecastItemKind.FIXED_EXPENSE,
+                    8_000L,
+                    day = 2,
+                    status = ForecastItemStatus.INTERNAL_TRANSFER,
+                    accountId = "b",
+                ),
+                sourceItem(
+                    "b-usd",
+                    ForecastItemKind.FIXED_EXPENSE,
+                    9_000L,
+                    day = 2,
+                    currencyCode = "USD",
+                    accountId = "b",
+                ),
+                sourceItem("b-far", ForecastItemKind.FIXED_EXPENSE, 11_000L, day = 60, accountId = "b"),
+            )
+        val ready =
+            assertIs<ForecastProjectionResult.Ready>(
+                projectCashflowForecast(
+                    accounts = accounts,
+                    selectedAccountIds = setOf("a"),
+                    currencyCode = "CNY",
+                    items = items,
+                    asOfDate = asOf,
+                    horizon = ForecastHorizon.DAYS_30,
+                    calculatedAt = calculatedAt,
+                ),
+            )
+        assertEquals(100_000L, ready.endConservativeMinor)
+        assertEquals(100_000L, ready.endExpectedMinor)
+        assertTrue(ready.includedItems.isEmpty())
+        assertFalse(ready.hasUpcomingItems)
+        assertTrue(ready.pendingReviewItems.isEmpty())
+        assertEquals(items.size, ready.excludedItems.size)
+        assertTrue(ready.excludedItems.all { excluded -> excluded.reason == ForecastExclusionReason.OUTSIDE_ACCOUNT_SCOPE })
+    }
+
+    @Test
+    fun inScopePrecedenceKeepsStatusBeforeCurrency() {
+        val accounts = listOf(ForecastAccountBalance("a", "CNY", 100_000L))
+        val items =
+            listOf(
+                sourceItem(
+                    "cancelled-usd",
+                    ForecastItemKind.FIXED_EXPENSE,
+                    10_000L,
+                    day = 2,
+                    currencyCode = "USD",
+                    status = ForecastItemStatus.CANCELLED,
+                    accountId = "a",
+                ),
+                sourceItem(
+                    "overdue-usd",
+                    ForecastItemKind.FIXED_EXPENSE,
+                    20_000L,
+                    day = -2,
+                    currencyCode = "USD",
+                    status = ForecastItemStatus.OVERDUE_UNCONFIRMED,
+                    accountId = "a",
+                ),
+                sourceItem(
+                    "open-usd",
+                    ForecastItemKind.FIXED_EXPENSE,
+                    30_000L,
+                    day = 2,
+                    currencyCode = "USD",
+                    accountId = "a",
+                ),
+                sourceItem(
+                    "unselected-income",
+                    ForecastItemKind.EXPECTED_INCOME,
+                    40_000L,
+                    day = 2,
+                    selectedForExpected = false,
+                    accountId = "a",
+                ),
+                sourceItem("far-cny", ForecastItemKind.FIXED_EXPENSE, 50_000L, day = 60, accountId = "a"),
+            )
+        val ready =
+            assertIs<ForecastProjectionResult.Ready>(
+                projectCashflowForecast(
+                    accounts = accounts,
+                    selectedAccountIds = emptySet(),
+                    currencyCode = "CNY",
+                    items = items,
+                    asOfDate = asOf,
+                    horizon = ForecastHorizon.DAYS_30,
+                    calculatedAt = calculatedAt,
+                ),
+            )
+        val reasons = ready.excludedItems.associate { excluded -> excluded.occurrenceKey to excluded.reason }
+        assertEquals(ForecastExclusionReason.CANCELLED, reasons["cancelled-usd"])
+        assertEquals(ForecastExclusionReason.OVERDUE_PENDING_CONFIRMATION, reasons["overdue-usd"])
+        assertEquals(ForecastExclusionReason.DIFFERENT_CURRENCY, reasons["open-usd"])
+        assertEquals(ForecastExclusionReason.NOT_SELECTED, reasons["unselected-income"])
+        assertEquals(ForecastExclusionReason.OUTSIDE_HORIZON, reasons["far-cny"])
+        assertEquals(100_000L, ready.endConservativeMinor)
+    }
+
+    @Test
+    fun internalTransfersRespectAccountScopeAndStayNetZero() {
+        val accounts =
+            listOf(
+                ForecastAccountBalance("a", "CNY", 100_000L),
+                ForecastAccountBalance("b", "CNY", 50_000L),
+            )
+        val items =
+            listOf(
+                sourceItem(
+                    "xfer-a",
+                    ForecastItemKind.FIXED_EXPENSE,
+                    40_000L,
+                    day = 2,
+                    status = ForecastItemStatus.INTERNAL_TRANSFER,
+                    accountId = "a",
+                ),
+                sourceItem(
+                    "xfer-b",
+                    ForecastItemKind.FIXED_EXPENSE,
+                    25_000L,
+                    day = 2,
+                    status = ForecastItemStatus.INTERNAL_TRANSFER,
+                    accountId = "b",
+                ),
+            )
+        val aOnly =
+            assertIs<ForecastProjectionResult.Ready>(
+                projectCashflowForecast(
+                    accounts = accounts,
+                    selectedAccountIds = setOf("a"),
+                    currencyCode = "CNY",
+                    items = items,
+                    asOfDate = asOf,
+                    horizon = ForecastHorizon.DAYS_30,
+                    calculatedAt = calculatedAt,
+                ),
+            )
+        assertEquals(100_000L, aOnly.endConservativeMinor)
+        assertEquals(100_000L, aOnly.endExpectedMinor)
+        val aReasons = aOnly.excludedItems.associate { excluded -> excluded.occurrenceKey to excluded.reason }
+        assertEquals(ForecastExclusionReason.INTERNAL_TRANSFER_NET_ZERO, aReasons["xfer-a"])
+        assertEquals(ForecastExclusionReason.OUTSIDE_ACCOUNT_SCOPE, aReasons["xfer-b"])
+
+        val all =
+            assertIs<ForecastProjectionResult.Ready>(
+                projectCashflowForecast(
+                    accounts = accounts,
+                    selectedAccountIds = emptySet(),
+                    currencyCode = "CNY",
+                    items = items,
+                    asOfDate = asOf,
+                    horizon = ForecastHorizon.DAYS_30,
+                    calculatedAt = calculatedAt,
+                ),
+            )
+        assertEquals(150_000L, all.endConservativeMinor)
+        assertEquals(150_000L, all.endExpectedMinor)
+        assertTrue(all.excludedItems.all { excluded -> excluded.reason == ForecastExclusionReason.INTERNAL_TRANSFER_NET_ZERO })
+    }
+
+    @Test
+    fun differentCurrencyItemOnIncludedAccountIsReportedAsDifferentCurrency() {
+        val ready =
+            assertIs<ForecastProjectionResult.Ready>(
+                projectCashflowForecast(
+                    accounts = listOf(ForecastAccountBalance("a", "CNY", 100_000L)),
+                    selectedAccountIds = setOf("a"),
+                    currencyCode = "CNY",
+                    items =
+                        listOf(
+                            sourceItem(
+                                "usd-plan-on-cny-account",
+                                ForecastItemKind.FIXED_EXPENSE,
+                                10_000L,
+                                day = 2,
+                                currencyCode = "USD",
+                                accountId = "a",
+                            ),
+                        ),
+                    asOfDate = asOf,
+                    horizon = ForecastHorizon.DAYS_30,
+                    calculatedAt = calculatedAt,
+                ),
+            )
+        assertEquals(100_000L, ready.endConservativeMinor)
+        assertEquals(ForecastExclusionReason.DIFFERENT_CURRENCY, ready.excludedItems.single().reason)
+    }
+
+    @Test
+    fun blankAccountIdIsInvalidInput() {
+        val result =
+            projectCashflowForecast(
+                accounts = listOf(ForecastAccountBalance("checking", "CNY", 100_000L)),
+                selectedAccountIds = emptySet(),
+                currencyCode = "CNY",
+                items =
+                    listOf(
+                        sourceItem("no-account", ForecastItemKind.FIXED_EXPENSE, 10_000L, day = 2, accountId = "   "),
+                    ),
+                asOfDate = asOf,
+                horizon = ForecastHorizon.DAYS_30,
+                calculatedAt = calculatedAt,
+            )
+        assertIs<ForecastProjectionResult.InvalidInput>(result)
+    }
+
     private fun sourceItem(
         key: String,
         kind: ForecastItemKind,
@@ -584,10 +939,12 @@ class CashflowForecastProjectionTest {
         currencyCode: String = "CNY",
         status: ForecastItemStatus = ForecastItemStatus.OPEN,
         selectedForExpected: Boolean = false,
+        accountId: String = "checking",
     ): ForecastSourceItem =
         ForecastSourceItem(
             occurrenceKey = key,
             planId = "plan-$key",
+            accountId = accountId,
             date = date,
             amountMinor = amountMinor,
             currencyCode = currencyCode,

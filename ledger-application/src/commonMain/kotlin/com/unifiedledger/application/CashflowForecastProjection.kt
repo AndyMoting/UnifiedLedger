@@ -19,6 +19,8 @@ import kotlin.time.Instant
  *  - the starting balance is the current balance of every unarchived asset account, optionally
  *    narrowed by an account-id subset; a series is always single-currency and never sums
  *    across currencies;
+ *  - every future source belongs to the SAME included account scope as the starting balance via
+ *    its trusted [ForecastSourceItem.accountId]; another account's plan never moves this series;
  *  - the default forecast horizon is 30 days, with 90 days selectable;
  *  - the conservative line (保守线) starts at the starting balance and subtracts only
  *    confirmed/fixed upcoming expenses;
@@ -75,10 +77,16 @@ enum class ForecastItemStatus {
  * (date, occurrenceKey), so input order never changes the result.
  *
  * [amountMinor] is always a POSITIVE magnitude: the sign is applied by [kind].
+ *
+ * [accountId] is the trusted account attribution of the occurrence (the pinned plan revision's
+ * payment account), and must be non-blank. It is never guessed from currency or any other field:
+ * a source whose account is outside the included starting-balance scope is excluded as
+ * [ForecastExclusionReason.OUTSIDE_ACCOUNT_SCOPE] rather than attributed to another account.
  */
 data class ForecastSourceItem(
     val occurrenceKey: String,
     val planId: String,
+    val accountId: String,
     val date: LocalDate,
     val amountMinor: Long,
     val currencyCode: String,
@@ -108,6 +116,9 @@ data class ForecastAccountBalance(
 
 /** The single, exact reason why a source item does not contribute to a forecast point. */
 enum class ForecastExclusionReason {
+    /** The occurrence's account is outside the forecast's starting-balance account scope. */
+    OUTSIDE_ACCOUNT_SCOPE,
+
     /** The occurrence is already linked to a formal transaction; its money is in the balance. */
     ALREADY_LINKED_CONFIRMED,
     CANCELLED,
@@ -224,6 +235,10 @@ sealed interface ForecastProjectionResult {
  * not present in [accounts] are simply absent. Accounts of another currency are never
  * summed, and [ForecastAccountBalance.kind] must be [AccountKind.ASSET] to qualify: a
  * liability (or equity/income/expense) account never contributes to the starting balance.
+ * Future sources use exactly that same included account-id set: an item whose
+ * [ForecastSourceItem.accountId] is not one of the included accounts is never guessed into
+ * the series and is reported as [ForecastExclusionReason.OUTSIDE_ACCOUNT_SCOPE]. A blank
+ * accountId or currencyCode is [ForecastProjectionResult.InvalidInput].
  *
  * Determinism: the input order of [accounts] and [items] never changes the result. Source
  * items are sorted by (date, occurrenceKey) with a full-field tie-break and identical
@@ -236,9 +251,13 @@ sealed interface ForecastProjectionResult {
  *  - expectedMinor = conservativeMinor + sum(selected EXPECTED_INCOME) −
  *    sum(selected EXPECTED_OTHER_EXPENSE).
  *
- * Exclusion precedence is status first (an already linked/cancelled/skipped/overdue/internal
- * transfer occurrence reports that lifecycle reason even if another filter also applies),
- * then currency, then horizon, then selection.
+ * Exclusion precedence is account scope first: an occurrence whose account is outside the
+ * included starting-balance scope reports [ForecastExclusionReason.OUTSIDE_ACCOUNT_SCOPE]
+ * even when its lifecycle/currency/horizon/selection would also exclude it (so another
+ * account's overdue/cancelled/skipped rows never appear as pending review or lifecycle
+ * details). Within the account scope the existing precedence is preserved: status first (an
+ * already linked/cancelled/skipped/overdue/internal transfer occurrence reports that lifecycle
+ * reason even if another filter also applies), then currency, then horizon, then selection.
  *
  * Every balance addition and subtraction is checked: a [Long.MAX_VALUE] / [Long.MIN_VALUE]
  * boundary never silently wraps and returns [ForecastProjectionResult.Overflow] instead.
@@ -262,6 +281,11 @@ fun projectCashflowForecast(
         if (item.amountMinor <= 0L) {
             return ForecastProjectionResult.InvalidInput(
                 "amountMinor must be a positive magnitude: ${item.occurrenceKey}",
+            )
+        }
+        if (item.accountId.isBlank()) {
+            return ForecastProjectionResult.InvalidInput(
+                "accountId must not be blank: ${item.occurrenceKey}",
             )
         }
     }
@@ -293,6 +317,7 @@ fun projectCashflowForecast(
         )
     }
     val includedAccounts = eligibleAccounts.distinctBy { it.accountId }
+    val includedAccountIds = includedAccounts.map { account -> account.accountId }.toSet()
     var startingBalance = 0L
     for (account in includedAccounts) {
         startingBalance =
@@ -325,7 +350,7 @@ fun projectCashflowForecast(
     val includedItems = ArrayList<ForecastSourceItem>()
     val excludedItems = ArrayList<ForecastExcludedItem>()
     for (item in deduplicatedItems) {
-        val reason = forecastExclusionReason(item, currencyCode, asOfDate, horizonEndDate)
+        val reason = forecastExclusionReason(item, includedAccountIds, currencyCode, asOfDate, horizonEndDate)
         if (reason == null) {
             includedItems.add(item)
         } else {
@@ -408,7 +433,7 @@ fun projectCashflowForecast(
         horizonDays = horizon.days,
         asOfDate = asOfDate,
         calculatedAt = calculatedAt,
-        includedAccountIds = includedAccounts.map { it.accountId }.sorted(),
+        includedAccountIds = includedAccountIds.sorted(),
         points = points,
         excludedItems = excludedItems,
         hasUpcomingItems = includedItems.isNotEmpty(),
@@ -451,15 +476,18 @@ private val FORECAST_SOURCE_ITEM_ORDER: Comparator<ForecastSourceItem> =
         .thenBy { it.currencyCode }
         .thenBy { it.selectedForExpected }
         .thenBy { it.planId }
+        .thenBy { it.accountId }
         .thenBy { it.label }
         .thenBy { it.linkedTransactionId ?: "" }
 
 private fun forecastExclusionReason(
     item: ForecastSourceItem,
+    includedAccountIds: Set<String>,
     currencyCode: String,
     asOfDate: LocalDate,
     horizonEndDate: LocalDate,
 ): ForecastExclusionReason? {
+    if (item.accountId !in includedAccountIds) return ForecastExclusionReason.OUTSIDE_ACCOUNT_SCOPE
     when (item.status) {
         ForecastItemStatus.LINKED_CONFIRMED -> return ForecastExclusionReason.ALREADY_LINKED_CONFIRMED
         ForecastItemStatus.CANCELLED -> return ForecastExclusionReason.CANCELLED

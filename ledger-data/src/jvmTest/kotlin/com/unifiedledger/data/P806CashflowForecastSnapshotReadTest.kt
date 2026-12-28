@@ -11,11 +11,13 @@ import com.unifiedledger.application.ForecastExclusionReason
 import com.unifiedledger.application.ForecastHorizon
 import com.unifiedledger.application.ForecastItemKind
 import com.unifiedledger.application.ForecastItemStatus
+import com.unifiedledger.application.ForecastProjectionResult
 import com.unifiedledger.application.LedgerClock
 import com.unifiedledger.application.P806CashflowForecastQuery
 import com.unifiedledger.application.P806CashflowForecastRequest
 import com.unifiedledger.application.P806CashflowForecastSnapshot
 import com.unifiedledger.application.P806CashflowForecastView
+import com.unifiedledger.application.P806SnapshotFailure
 import com.unifiedledger.application.P806SnapshotResult
 import com.unifiedledger.data.db.LedgerDatabase
 import com.unifiedledger.domain.AccountId
@@ -102,6 +104,7 @@ class P806CashflowForecastSnapshotReadTest {
             val fixed = snapshot.occurrences.first { it.occurrenceKey == "occ-fixed" }
             assertEquals(ForecastItemStatus.OPEN, fixed.status)
             assertEquals(ForecastItemKind.FIXED_EXPENSE, fixed.kind)
+            assertEquals(cash.value, fixed.accountId)
             assertEquals(300L, fixed.amountMinor)
             assertEquals("CNY", fixed.currencyCode)
             assertEquals("Rent", fixed.label)
@@ -210,6 +213,7 @@ class P806CashflowForecastSnapshotReadTest {
             val settled = snapshot.occurrences.first { it.occurrenceKey == "occ-fixed" }
             assertEquals(ForecastItemStatus.LINKED_CONFIRMED, settled.status)
             assertEquals("tx-settle", settled.linkedTransactionId)
+            assertEquals(cash.value, settled.accountId)
 
             val query = P806CashflowForecastQuery(adapter, ledgerId, authority(), fixedClock(asOf))
             val ready =
@@ -226,10 +230,198 @@ class P806CashflowForecastSnapshotReadTest {
         }
     }
 
-    private fun authority(): CatalogAuthority {
+    private fun authority(target: LedgerId = ledgerId): CatalogAuthority {
         val catalog = (LedgerCatalog.create(accounts = emptyList(), categories = emptyList()) as DomainResult.Success).value
-        return CatalogAuthority(ledgerId, catalog, 7L)
+        return CatalogAuthority(target, catalog, 7L)
     }
+
+    @Test
+    fun realSnapshotAttributesOccurrencesToPinnedPaymentAccountsAndScopesTheProjection() {
+        withDatabase { driver, database ->
+            seedAccountScopeFixture(driver)
+            val adapter = SqlDelightLedgerCurrentStateReadAdapter(database)
+            driver.resetForecastCounters()
+
+            val snapshot = readSnapshot(adapter, ledgerId)
+            assertEquals(1, driver.newTransactions)
+            assertEquals(4, driver.forecastQueries.size)
+            assertTrue(driver.forecastQueriesOutsideTransaction.isEmpty())
+            assertEquals("asset-b", snapshot.occurrences.first { it.occurrenceKey == "occ-b-open" }.accountId)
+            assertEquals("asset-b", snapshot.occurrences.first { it.occurrenceKey == "occ-b-overdue" }.accountId)
+            assertEquals("asset-a", snapshot.occurrences.first { it.occurrenceKey == "occ-a-far" }.accountId)
+            assertEquals("asset-usd", snapshot.occurrences.first { it.occurrenceKey == "occ-usd" }.accountId)
+
+            val query = P806CashflowForecastQuery(adapter, ledgerId, authority(), fixedClock(asOf))
+            val aOnly = ready(query.query(cny, ForecastHorizon.DAYS_30, setOf(AccountId("asset-a"))))
+            assertEquals(1_000L, aOnly.startingBalanceMinor)
+            assertEquals(1_000L, aOnly.endConservativeMinor)
+            assertEquals(1_000L, aOnly.endExpectedMinor)
+            assertEquals(listOf("asset-a"), aOnly.includedAccountIds)
+            assertTrue(aOnly.includedItems.isEmpty())
+            assertTrue(aOnly.pendingReviewItems.isEmpty())
+            val aReasons = aOnly.excludedItems.associate { item -> item.occurrenceKey to item.exclusionReason }
+            assertEquals(ForecastExclusionReason.OUTSIDE_ACCOUNT_SCOPE, aReasons["occ-b-open"])
+            assertEquals(ForecastExclusionReason.OUTSIDE_ACCOUNT_SCOPE, aReasons["occ-b-overdue"])
+            assertEquals(ForecastExclusionReason.OUTSIDE_ACCOUNT_SCOPE, aReasons["occ-usd"])
+            assertEquals(ForecastExclusionReason.OUTSIDE_HORIZON, aReasons["occ-a-far"])
+
+            val bOnly = ready(query.query(cny, ForecastHorizon.DAYS_30, setOf(AccountId("asset-b"))))
+            assertEquals(500L, bOnly.startingBalanceMinor)
+            assertEquals(200L, bOnly.endConservativeMinor)
+            assertEquals(200L, bOnly.endExpectedMinor)
+            assertEquals(listOf("asset-b"), bOnly.includedAccountIds)
+            assertEquals(listOf("occ-b-open"), bOnly.includedItems.map { it.occurrenceKey })
+            assertEquals(listOf("occ-b-overdue"), bOnly.pendingReviewItems.map { it.occurrenceKey })
+
+            val all30 = ready(query.query(cny, ForecastHorizon.DAYS_30))
+            assertEquals(1_500L, all30.startingBalanceMinor)
+            assertEquals(1_200L, all30.endConservativeMinor)
+            assertEquals(1_200L, all30.endExpectedMinor)
+            assertEquals(listOf("asset-a", "asset-b"), all30.includedAccountIds)
+            assertEquals(listOf("occ-b-open"), all30.includedItems.map { it.occurrenceKey })
+            assertEquals(listOf("occ-b-overdue"), all30.pendingReviewItems.map { it.occurrenceKey })
+            val allReasons = all30.excludedItems.associate { item -> item.occurrenceKey to item.exclusionReason }
+            assertEquals(ForecastExclusionReason.OUTSIDE_ACCOUNT_SCOPE, allReasons["occ-usd"])
+            assertEquals(ForecastExclusionReason.OUTSIDE_HORIZON, allReasons["occ-a-far"])
+
+            val all90 = ready(query.query(cny, ForecastHorizon.DAYS_90))
+            assertEquals(1_150L, all90.endConservativeMinor)
+            assertEquals(listOf("occ-b-open", "occ-a-far"), all90.includedItems.map { it.occurrenceKey })
+
+            val usdOnly = ready(query.query(usd, ForecastHorizon.DAYS_30))
+            assertEquals(500L, usdOnly.startingBalanceMinor)
+            assertEquals(300L, usdOnly.endConservativeMinor)
+            assertEquals(listOf("asset-usd"), usdOnly.includedAccountIds)
+            assertEquals(listOf("occ-usd"), usdOnly.includedItems.map { it.occurrenceKey })
+            assertTrue(usdOnly.pendingReviewItems.isEmpty())
+            assertEquals(
+                ForecastExclusionReason.OUTSIDE_ACCOUNT_SCOPE,
+                usdOnly.excludedItems.first { it.occurrenceKey == "occ-b-open" }.exclusionReason,
+            )
+        }
+    }
+
+    @Test
+    fun multiCurrencyAndCrossLedgerOccurrencesStayOutOfTheLedgerForecast() {
+        withDatabase { driver, database ->
+            seedAccountScopeFixture(driver)
+            val otherLedger = "ledger-b15-other"
+            exec(driver, "INSERT INTO catalog_version (ledger_id, version) VALUES ('$otherLedger', 7)")
+            insertAccount(driver, "asset-other", "Other ledger asset", "ASSET", "CNY", 2L, active = 1, ledger = otherLedger)
+            insertCategory(driver, "cat-other", "EXPENSE", ledger = otherLedger)
+            insertPlan(driver, "plan-other", "Other plan", 400L, "CNY", "cat-other", "asset-other", ledger = otherLedger)
+            insertOccurrence(driver, "plan-other", "occ-other", "2026-11-20", "UPCOMING", ledger = otherLedger)
+
+            val adapter = SqlDelightLedgerCurrentStateReadAdapter(database)
+            val snapshot = readSnapshot(adapter, ledgerId)
+            assertTrue(snapshot.occurrences.none { it.occurrenceKey == "occ-other" })
+            assertTrue(snapshot.accountBalances.none { it.accountId == "asset-other" })
+            assertEquals("asset-usd", snapshot.occurrences.first { it.occurrenceKey == "occ-usd" }.accountId)
+
+            val query = P806CashflowForecastQuery(adapter, ledgerId, authority(), fixedClock(asOf))
+            val cnyReady = ready(query.query(cny, ForecastHorizon.DAYS_30))
+            assertEquals(1_500L, cnyReady.startingBalanceMinor)
+            assertEquals(1_200L, cnyReady.endConservativeMinor)
+            assertEquals(listOf("asset-a", "asset-b"), cnyReady.includedAccountIds)
+            assertEquals(
+                ForecastExclusionReason.OUTSIDE_ACCOUNT_SCOPE,
+                cnyReady.excludedItems.first { it.occurrenceKey == "occ-usd" }.exclusionReason,
+            )
+
+            val other = LedgerId(otherLedger)
+            val otherQuery = P806CashflowForecastQuery(adapter, other, authority(other), fixedClock(asOf))
+            val otherReady = ready(otherQuery.query(cny, ForecastHorizon.DAYS_30))
+            assertEquals(0L, otherReady.startingBalanceMinor)
+            assertEquals(-400L, otherReady.endConservativeMinor)
+            assertEquals(listOf("asset-other"), otherReady.includedAccountIds)
+            assertEquals(listOf("occ-other"), otherReady.includedItems.map { it.occurrenceKey })
+            assertEquals("asset-other", otherReady.includedItems.single().accountId)
+        }
+    }
+
+    @Test
+    fun planPaymentAccountEditAttributesOpenOccurrencesToTheCurrentRevisionAccount() {
+        withDatabase { driver, database ->
+            seedAccountScopeFixture(driver)
+            val ledger = ledgerId.value
+            exec(
+                driver,
+                "INSERT INTO recurring_bill_plan_revision(ledger_id, plan_id, revision, cadence, anchor_date, " +
+                    "amount_kind, fixed_amount_minor, currency_code, currency_precision, handling_mode, " +
+                    "auto_post_authorized, paused, effective_from, effective_until, payment_account_id, " +
+                    "category_id, note, created_at) SELECT ledger_id, plan_id, 2, cadence, anchor_date, " +
+                    "amount_kind, fixed_amount_minor, currency_code, currency_precision, handling_mode, " +
+                    "auto_post_authorized, paused, effective_from, effective_until, 'asset-a', category_id, " +
+                    "note, created_at FROM recurring_bill_plan_revision WHERE ledger_id = '$ledger' " +
+                    "AND plan_id = 'plan-b-open' AND revision = 1",
+            )
+            exec(
+                driver,
+                "UPDATE recurring_bill_plan SET current_revision = 2 WHERE ledger_id = '$ledger' " +
+                    "AND plan_id = 'plan-b-open'",
+            )
+            val adapter = SqlDelightLedgerCurrentStateReadAdapter(database)
+            val snapshot = readSnapshot(adapter, ledgerId)
+            assertEquals("asset-a", snapshot.occurrences.first { it.occurrenceKey == "occ-b-open" }.accountId)
+            val query = P806CashflowForecastQuery(adapter, ledgerId, authority(), fixedClock(asOf))
+            val aOnly = ready(query.query(cny, ForecastHorizon.DAYS_30, setOf(AccountId("asset-a"))))
+            assertEquals(700L, aOnly.endConservativeMinor)
+            assertTrue(aOnly.includedItems.any { item -> item.occurrenceKey == "occ-b-open" })
+        }
+    }
+
+    @Test
+    fun blankPaymentAccountAttributionFailsClosedAsInvalidState() {
+        withDatabase { driver, database ->
+            seedAccountScopeFixture(driver)
+            exec(
+                driver,
+                "UPDATE recurring_bill_plan_revision SET payment_account_id = '' " +
+                    "WHERE ledger_id = '${ledgerId.value}' AND plan_id = 'plan-b-open' AND revision = 1",
+            )
+            val adapter = SqlDelightLedgerCurrentStateReadAdapter(database)
+            val snapshotResult =
+                adapter.readCashflowForecastSnapshot(
+                    P806CashflowForecastRequest(
+                        ledgerId = ledgerId,
+                        currencyCode = cny,
+                        selectedAccountIds = emptySet(),
+                        asOfDate = kotlinx.datetime.LocalDate(2026, 11, 18),
+                        horizon = ForecastHorizon.DAYS_30,
+                        expectedCatalogVersion = 7L,
+                    ),
+                )
+            assertEquals(
+                P806SnapshotFailure.InvalidState,
+                assertIs<P806SnapshotResult.Failed>(snapshotResult).failure,
+            )
+            val query = P806CashflowForecastQuery(adapter, ledgerId, authority(), fixedClock(asOf))
+            assertEquals(
+                P806SnapshotFailure.InvalidState,
+                assertIs<P806SnapshotResult.Failed>(query.query(cny, ForecastHorizon.DAYS_30)).failure,
+            )
+        }
+    }
+
+    private fun readSnapshot(
+        adapter: SqlDelightLedgerCurrentStateReadAdapter,
+        target: LedgerId,
+        currency: CurrencyUnit = cny,
+    ): P806CashflowForecastSnapshot =
+        assertIs<P806SnapshotResult.Success<P806CashflowForecastSnapshot>>(
+            adapter.readCashflowForecastSnapshot(
+                P806CashflowForecastRequest(
+                    ledgerId = target,
+                    currencyCode = currency,
+                    selectedAccountIds = emptySet(),
+                    asOfDate = kotlinx.datetime.LocalDate(2026, 11, 18),
+                    horizon = ForecastHorizon.DAYS_30,
+                    expectedCatalogVersion = 7L,
+                ),
+            ),
+        ).snapshot
+
+    private fun ready(result: P806SnapshotResult<P806CashflowForecastView>): ForecastProjectionResult.Ready = assertIs<P806SnapshotResult.Success<P806CashflowForecastView>>(result).snapshot.results.single()
 
     private fun fixedClock(value: String): LedgerClock =
         object : LedgerClock {
@@ -331,11 +523,12 @@ class P806CashflowForecastSnapshotReadTest {
         currencyCode: String,
         precision: Long,
         active: Int,
+        ledger: String = ledgerId.value,
     ) {
         exec(
             driver,
             "INSERT INTO catalog_account(ledger_id, account_id, name, kind, currency_code, currency_precision, owned_by_user, real_account, system_role, hidden, active) " +
-                "VALUES ('${ledgerId.value}', '$accountId', '$name', '$kind', '$currencyCode', $precision, 1, 1, NULL, 0, $active)",
+                "VALUES ('$ledger', '$accountId', '$name', '$kind', '$currencyCode', $precision, 1, 1, NULL, 0, $active)",
         )
     }
 
@@ -343,11 +536,12 @@ class P806CashflowForecastSnapshotReadTest {
         driver: SqlDriver,
         categoryId: String,
         kind: String,
+        ledger: String = ledgerId.value,
     ) {
         exec(
             driver,
             "INSERT INTO catalog_category(ledger_id, category_id, kind, parent_id, posting_account_id, active) " +
-                "VALUES ('${ledgerId.value}', '$categoryId', '$kind', NULL, NULL, 1)",
+                "VALUES ('$ledger', '$categoryId', '$kind', NULL, NULL, 1)",
         )
     }
 
@@ -388,8 +582,8 @@ class P806CashflowForecastSnapshotReadTest {
         currencyCode: String,
         categoryId: String,
         paymentAccountId: String,
+        ledger: String = ledgerId.value,
     ) {
-        val ledger = ledgerId.value
         exec(
             driver,
             "INSERT INTO recurring_bill_plan(ledger_id, plan_id, name, current_revision, created_at, updated_at) " +
@@ -408,12 +602,65 @@ class P806CashflowForecastSnapshotReadTest {
         occurrenceKey: String,
         scheduledDate: String,
         stage: String,
+        ledger: String = ledgerId.value,
     ) {
         exec(
             driver,
             "INSERT INTO recurring_bill_occurrence(ledger_id, plan_id, occurrence_key, scheduled_date, plan_revision, stage, auto_post_eligible, is_overdue_no_backfill, created_at, updated_at) " +
-                "VALUES ('${ledgerId.value}', '$planId', '$occurrenceKey', '$scheduledDate', 1, '$stage', 0, 0, '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z')",
+                "VALUES ('$ledger', '$planId', '$occurrenceKey', '$scheduledDate', 1, '$stage', 0, 0, '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z')",
         )
+    }
+
+    private fun seedAccountScopeFixture(driver: SqlDriver) {
+        val ledger = ledgerId.value
+        exec(driver, "INSERT INTO catalog_version (ledger_id, version) VALUES ('$ledger', 7)")
+        insertAccount(driver, "asset-a", "Account A", "ASSET", "CNY", 2L, active = 1)
+        insertAccount(driver, "asset-b", "Account B", "ASSET", "CNY", 2L, active = 1)
+        insertAccount(driver, "asset-usd", "USD cash", "ASSET", "USD", 2L, active = 1)
+        insertAccount(driver, "income-cny", "Income CNY", "INCOME", "CNY", 2L, active = 1)
+        insertAccount(driver, "income-usd", "Income USD", "INCOME", "USD", 2L, active = 1)
+        insertAccount(driver, "expense-rent", "Rent expense", "EXPENSE", "CNY", 2L, active = 1)
+        insertCategory(driver, "cat-rent", "EXPENSE")
+        insertCategory(driver, "cat-salary", "INCOME")
+
+        insertTransaction(
+            driver,
+            id = "tx-open-a-b",
+            kind = "INCOME",
+            statisticsAt = "2026-11-01T00:00:00Z",
+            occurredAt = "2026-11-01T00:00:00Z",
+            postings =
+                listOf(
+                    AccountId("asset-a") to 1_000L,
+                    AccountId("asset-b") to 500L,
+                    AccountId("income-cny") to -1_500L,
+                ),
+            currencyCode = "CNY",
+            currencyPrecision = 2L,
+        )
+        insertTransaction(
+            driver,
+            id = "tx-open-usd",
+            kind = "INCOME",
+            statisticsAt = "2026-11-01T00:00:00Z",
+            occurredAt = "2026-11-01T00:00:00Z",
+            postings =
+                listOf(
+                    AccountId("asset-usd") to 500L,
+                    AccountId("income-usd") to -500L,
+                ),
+            currencyCode = "USD",
+            currencyPrecision = 2L,
+        )
+
+        insertPlan(driver, "plan-b-open", "B rent", 300L, "CNY", "cat-rent", "asset-b")
+        insertPlan(driver, "plan-b-overdue", "B overdue", 80L, "CNY", "cat-rent", "asset-b")
+        insertPlan(driver, "plan-a-far", "A far", 50L, "CNY", "cat-rent", "asset-a")
+        insertPlan(driver, "plan-usd", "USD bill", 200L, "USD", "cat-rent", "asset-usd")
+        insertOccurrence(driver, "plan-b-open", "occ-b-open", "2026-11-20", "UPCOMING")
+        insertOccurrence(driver, "plan-b-overdue", "occ-b-overdue", "2026-11-10", "OVERDUE_PENDING_REVIEW")
+        insertOccurrence(driver, "plan-a-far", "occ-a-far", "2027-01-20", "UPCOMING")
+        insertOccurrence(driver, "plan-usd", "occ-usd", "2026-11-20", "UPCOMING")
     }
 
     private fun exec(

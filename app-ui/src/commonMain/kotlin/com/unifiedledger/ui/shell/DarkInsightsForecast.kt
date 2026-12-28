@@ -105,6 +105,7 @@ private fun forecastSourceExclusionReason(
                 included.occurrenceKey == item.occurrenceKey && included.date == item.date
             }
         if (included) return null
+        if (item.accountId !in result.includedAccountIds) return ForecastExclusionReason.OUTSIDE_ACCOUNT_SCOPE
     }
     return when (item.status) {
         ForecastItemStatus.LINKED_CONFIRMED -> ForecastExclusionReason.ALREADY_LINKED_CONFIRMED

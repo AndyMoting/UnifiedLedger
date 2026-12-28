@@ -448,7 +448,14 @@ private fun p806CashflowForecastSnapshotIsValid(snapshot: P806CashflowForecastSn
     }
     val occurrenceKeys = HashSet<String>()
     for (item in snapshot.occurrences) {
-        if (item.occurrenceKey.isBlank() || item.planId.isBlank() || item.currencyCode.isBlank()) return false
+        if (
+            item.occurrenceKey.isBlank() ||
+            item.planId.isBlank() ||
+            item.accountId.isBlank() ||
+            item.currencyCode.isBlank()
+        ) {
+            return false
+        }
         if (item.amountMinor <= 0L) return false
         if (!occurrenceKeys.add(item.occurrenceKey)) return false
     }
