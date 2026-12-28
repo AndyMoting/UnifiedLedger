@@ -17,7 +17,7 @@ class B12QuickEntryTemplatesMigrationV43ToV44Test : MigrationTestSupport() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         try {
             LedgerDatabase.Schema.create(driver)
-            assertEquals(44L, LedgerDatabase.Schema.version)
+            assertEquals(45L, LedgerDatabase.Schema.version)
             assertEquals(
                 listOf(
                     "ledger_id",

@@ -657,6 +657,53 @@ CREATE INDEX transaction_annotation_revision_by_merchant ON transaction_annotati
 CREATE TRIGGER transaction_annotation_revision_guard_update BEFORE UPDATE ON transaction_annotation_revision BEGIN SELECT RAISE(ABORT, 'cannot update annotation revision'); END;
 CREATE TRIGGER transaction_annotation_revision_guard_delete BEFORE DELETE ON transaction_annotation_revision BEGIN SELECT RAISE(ABORT, 'cannot delete annotation revision'); END;
 
+-- B13 original-currency annotation metadata, v44 -> v45. Pure additive 1:0..1 child of one
+-- immutable annotation revision (mirrors OriginalAmountInfo). No derived rate is stored: the
+-- derived reference rate is always computed at read time. The manual-create replay side table
+-- stores the canonical original-amount encoding keyed by request identity so the four
+-- manual_*_request replay matchers stay byte-identical for pre-B13 requests.
+CREATE TABLE transaction_annotation_original_amount (
+  ledger_id TEXT NOT NULL,
+  transaction_id TEXT NOT NULL,
+  annotation_revision INTEGER NOT NULL CHECK (annotation_revision > 0),
+  original_amount_minor INTEGER NOT NULL CHECK (original_amount_minor > 0),
+  original_currency_code TEXT NOT NULL CHECK (length(trim(original_currency_code)) > 0),
+  original_currency_precision INTEGER NOT NULL CHECK (original_currency_precision >= 0),
+  source_reported_settlement_minor INTEGER,
+  source_reported_settlement_currency_code TEXT,
+  source_reported_settlement_currency_precision INTEGER,
+  channel TEXT,
+  quoted_rate_numerator TEXT,
+  quoted_rate_denominator TEXT,
+  quoted_rate_direction TEXT,
+  original_amount_source TEXT NOT NULL CHECK (original_amount_source IN ('USER_ENTERED','IMPORT_RECEIPT','CHANNEL_STATEMENT','OTHER')),
+  note TEXT,
+  reference_id TEXT,
+  PRIMARY KEY (ledger_id, transaction_id, annotation_revision),
+  CHECK (
+    (source_reported_settlement_minor IS NULL AND source_reported_settlement_currency_code IS NULL AND source_reported_settlement_currency_precision IS NULL)
+    OR (source_reported_settlement_minor IS NOT NULL AND source_reported_settlement_currency_code IS NOT NULL AND source_reported_settlement_currency_precision IS NOT NULL
+        AND source_reported_settlement_minor > 0 AND length(trim(source_reported_settlement_currency_code)) > 0 AND source_reported_settlement_currency_precision >= 0)
+  ),
+  CHECK (
+    (quoted_rate_numerator IS NULL AND quoted_rate_denominator IS NULL AND quoted_rate_direction IS NULL)
+    OR (quoted_rate_numerator IS NOT NULL AND quoted_rate_denominator IS NOT NULL AND quoted_rate_direction IS NOT NULL
+        AND length(trim(quoted_rate_numerator)) > 0 AND length(trim(quoted_rate_denominator)) > 0 AND length(trim(quoted_rate_direction)) > 0)
+  ),
+  FOREIGN KEY (ledger_id, transaction_id, annotation_revision)
+    REFERENCES transaction_annotation_revision(ledger_id, transaction_id, annotation_revision) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE TRIGGER transaction_annotation_original_amount_guard_update BEFORE UPDATE ON transaction_annotation_original_amount BEGIN SELECT RAISE(ABORT, 'cannot update annotation original amount'); END;
+CREATE TRIGGER transaction_annotation_original_amount_guard_delete BEFORE DELETE ON transaction_annotation_original_amount BEGIN SELECT RAISE(ABORT, 'cannot delete annotation original amount'); END;
+
+CREATE TABLE manual_create_request_original_amount (
+  ledger_id TEXT NOT NULL,
+  request_kind TEXT NOT NULL CHECK (request_kind IN ('EXPENSE','INCOME','TRANSFER','LENDING')),
+  request_id TEXT NOT NULL,
+  original_amount_canonical TEXT NOT NULL CHECK (length(trim(original_amount_canonical)) > 0),
+  PRIMARY KEY (ledger_id, request_kind, request_id)
+);
+
 CREATE TABLE transaction_annotation_tag (
   ledger_id TEXT NOT NULL,
   transaction_id TEXT NOT NULL,
@@ -11380,6 +11427,7 @@ SELECT
   request.note,
   request.annotation_tag_ids,
   request.annotation_merchant_id,
+  request_original_amount.original_amount_canonical,
   receipt.confirmation_id,
   receipt.transaction_id,
   current_version.current_version_id
@@ -11390,6 +11438,10 @@ JOIN confirmed_expense_receipt AS receipt
 JOIN ledger_transaction_current_version AS current_version
   ON current_version.ledger_id = receipt.ledger_id
  AND current_version.transaction_id = receipt.transaction_id
+LEFT JOIN manual_create_request_original_amount AS request_original_amount
+  ON request_original_amount.ledger_id = request.ledger_id
+ AND request_original_amount.request_kind = 'EXPENSE'
+ AND request_original_amount.request_id = request.request_id
 WHERE request.ledger_id = ?
   AND request.request_id = ?;
 
@@ -11406,6 +11458,7 @@ SELECT
   request.note,
   request.annotation_tag_ids,
   request.annotation_merchant_id,
+  request_original_amount.original_amount_canonical,
   receipt.confirmation_id,
   receipt.transaction_id,
   current_version.current_version_id
@@ -11416,6 +11469,10 @@ JOIN manual_expense_request AS request
 JOIN ledger_transaction_current_version AS current_version
   ON current_version.ledger_id = receipt.ledger_id
  AND current_version.transaction_id = receipt.transaction_id
+LEFT JOIN manual_create_request_original_amount AS request_original_amount
+  ON request_original_amount.ledger_id = request.ledger_id
+ AND request_original_amount.request_kind = 'EXPENSE'
+ AND request_original_amount.request_id = request.request_id
 WHERE receipt.ledger_id = ?
   AND receipt.confirmation_id = ?
   AND receipt.transaction_id = ?;
@@ -11434,6 +11491,7 @@ SELECT
   request.note,
   request.annotation_tag_ids,
   request.annotation_merchant_id,
+  request_original_amount.original_amount_canonical,
   receipt.confirmation_id,
   receipt.transaction_id,
   current_version.current_version_id
@@ -11444,6 +11502,10 @@ JOIN confirmed_income_receipt AS receipt
 JOIN ledger_transaction_current_version AS current_version
   ON current_version.ledger_id = receipt.ledger_id
  AND current_version.transaction_id = receipt.transaction_id
+LEFT JOIN manual_create_request_original_amount AS request_original_amount
+  ON request_original_amount.ledger_id = request.ledger_id
+ AND request_original_amount.request_kind = 'INCOME'
+ AND request_original_amount.request_id = request.request_id
 WHERE request.ledger_id = ?
   AND request.request_id = ?;
 
@@ -11460,6 +11522,7 @@ SELECT
   request.note,
   request.annotation_tag_ids,
   request.annotation_merchant_id,
+  request_original_amount.original_amount_canonical,
   receipt.confirmation_id,
   receipt.transaction_id,
   current_version.current_version_id
@@ -11470,6 +11533,10 @@ JOIN manual_income_request AS request
 JOIN ledger_transaction_current_version AS current_version
   ON current_version.ledger_id = receipt.ledger_id
  AND current_version.transaction_id = receipt.transaction_id
+LEFT JOIN manual_create_request_original_amount AS request_original_amount
+  ON request_original_amount.ledger_id = request.ledger_id
+ AND request_original_amount.request_kind = 'INCOME'
+ AND request_original_amount.request_id = request.request_id
 WHERE receipt.ledger_id = ?
   AND receipt.confirmation_id = ?
   AND receipt.transaction_id = ?;
@@ -11490,6 +11557,7 @@ SELECT
   request.note,
   request.annotation_tag_ids,
   request.annotation_merchant_id,
+  request_original_amount.original_amount_canonical,
   receipt.confirmation_id,
   receipt.transaction_id,
   current_version.current_version_id
@@ -11500,6 +11568,10 @@ JOIN confirmed_transfer_receipt AS receipt
 JOIN ledger_transaction_current_version AS current_version
   ON current_version.ledger_id = receipt.ledger_id
  AND current_version.transaction_id = receipt.transaction_id
+LEFT JOIN manual_create_request_original_amount AS request_original_amount
+  ON request_original_amount.ledger_id = request.ledger_id
+ AND request_original_amount.request_kind = 'TRANSFER'
+ AND request_original_amount.request_id = request.request_id
 WHERE request.ledger_id = ?
   AND request.request_id = ?;
 
@@ -11518,6 +11590,7 @@ SELECT
   request.note,
   request.annotation_tag_ids,
   request.annotation_merchant_id,
+  request_original_amount.original_amount_canonical,
   receipt.confirmation_id,
   receipt.transaction_id,
   current_version.current_version_id
@@ -11528,6 +11601,10 @@ JOIN manual_transfer_request AS request
 JOIN ledger_transaction_current_version AS current_version
   ON current_version.ledger_id = receipt.ledger_id
  AND current_version.transaction_id = receipt.transaction_id
+LEFT JOIN manual_create_request_original_amount AS request_original_amount
+  ON request_original_amount.ledger_id = request.ledger_id
+ AND request_original_amount.request_kind = 'TRANSFER'
+ AND request_original_amount.request_id = request.request_id
 WHERE receipt.ledger_id = ?
   AND receipt.confirmation_id = ?
   AND receipt.transaction_id = ?;
@@ -11584,6 +11661,7 @@ SELECT
   request.note,
   request.annotation_tag_ids,
   request.annotation_merchant_id,
+  request_original_amount.original_amount_canonical,
   receipt.confirmation_id,
   receipt.transaction_id,
   current_version.current_version_id
@@ -11594,6 +11672,10 @@ JOIN confirmed_lending_receipt AS receipt
 JOIN ledger_transaction_current_version AS current_version
   ON current_version.ledger_id = receipt.ledger_id
  AND current_version.transaction_id = receipt.transaction_id
+LEFT JOIN manual_create_request_original_amount AS request_original_amount
+  ON request_original_amount.ledger_id = request.ledger_id
+ AND request_original_amount.request_kind = 'LENDING'
+ AND request_original_amount.request_id = request.request_id
 WHERE request.ledger_id = ?
   AND request.request_id = ?;
 
@@ -11615,6 +11697,7 @@ SELECT
   request.note,
   request.annotation_tag_ids,
   request.annotation_merchant_id,
+  request_original_amount.original_amount_canonical,
   receipt.confirmation_id,
   receipt.transaction_id,
   current_version.current_version_id
@@ -11625,6 +11708,10 @@ JOIN manual_lending_request AS request
 JOIN ledger_transaction_current_version AS current_version
   ON current_version.ledger_id = receipt.ledger_id
  AND current_version.transaction_id = receipt.transaction_id
+LEFT JOIN manual_create_request_original_amount AS request_original_amount
+  ON request_original_amount.ledger_id = request.ledger_id
+ AND request_original_amount.request_kind = 'LENDING'
+ AND request_original_amount.request_id = request.request_id
 WHERE receipt.ledger_id = ?
   AND receipt.confirmation_id = ?
   AND receipt.transaction_id = ?;
@@ -13024,6 +13111,61 @@ SELECT count(*) FROM transaction_annotation_command_request WHERE ledger_id = ?;
 
 countTransactionAnnotationCommandReceipts:
 SELECT count(*) FROM transaction_annotation_command_receipt WHERE ledger_id = ?;
+
+selectTransactionAnnotationOriginalAmount:
+SELECT
+  original_amount_minor,
+  original_currency_code,
+  original_currency_precision,
+  source_reported_settlement_minor,
+  source_reported_settlement_currency_code,
+  source_reported_settlement_currency_precision,
+  channel,
+  quoted_rate_numerator,
+  quoted_rate_denominator,
+  quoted_rate_direction,
+  original_amount_source,
+  note,
+  reference_id
+FROM transaction_annotation_original_amount
+WHERE ledger_id = ? AND transaction_id = ? AND annotation_revision = ?;
+
+insertTransactionAnnotationOriginalAmount:
+INSERT INTO transaction_annotation_original_amount(
+  ledger_id, transaction_id, annotation_revision,
+  original_amount_minor, original_currency_code, original_currency_precision,
+  source_reported_settlement_minor, source_reported_settlement_currency_code, source_reported_settlement_currency_precision,
+  channel, quoted_rate_numerator, quoted_rate_denominator, quoted_rate_direction,
+  original_amount_source, note, reference_id
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+transactionAnnotationOriginalAmountHistoryForTransaction:
+SELECT
+  annotation_revision,
+  original_amount_minor,
+  original_currency_code,
+  original_currency_precision,
+  source_reported_settlement_minor,
+  source_reported_settlement_currency_code,
+  source_reported_settlement_currency_precision,
+  channel,
+  quoted_rate_numerator,
+  quoted_rate_denominator,
+  quoted_rate_direction,
+  original_amount_source,
+  note,
+  reference_id
+FROM transaction_annotation_original_amount
+WHERE ledger_id = ? AND transaction_id = ?
+ORDER BY annotation_revision;
+
+insertManualCreateRequestOriginalAmount:
+INSERT INTO manual_create_request_original_amount(ledger_id, request_kind, request_id, original_amount_canonical)
+VALUES (?, ?, ?, ?);
+
+selectManualCreateRequestOriginalAmount:
+SELECT original_amount_canonical FROM manual_create_request_original_amount
+WHERE ledger_id = ? AND request_kind = ? AND request_id = ?;
 
 -- P7-08 08.C (spec docs/specs/archive/2026-09-30-p7-08-tag-merchant-design.md sections 5.2/5.3; open item 3)
 -- the bounded tag/merchant filter read. ONE statement computes BOTH spec steps: the tag/merchant

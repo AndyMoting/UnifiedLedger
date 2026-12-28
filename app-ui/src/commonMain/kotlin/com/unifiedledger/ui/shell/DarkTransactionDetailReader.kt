@@ -83,6 +83,32 @@ internal fun loadTransactionDetailInLease(
                 historyResult
                     ?.let(::transactionVersionHistoryFailureText)
                     ?.takeIf { it.isNotEmpty() }
+            val annotationSnapshot =
+                try {
+                    facade.transactionAnnotationSnapshot(transactionId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+            var annotationHistory: List<com.unifiedledger.application.TransactionAnnotationHistoryEntry>? = null
+            var annotationHistoryError: String? = null
+            try {
+                annotationHistory = facade.transactionAnnotationHistory(transactionId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                annotationHistoryError = DARK_ORIGINAL_AMOUNT_HISTORY_FAILED
+            }
+            val postedSettlementAmount =
+                darkPostedSettlementAmount(
+                    detail.legs.map { leg ->
+                        DarkDetailLeg(accountName = leg.accountName, categoryName = leg.categoryName, amount = leg.amount)
+                    },
+                )
+            val originalAmountInfo = annotationSnapshot?.originalAmountInfo
+            val originalAmountSummary =
+                originalAmountInfo?.let { darkOriginalAmountSummary(it, postedSettlementAmount) }
             DarkTransactionDetailResult.Loaded(
                 darkTransactionDetailData(
                     detail = detail,
@@ -93,6 +119,10 @@ internal fun loadTransactionDetailInLease(
                     editAccountOptions = editAccountOptions,
                     versionHistory = versionHistory,
                     versionHistoryError = versionHistoryError,
+                    originalAmountInfo = originalAmountInfo,
+                    originalAmountSummary = originalAmountSummary,
+                    originalAmountHistory = darkOriginalAmountHistoryItems(annotationHistory),
+                    originalAmountHistoryError = annotationHistoryError,
                 ),
             )
         }

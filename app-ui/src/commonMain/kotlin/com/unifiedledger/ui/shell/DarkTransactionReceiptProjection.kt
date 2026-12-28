@@ -173,6 +173,29 @@ internal fun darkDetailReceipt(
         } else {
             DarkDetailReceiptLine(label = "版本历史", value = "共 ${detail.versionHistory.size} 个版本")
         }
+    val originalAmountLines =
+        detail.originalAmountInfo
+            ?.let { info ->
+                val display =
+                    darkOriginalAmountDisplay(
+                        info = info,
+                        postedSettlementAmount = darkPostedSettlementAmount(detail.legs),
+                        masked = masked,
+                    )
+                buildList {
+                    add(DarkDetailReceiptLine(label = "原币金额", value = display.originalAmountText))
+                    add(DarkDetailReceiptLine(label = "原币来源", value = display.originalSourceLabel))
+                    add(DarkDetailReceiptLine(label = "结算状态", value = display.settlementStatusLabel))
+                    display.sourceReportedSettlementText?.let { add(DarkDetailReceiptLine(label = "来源结算金额", value = it)) }
+                    display.channelText?.let { add(DarkDetailReceiptLine(label = "渠道", value = it)) }
+                    display.rateLines.forEach { line ->
+                        add(DarkDetailReceiptLine(label = "原币汇率（${line.sourceLabel}）", value = line.directionText))
+                    }
+                    display.mismatchNotice?.let { add(DarkDetailReceiptLine(label = "汇率提示", value = it)) }
+                    display.noteText?.let { add(DarkDetailReceiptLine(label = "原币备注", value = it)) }
+                    display.referenceIdText?.let { add(DarkDetailReceiptLine(label = "凭证号", value = it)) }
+                }
+            }.orEmpty()
     val sections =
         listOf(
             DarkDetailReceiptSection(
@@ -204,7 +227,7 @@ internal fun darkDetailReceipt(
                         DarkDetailReceiptLine(label = "账户", value = accountText),
                         DarkDetailReceiptLine(label = "分类", value = categoryText),
                         DarkDetailReceiptLine(label = "备注", value = noteText),
-                    ),
+                    ) + originalAmountLines,
             ),
             DarkDetailReceiptSection(
                 kind = DarkDetailReceiptSectionKind.TAGS,

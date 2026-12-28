@@ -18,6 +18,7 @@ import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.encodeAnnotationMerchantId
 import com.unifiedledger.domain.encodeAnnotationTagIds
+import com.unifiedledger.domain.encodeOriginalAmountCanonical
 import kotlin.time.Instant
 
 /**
@@ -120,6 +121,8 @@ class SqlDelightConfirmedManualTransferCommitPort private constructor(
             tagIds = requestSnapshot.tagIds,
             merchantId = requestSnapshot.merchantId,
             createdAt = createdAt,
+            requestKind = ManualCreateRequestKind.TRANSFER,
+            originalAmountInfo = requestSnapshot.originalAmountInfo,
         )
     }
 
@@ -187,7 +190,13 @@ class SqlDelightConfirmedManualTransferCommitPort private constructor(
                         )
                     }.executeAsOneOrNull(),
             ) { "Committed request is missing its receipt" }
-        return if (stored.matches(snapshot)) {
+        val storedOriginalAmount =
+            database.storedManualCreateRequestOriginalAmount(
+                identity.ledgerId.value,
+                ManualCreateRequestKind.TRANSFER,
+                identity.requestId.value,
+            )
+        return if (stored.matches(snapshot, storedOriginalAmount)) {
             ConfirmedManualTransferResult.NoChange(stored.receipt)
         } else {
             ConfirmedManualTransferResult.RequestIdentityConflict(identity)
@@ -265,7 +274,10 @@ private data class StoredTransferCommit(
     val annotationMerchantId: String?,
     val receipt: ConfirmedTransferReceipt,
 ) {
-    fun matches(snapshot: ManualTransferRequestSnapshot): Boolean =
+    fun matches(
+        snapshot: ManualTransferRequestSnapshot,
+        storedOriginalAmountCanonical: String?,
+    ): Boolean =
         sourceAccountId == snapshot.sourceAccountId.value &&
             destinationAccountId == snapshot.destinationAccountId.value &&
             destinationCreditMinor == snapshot.destinationCredit.minorUnits &&
@@ -279,7 +291,8 @@ private data class StoredTransferCommit(
             note == snapshot.note &&
             confirmationMarker == EXPLICIT_MANUAL_SAVE_MARKER &&
             annotationTagIds == encodeAnnotationTagIds(snapshot.tagIds) &&
-            annotationMerchantId == encodeAnnotationMerchantId(snapshot.merchantId)
+            annotationMerchantId == encodeAnnotationMerchantId(snapshot.merchantId) &&
+            storedOriginalAmountCanonical == encodeOriginalAmountCanonical(snapshot.originalAmountInfo)
 }
 
 private const val EXPLICIT_MANUAL_SAVE_MARKER = "explicit_manual_save"

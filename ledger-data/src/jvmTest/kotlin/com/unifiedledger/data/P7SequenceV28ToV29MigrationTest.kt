@@ -19,7 +19,7 @@ import kotlin.test.assertTrue
 class P7SequenceV28ToV29MigrationTest {
     @Test
     fun versionTwentyNineIsCurrent() {
-        assertEquals(44L, LedgerDatabase.Schema.version)
+        assertEquals(45L, LedgerDatabase.Schema.version)
     }
 
     @Test

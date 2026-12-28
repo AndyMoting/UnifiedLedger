@@ -5,7 +5,11 @@ import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.Money
+import com.unifiedledger.domain.OriginalAmountInfo
+import com.unifiedledger.domain.OriginalAmountResult
+import com.unifiedledger.domain.OriginalAmountViolation
 import com.unifiedledger.domain.TagId
+import com.unifiedledger.domain.validateOriginalAmountInfo
 import kotlin.time.Instant
 
 data class ManualExpenseSaveInput(
@@ -21,6 +25,7 @@ data class ManualExpenseSaveInput(
     val tagIds: Set<TagId> = emptySet(),
     val merchantId: MerchantId? = null,
     val confirmation: ExplicitManualSave,
+    val originalAmountInfo: OriginalAmountInfo? = null,
 )
 
 enum class ManualExpenseInputField {
@@ -32,6 +37,10 @@ enum class ManualExpenseInputField {
 sealed interface ManualExpenseInputFailure {
     data class Missing(
         val field: ManualExpenseInputField,
+    ) : ManualExpenseInputFailure
+
+    data class InvalidOriginalAmount(
+        val violation: OriginalAmountViolation,
     ) : ManualExpenseInputFailure
 }
 
@@ -66,6 +75,16 @@ class ExecuteManualExpenseSave(
         if (failures.isNotEmpty()) {
             return ManualExpenseSaveResult.InvalidInput(failures.toSet())
         }
+        val originalAmountInfo = input.originalAmountInfo
+        if (originalAmountInfo != null) {
+            when (val validation = validateOriginalAmountInfo(originalAmountInfo)) {
+                is OriginalAmountResult.Failure ->
+                    return ManualExpenseSaveResult.InvalidInput(
+                        setOf(ManualExpenseInputFailure.InvalidOriginalAmount(validation.violation)),
+                    )
+                is OriginalAmountResult.Success -> Unit
+            }
+        }
 
         val confirmed =
             ExplicitlyConfirmedManualExpense(
@@ -80,6 +99,7 @@ class ExecuteManualExpenseSave(
                 merchantId = input.merchantId,
                 createdAt = input.createdAt,
                 confirmation = input.confirmation,
+                originalAmountInfo = originalAmountInfo,
             )
         return ManualExpenseSaveResult.Executed(executeConfirmed.execute(confirmed))
     }

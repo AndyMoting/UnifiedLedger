@@ -242,6 +242,8 @@ private fun DomainResult.Failure.toItemFailure(): DomainResult.Failure =
 data class TransactionAnnotation(
     val tagIds: List<TagId>,
     val merchantId: MerchantId?,
+    /** B13 optional original-currency metadata carried alongside the tag/merchant revision. */
+    val originalAmountInfo: OriginalAmountInfo? = null,
 )
 
 /**

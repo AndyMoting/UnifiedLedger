@@ -18,6 +18,7 @@ import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.encodeAnnotationMerchantId
 import com.unifiedledger.domain.encodeAnnotationTagIds
+import com.unifiedledger.domain.encodeOriginalAmountCanonical
 import kotlin.time.Instant
 
 /**
@@ -107,6 +108,8 @@ class SqlDelightConfirmedManualIncomeCommitPort private constructor(
             tagIds = requestSnapshot.tagIds,
             merchantId = requestSnapshot.merchantId,
             createdAt = createdAt,
+            requestKind = ManualCreateRequestKind.INCOME,
+            originalAmountInfo = requestSnapshot.originalAmountInfo,
         )
     }
 
@@ -140,7 +143,13 @@ class SqlDelightConfirmedManualIncomeCommitPort private constructor(
     ): ConfirmedManualIncomeResult {
         val stored = checkNotNull(database.ledgerQueries.selectCommittedManualIncomeRequest(identity.ledgerId.value, identity.requestId.value) { amount, code, precision, category, account, occurred, note, marker, tagIds, merchantId, confirmation, transaction -> StoredIncomeCommit(amount, code, precision, category, account, occurred, note, marker, tagIds, merchantId, ConfirmedIncomeReceipt(ConfirmationId(confirmation), TransactionId(transaction))) }.executeAsOneOrNull())
 
-        return if (stored.matches(snapshot)) ConfirmedManualIncomeResult.NoChange(stored.receipt) else ConfirmedManualIncomeResult.RequestIdentityConflict(identity)
+        val storedOriginalAmount =
+            database.storedManualCreateRequestOriginalAmount(
+                identity.ledgerId.value,
+                ManualCreateRequestKind.INCOME,
+                identity.requestId.value,
+            )
+        return if (stored.matches(snapshot, storedOriginalAmount)) ConfirmedManualIncomeResult.NoChange(stored.receipt) else ConfirmedManualIncomeResult.RequestIdentityConflict(identity)
     }
 
     private fun persistFormalTransaction(value: FormalTransaction) {
@@ -193,17 +202,20 @@ private data class StoredIncomeCommit(
     val annotationMerchantId: String?,
     val receipt: ConfirmedIncomeReceipt,
 ) {
-    fun matches(value: ManualIncomeRequestSnapshot) =
-        amount == value.amount.minorUnits &&
-            code == value.amount.currency.code &&
-            precision ==
-            value.amount.currency.precision
-                .toLong() &&
-            category == value.categoryId.value &&
-            account == value.receivingAccountId.value &&
-            occurred == value.occurredAt.toString() &&
-            note == value.note &&
-            marker == EXPLICIT_MANUAL_SAVE_MARKER &&
-            annotationTagIds == encodeAnnotationTagIds(value.tagIds) &&
-            annotationMerchantId == encodeAnnotationMerchantId(value.merchantId)
+    fun matches(
+        value: ManualIncomeRequestSnapshot,
+        storedOriginalAmountCanonical: String?,
+    ) = amount == value.amount.minorUnits &&
+        code == value.amount.currency.code &&
+        precision ==
+        value.amount.currency.precision
+            .toLong() &&
+        category == value.categoryId.value &&
+        account == value.receivingAccountId.value &&
+        occurred == value.occurredAt.toString() &&
+        note == value.note &&
+        marker == EXPLICIT_MANUAL_SAVE_MARKER &&
+        annotationTagIds == encodeAnnotationTagIds(value.tagIds) &&
+        annotationMerchantId == encodeAnnotationMerchantId(value.merchantId) &&
+        storedOriginalAmountCanonical == encodeOriginalAmountCanonical(value.originalAmountInfo)
 }

@@ -9,6 +9,7 @@ import com.unifiedledger.domain.FormalTransaction
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.Money
+import com.unifiedledger.domain.OriginalAmountInfo
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
 import kotlin.time.Instant
@@ -41,6 +42,7 @@ data class ExplicitlyConfirmedManualExpense(
      */
     val createdAt: Instant,
     val confirmation: ExplicitManualSave,
+    val originalAmountInfo: OriginalAmountInfo? = null,
 )
 
 data class ManualExpenseRequestIdentity(
@@ -57,6 +59,7 @@ data class ManualExpenseRequestSnapshot(
     val note: String,
     val tagIds: Set<TagId> = emptySet(),
     val merchantId: MerchantId? = null,
+    val originalAmountInfo: OriginalAmountInfo? = null,
 )
 
 data class ConfirmedExpenseReceipt(
@@ -158,6 +161,7 @@ class ExecuteConfirmedManualExpense(
                 note = request.note,
                 tagIds = request.tagIds,
                 merchantId = request.merchantId,
+                originalAmountInfo = request.originalAmountInfo,
             )
 
         return commitPort.commitOnce(

@@ -4,6 +4,7 @@ import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.Money
+import com.unifiedledger.domain.OriginalAmountInfo
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
 import kotlin.time.Instant
@@ -16,6 +17,8 @@ sealed interface DarkEntrySubmitRequest {
 
     val merchantId: MerchantId? get() = null
 
+    val originalAmountInfo: OriginalAmountInfo? get() = null
+
     data class Expense(
         val amount: Money,
         val categoryId: CategoryId,
@@ -23,6 +26,7 @@ sealed interface DarkEntrySubmitRequest {
         override val note: String,
         override val tagIds: Set<TagId> = emptySet(),
         override val merchantId: MerchantId? = null,
+        override val originalAmountInfo: OriginalAmountInfo? = null,
     ) : DarkEntrySubmitRequest
 
     data class Income(
@@ -32,6 +36,7 @@ sealed interface DarkEntrySubmitRequest {
         override val note: String,
         override val tagIds: Set<TagId> = emptySet(),
         override val merchantId: MerchantId? = null,
+        override val originalAmountInfo: OriginalAmountInfo? = null,
     ) : DarkEntrySubmitRequest
 
     data class Transfer(
@@ -39,6 +44,7 @@ sealed interface DarkEntrySubmitRequest {
         val sourceAccountId: AccountId,
         val destinationAccountId: AccountId,
         override val note: String,
+        override val originalAmountInfo: OriginalAmountInfo? = null,
     ) : DarkEntrySubmitRequest
 
     data class Refund(
@@ -58,6 +64,7 @@ sealed interface DarkEntrySubmitRequest {
         override val tagIds: Set<TagId> = emptySet(),
         override val merchantId: MerchantId? = null,
         val occurredAt: Instant? = null,
+        override val originalAmountInfo: OriginalAmountInfo? = null,
     ) : DarkEntrySubmitRequest
 
     data class Collect(
@@ -70,6 +77,7 @@ sealed interface DarkEntrySubmitRequest {
         override val tagIds: Set<TagId> = emptySet(),
         override val merchantId: MerchantId? = null,
         val occurredAt: Instant? = null,
+        override val originalAmountInfo: OriginalAmountInfo? = null,
     ) : DarkEntrySubmitRequest
 }
 

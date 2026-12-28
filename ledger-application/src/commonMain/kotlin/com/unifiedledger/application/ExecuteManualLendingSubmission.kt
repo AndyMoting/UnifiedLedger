@@ -79,6 +79,7 @@ private fun ManualLendSaveInput.attemptedSnapshot(): ManualLendingRequestSnapsho
         note = note,
         tagIds = tagIds,
         merchantId = merchantId,
+        originalAmountInfo = originalAmountInfo,
     )
 }
 
@@ -105,6 +106,7 @@ private fun ManualCollectSaveInput.attemptedSnapshot(): ManualLendingRequestSnap
         note = note,
         tagIds = tagIds,
         merchantId = merchantId,
+        originalAmountInfo = originalAmountInfo,
     )
 }
 

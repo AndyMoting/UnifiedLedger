@@ -7,6 +7,7 @@ import com.unifiedledger.application.TagMerchantFilterFailureCode
 import com.unifiedledger.domain.CatalogItemKind
 import com.unifiedledger.domain.CounterpartyId
 import com.unifiedledger.domain.MerchantId
+import com.unifiedledger.domain.OriginalAmountInfo
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionVersionId
@@ -78,6 +79,7 @@ interface DarkTagMerchantGateway {
         expectedCurrentVersionId: TransactionVersionId,
         retainedTagIds: Set<TagId> = emptySet(),
         retainedMerchantId: MerchantId? = null,
+        originalAmountInfo: OriginalAmountInfo? = null,
     ): DarkAnnotationUpdateOutcome
 
     suspend fun filterByTagMerchant(

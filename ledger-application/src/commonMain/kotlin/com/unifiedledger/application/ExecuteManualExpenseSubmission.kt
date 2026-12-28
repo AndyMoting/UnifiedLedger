@@ -115,6 +115,7 @@ class ExecuteManualExpenseSubmission(
             note = input.note,
             tagIds = input.tagIds,
             merchantId = input.merchantId,
+            originalAmountInfo = input.originalAmountInfo,
         )
     }
 }

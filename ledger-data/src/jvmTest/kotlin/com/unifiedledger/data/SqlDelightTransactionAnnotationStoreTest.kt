@@ -16,8 +16,13 @@ import com.unifiedledger.application.TransactionAnnotationSnapshot
 import com.unifiedledger.application.UpdateTransactionAnnotation
 import com.unifiedledger.data.db.LedgerDatabase
 import com.unifiedledger.domain.CatalogItemKind
+import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.domain.ExactDecimalRate
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.MerchantId
+import com.unifiedledger.domain.Money
+import com.unifiedledger.domain.OriginalAmountInfo
+import com.unifiedledger.domain.OriginalAmountSource
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionVersionId
@@ -335,6 +340,101 @@ class SqlDelightTransactionAnnotationStoreTest {
         }
     }
 
+    // ------------------------------------------------------------------ B13 original-amount metadata
+
+    @Test
+    fun originalAmountInfoIsPersistedPerRevisionAndReturnedByLoadAndHistory() {
+        withStore { ctx ->
+            val first =
+                OriginalAmountInfo(
+                    originalAmount = Money.ofMinor(1_000L, CurrencyUnit("USD", 2)),
+                    sourceReportedSettlementAmount = Money.ofMinor(7_200L, CurrencyUnit("CNY", 2)),
+                    channel = "channel-a",
+                    quotedRate = ExactDecimalRate.parse("7.2"),
+                    quotedRateDirection = "1 USD = 7.2 CNY",
+                    source = OriginalAmountSource.USER_ENTERED,
+                    note = "travel",
+                    referenceId = "ref-a",
+                )
+            val second =
+                OriginalAmountInfo(
+                    originalAmount = Money.ofMinor(500L, CurrencyUnit("EUR", 2)),
+                    source = OriginalAmountSource.IMPORT_RECEIPT,
+                )
+            assertIs<TransactionAnnotationResult.Accepted>(
+                ctx.update("r1", listOf(TagId("tag-1")), MerchantId("merchant-1"), 0L, originalAmountInfo = first),
+            )
+            assertEquals(first, assertNotNull(ctx.load()).originalAmountInfo)
+            assertIs<TransactionAnnotationResult.Accepted>(
+                ctx.update("r2", emptyList(), null, expectedRevision = 1L, originalAmountInfo = second),
+            )
+            assertEquals(second, assertNotNull(ctx.load()).originalAmountInfo)
+            val history = assertNotNull(ctx.loadHistory())
+            assertEquals(listOf(first, second), history.map { it.originalAmountInfo })
+            assertEquals(2L, queryLong(ctx.driver, "SELECT count(*) FROM transaction_annotation_original_amount"))
+        }
+    }
+
+    @Test
+    fun equivalentOriginalAmountReplayIsNoChangeAndDifferentInfoIsAConflict() {
+        withStore { ctx ->
+            val info = OriginalAmountInfo(Money.ofMinor(1_000L, CurrencyUnit("USD", 2)))
+            val different = OriginalAmountInfo(Money.ofMinor(2_000L, CurrencyUnit("USD", 2)))
+            val first =
+                assertIs<TransactionAnnotationResult.Accepted>(
+                    ctx.update("r1", listOf(TagId("tag-1")), null, 0L, originalAmountInfo = info),
+                )
+            val replay =
+                assertIs<TransactionAnnotationResult.NoChange>(
+                    ctx.update("r1", listOf(TagId("tag-1")), null, 0L, originalAmountInfo = info),
+                )
+            assertEquals(first.receipt, replay.receipt)
+            assertEquals(1L, queryLong(ctx.driver, "SELECT count(*) FROM transaction_annotation_revision"))
+            assertEquals(1L, queryLong(ctx.driver, "SELECT count(*) FROM transaction_annotation_original_amount"))
+            val conflict =
+                assertIs<TransactionAnnotationResult.Conflict>(
+                    ctx.update("r1", listOf(TagId("tag-1")), null, expectedRevision = 1L, originalAmountInfo = different),
+                )
+            assertEquals(AnnotationFailureCode.REQUEST_IDENTITY_CONFLICT, conflict.failureCode)
+            assertEquals(1L, queryLong(ctx.driver, "SELECT count(*) FROM transaction_annotation_original_amount"))
+        }
+    }
+
+    @Test
+    fun invalidOriginalAmountIsRejectedWithZeroWrites() {
+        withStore { ctx ->
+            val invalid =
+                OriginalAmountInfo(
+                    originalAmount = Money.ofMinor(1_000L, CurrencyUnit("USD", 2)),
+                    sourceReportedSettlementAmount = Money.ofMinor(7_200L, CurrencyUnit("USD", 2)),
+                )
+            val rejected =
+                assertIs<TransactionAnnotationResult.Rejected>(
+                    ctx.update("r1", emptyList(), null, 0L, originalAmountInfo = invalid),
+                )
+            assertEquals(AnnotationFailureCode.ANNOTATION_ORIGINAL_AMOUNT_INVALID, rejected.failureCode)
+            assertEquals(0L, queryLong(ctx.driver, "SELECT count(*) FROM transaction_annotation_revision"))
+            assertEquals(0L, queryLong(ctx.driver, "SELECT count(*) FROM transaction_annotation_original_amount"))
+        }
+    }
+
+    @Test
+    fun clearingOriginalAmountInfoKeepsThePreB13NullSnapshotShape() {
+        withStore { ctx ->
+            val info = OriginalAmountInfo(Money.ofMinor(1_000L, CurrencyUnit("USD", 2)))
+            assertIs<TransactionAnnotationResult.Accepted>(
+                ctx.update("r1", emptyList(), null, 0L, originalAmountInfo = info),
+            )
+            assertIs<TransactionAnnotationResult.Accepted>(
+                ctx.update("r2", emptyList(), null, expectedRevision = 1L),
+            )
+            assertEquals(null, assertNotNull(ctx.load()).originalAmountInfo)
+            val history = assertNotNull(ctx.loadHistory())
+            assertEquals(listOf(info, null), history.map { it.originalAmountInfo })
+            assertEquals(1L, queryLong(ctx.driver, "SELECT count(*) FROM transaction_annotation_original_amount"))
+        }
+    }
+
     private inner class Context(
         val driver: JdbcSqliteDriver,
         private val transaction: TransactionId,
@@ -349,6 +449,7 @@ class SqlDelightTransactionAnnotationStoreTest {
             expectedVersion: TransactionVersionId = currentVersionId,
             retainedTagIds: Set<TagId> = emptySet(),
             retainedMerchantId: MerchantId? = null,
+            originalAmountInfo: OriginalAmountInfo? = null,
         ): TransactionAnnotationResult {
             val useCase =
                 UpdateTransactionAnnotation(
@@ -356,7 +457,17 @@ class SqlDelightTransactionAnnotationStoreTest {
                     requestIdSource = AnnotationRequestIdSource { AnnotationRequestId(requestId) },
                     clock = LedgerClock { Instant.parse("2026-03-05T02:00:00Z") },
                 )
-            return useCase.update(ledgerId, transaction, tagIds, merchantId, expectedRevision, expectedVersion, retainedTagIds, retainedMerchantId)
+            return useCase.update(
+                ledgerId = ledgerId,
+                transactionId = transaction,
+                tagIds = tagIds,
+                merchantId = merchantId,
+                expectedAnnotationRevision = expectedRevision,
+                expectedCurrentVersionId = expectedVersion,
+                retainedTagIds = retainedTagIds,
+                retainedMerchantId = retainedMerchantId,
+                originalAmountInfo = originalAmountInfo,
+            )
         }
 
         /** P7-08 08.B-2: the pre-commit read the §4.4 edit entry uses to learn its CAS tokens. */

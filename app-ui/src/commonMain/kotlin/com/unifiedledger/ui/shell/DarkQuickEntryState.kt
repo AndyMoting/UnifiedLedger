@@ -28,6 +28,7 @@ internal fun darkQuickEntryHasUnsavedInput(
     counterpartyEdited: Boolean = false,
     associationEdited: Boolean = false,
     pendingCounterpartyName: String = "",
+    originalAmountEdited: Boolean = false,
 ): Boolean =
     expression.isNotBlank() ||
         note.isNotBlank() ||
@@ -37,7 +38,8 @@ internal fun darkQuickEntryHasUnsavedInput(
         accountEdited ||
         counterpartyEdited ||
         associationEdited ||
-        pendingCounterpartyName.isNotBlank()
+        pendingCounterpartyName.isNotBlank() ||
+        originalAmountEdited
 
 internal fun darkQuickEntryAvailableKinds(options: DarkEntryOptions): List<DarkEntryKind> =
     buildList {

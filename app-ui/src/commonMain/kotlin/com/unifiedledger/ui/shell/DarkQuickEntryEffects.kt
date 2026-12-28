@@ -17,6 +17,7 @@ internal fun darkQuickEntryActivityState(
     counterpartyEdited: Boolean = false,
     associationEdited: Boolean = false,
     pendingCounterpartyName: String = "",
+    originalAmountEdited: Boolean = false,
 ): DarkQuickEntryActivityState =
     DarkQuickEntryActivityState(
         hasUnsavedInput =
@@ -30,6 +31,7 @@ internal fun darkQuickEntryActivityState(
                 counterpartyEdited = counterpartyEdited,
                 associationEdited = associationEdited,
                 pendingCounterpartyName = pendingCounterpartyName,
+                originalAmountEdited = originalAmountEdited,
             ),
         busy = controller.isBusy || creatingCounterparty,
         hasUnknownCommit = controller.hasUnknownCommit,

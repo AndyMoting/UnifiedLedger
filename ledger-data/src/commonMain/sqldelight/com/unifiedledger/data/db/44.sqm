@@ -1,0 +1,46 @@
+-- B13 original-currency annotation metadata, v44 -> v45. Pure additive: one 1:0..1 child table
+-- of transaction_annotation_revision with its two immutable guard triggers, plus the pure
+-- manual-create replay side table. No existing row, table or column changes; no DML/backfill.
+-- The CREATE texts match the Ledger.sq terminal definitions byte for byte so fresh and migrated
+-- schemas hold identical objects.
+CREATE TABLE transaction_annotation_original_amount (
+  ledger_id TEXT NOT NULL,
+  transaction_id TEXT NOT NULL,
+  annotation_revision INTEGER NOT NULL CHECK (annotation_revision > 0),
+  original_amount_minor INTEGER NOT NULL CHECK (original_amount_minor > 0),
+  original_currency_code TEXT NOT NULL CHECK (length(trim(original_currency_code)) > 0),
+  original_currency_precision INTEGER NOT NULL CHECK (original_currency_precision >= 0),
+  source_reported_settlement_minor INTEGER,
+  source_reported_settlement_currency_code TEXT,
+  source_reported_settlement_currency_precision INTEGER,
+  channel TEXT,
+  quoted_rate_numerator TEXT,
+  quoted_rate_denominator TEXT,
+  quoted_rate_direction TEXT,
+  original_amount_source TEXT NOT NULL CHECK (original_amount_source IN ('USER_ENTERED','IMPORT_RECEIPT','CHANNEL_STATEMENT','OTHER')),
+  note TEXT,
+  reference_id TEXT,
+  PRIMARY KEY (ledger_id, transaction_id, annotation_revision),
+  CHECK (
+    (source_reported_settlement_minor IS NULL AND source_reported_settlement_currency_code IS NULL AND source_reported_settlement_currency_precision IS NULL)
+    OR (source_reported_settlement_minor IS NOT NULL AND source_reported_settlement_currency_code IS NOT NULL AND source_reported_settlement_currency_precision IS NOT NULL
+        AND source_reported_settlement_minor > 0 AND length(trim(source_reported_settlement_currency_code)) > 0 AND source_reported_settlement_currency_precision >= 0)
+  ),
+  CHECK (
+    (quoted_rate_numerator IS NULL AND quoted_rate_denominator IS NULL AND quoted_rate_direction IS NULL)
+    OR (quoted_rate_numerator IS NOT NULL AND quoted_rate_denominator IS NOT NULL AND quoted_rate_direction IS NOT NULL
+        AND length(trim(quoted_rate_numerator)) > 0 AND length(trim(quoted_rate_denominator)) > 0 AND length(trim(quoted_rate_direction)) > 0)
+  ),
+  FOREIGN KEY (ledger_id, transaction_id, annotation_revision)
+    REFERENCES transaction_annotation_revision(ledger_id, transaction_id, annotation_revision) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE TRIGGER transaction_annotation_original_amount_guard_update BEFORE UPDATE ON transaction_annotation_original_amount BEGIN SELECT RAISE(ABORT, 'cannot update annotation original amount'); END;
+CREATE TRIGGER transaction_annotation_original_amount_guard_delete BEFORE DELETE ON transaction_annotation_original_amount BEGIN SELECT RAISE(ABORT, 'cannot delete annotation original amount'); END;
+
+CREATE TABLE manual_create_request_original_amount (
+  ledger_id TEXT NOT NULL,
+  request_kind TEXT NOT NULL CHECK (request_kind IN ('EXPENSE','INCOME','TRANSFER','LENDING')),
+  request_id TEXT NOT NULL,
+  original_amount_canonical TEXT NOT NULL CHECK (length(trim(original_amount_canonical)) > 0),
+  PRIMARY KEY (ledger_id, request_kind, request_id)
+);

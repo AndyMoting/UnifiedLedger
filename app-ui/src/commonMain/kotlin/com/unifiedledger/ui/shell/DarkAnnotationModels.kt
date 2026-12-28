@@ -2,6 +2,7 @@ package com.unifiedledger.ui.shell
 
 import com.unifiedledger.application.AnnotationFailureCode
 import com.unifiedledger.domain.MerchantId
+import com.unifiedledger.domain.OriginalAmountInfo
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionVersionId
@@ -14,6 +15,7 @@ data class DarkTransactionAnnotation(
     val currentVersionId: TransactionVersionId,
     val retainedTagIds: Set<TagId>,
     val retainedMerchantId: MerchantId?,
+    val originalAmountInfo: OriginalAmountInfo? = null,
 )
 
 sealed interface DarkTransactionAnnotationResult {
@@ -59,4 +61,5 @@ internal data class DarkAnnotationUpdateRequest(
     val expectedCurrentVersionId: TransactionVersionId,
     val retainedTagIds: Set<TagId>,
     val retainedMerchantId: MerchantId?,
+    val originalAmountInfo: OriginalAmountInfo? = null,
 )

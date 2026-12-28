@@ -6,6 +6,7 @@ import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CatalogItemKind
 import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.MerchantId
+import com.unifiedledger.domain.OriginalAmountInfo
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionVersionId
@@ -142,6 +143,7 @@ internal suspend fun darkSubmitAnnotationEditAction(
     expectedCurrentVersionId: TransactionVersionId,
     retainedTagIds: Set<TagId>,
     retainedMerchantId: MerchantId?,
+    originalAmountInfo: OriginalAmountInfo? = null,
 ): DarkAnnotationUpdateOutcome =
     try {
         gateway.updateTransactionAnnotation(
@@ -152,6 +154,7 @@ internal suspend fun darkSubmitAnnotationEditAction(
             expectedCurrentVersionId = expectedCurrentVersionId,
             retainedTagIds = retainedTagIds,
             retainedMerchantId = retainedMerchantId,
+            originalAmountInfo = originalAmountInfo,
         )
     } catch (cancelled: CancellationException) {
         throw cancelled

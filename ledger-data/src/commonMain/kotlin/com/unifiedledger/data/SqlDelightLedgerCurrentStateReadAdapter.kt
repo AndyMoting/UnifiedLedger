@@ -973,6 +973,7 @@ private fun com.unifiedledger.data.db.ManualExpenseCommitByRequest.toRecord(ledg
                 note = note,
                 tagIds = decodeAnnotationTagIds(annotation_tag_ids).toSet(),
                 merchantId = decodeAnnotationMerchantId(annotation_merchant_id),
+                originalAmountInfo = decodeStoredOriginalAmountCanonical(original_amount_canonical),
             ),
         receipt =
             ConfirmedExpenseReceipt(
@@ -996,6 +997,7 @@ private fun com.unifiedledger.data.db.ManualExpenseCommitByReceipt.toRecord(ledg
                 note = note,
                 tagIds = decodeAnnotationTagIds(annotation_tag_ids).toSet(),
                 merchantId = decodeAnnotationMerchantId(annotation_merchant_id),
+                originalAmountInfo = decodeStoredOriginalAmountCanonical(original_amount_canonical),
             ),
         receipt =
             ConfirmedExpenseReceipt(
@@ -1019,6 +1021,7 @@ private fun com.unifiedledger.data.db.ManualIncomeCommitByRequest.toRecord(ledge
                 note = note,
                 tagIds = decodeAnnotationTagIds(annotation_tag_ids).toSet(),
                 merchantId = decodeAnnotationMerchantId(annotation_merchant_id),
+                originalAmountInfo = decodeStoredOriginalAmountCanonical(original_amount_canonical),
             ),
         receipt =
             ConfirmedIncomeReceipt(
@@ -1042,6 +1045,7 @@ private fun com.unifiedledger.data.db.ManualIncomeCommitByReceipt.toRecord(ledge
                 note = note,
                 tagIds = decodeAnnotationTagIds(annotation_tag_ids).toSet(),
                 merchantId = decodeAnnotationMerchantId(annotation_merchant_id),
+                originalAmountInfo = decodeStoredOriginalAmountCanonical(original_amount_canonical),
             ),
         receipt =
             ConfirmedIncomeReceipt(
@@ -1067,6 +1071,7 @@ private fun com.unifiedledger.data.db.ManualTransferCommitByRequest.toRecord(led
                 note = note,
                 tagIds = decodeAnnotationTagIds(annotation_tag_ids).toSet(),
                 merchantId = decodeAnnotationMerchantId(annotation_merchant_id),
+                originalAmountInfo = decodeStoredOriginalAmountCanonical(original_amount_canonical),
             ),
         receipt = ConfirmedTransferReceipt(ConfirmationId(confirmation_id), TransactionId(transaction_id)),
         currentVersionId = TransactionVersionId(current_version_id),
@@ -1088,6 +1093,7 @@ private fun com.unifiedledger.data.db.ManualTransferCommitByReceipt.toRecord(led
                 note = note,
                 tagIds = decodeAnnotationTagIds(annotation_tag_ids).toSet(),
                 merchantId = decodeAnnotationMerchantId(annotation_merchant_id),
+                originalAmountInfo = decodeStoredOriginalAmountCanonical(original_amount_canonical),
             ),
         receipt = ConfirmedTransferReceipt(ConfirmationId(confirmation_id), TransactionId(transaction_id)),
         currentVersionId = TransactionVersionId(current_version_id),

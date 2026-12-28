@@ -208,6 +208,7 @@ internal fun DarkDetailAnnotationPickerDialog(
                     expectedCurrentVersionId = annotation.currentVersionId,
                     retainedTagIds = annotation.retainedTagIds,
                     retainedMerchantId = annotation.retainedMerchantId,
+                    originalAmountInfo = annotation.originalAmountInfo,
                 )
             submitting = false
             when (outcome) {

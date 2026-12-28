@@ -1,6 +1,7 @@
 1	com.unifiedledger.data.B10YearPresenceDatabaseTest
 1	com.unifiedledger.data.B12QuickEntryTemplateAdapterTest
 1	com.unifiedledger.data.B12QuickEntryTemplatesMigrationV43ToV44Test
+1	com.unifiedledger.data.B13OriginalAmountMigrationV44ToV45Test
 1	com.unifiedledger.data.D372ImportSessionProgressTest
 1	com.unifiedledger.data.D372RouteRepairMigrationV39ToV40Test
 1	com.unifiedledger.data.D376ImportAccountLinkStoreTest

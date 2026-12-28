@@ -2,10 +2,12 @@ package com.unifiedledger.ui.shell
 
 import com.unifiedledger.application.ConfirmedManualLendingResult
 import com.unifiedledger.application.ExplicitManualSave
+import com.unifiedledger.application.ManualCollectInputField
 import com.unifiedledger.application.ManualCollectSaveInput
 import com.unifiedledger.application.ManualCollectSaveResult
 import com.unifiedledger.application.ManualCollectSubmissionResult
 import com.unifiedledger.application.ManualEntrySubmissionResult
+import com.unifiedledger.application.ManualLendInputField
 import com.unifiedledger.application.ManualLendSaveInput
 import com.unifiedledger.application.ManualLendSaveResult
 import com.unifiedledger.application.ManualLendSubmissionResult
@@ -38,6 +40,7 @@ internal fun prepareLendInLease(
             createdAt = now,
             tagIds = request.tagIds,
             merchantId = request.merchantId,
+            originalAmountInfo = request.originalAmountInfo,
             confirmation = ExplicitManualSave,
         )
     val zero = Money.ofMinor(0L, request.amount.currency)
@@ -56,6 +59,7 @@ internal fun prepareLendInLease(
             note = request.note,
             tagIds = request.tagIds,
             merchantId = request.merchantId,
+            originalAmountInfo = request.originalAmountInfo,
         )
     return DarkEntryPrepareOutcome.Prepared(
         DarkEntryPreparedSubmission(
@@ -101,6 +105,7 @@ internal fun prepareCollectInLease(
             createdAt = now,
             tagIds = request.tagIds,
             merchantId = request.merchantId,
+            originalAmountInfo = request.originalAmountInfo,
             confirmation = ExplicitManualSave,
         )
     val snapshot =
@@ -118,6 +123,7 @@ internal fun prepareCollectInLease(
             note = request.note,
             tagIds = request.tagIds,
             merchantId = request.merchantId,
+            originalAmountInfo = request.originalAmountInfo,
         )
     return DarkEntryPrepareOutcome.Prepared(
         DarkEntryPreparedSubmission(
@@ -140,7 +146,13 @@ internal fun mapLendingResult(
                 is ManualLendSubmissionResult.Application ->
                     when (val save = lend.result) {
                         is ManualLendSaveResult.InvalidInput ->
-                            DarkEntrySubmitResult.Rejected("请先把往来对象、账户和金额填好")
+                            DarkEntrySubmitResult.Rejected(
+                                if (ManualLendInputField.ORIGINAL_AMOUNT in save.fields) {
+                                    "原币信息无效，请检查后重试"
+                                } else {
+                                    "请先把往来对象、账户和金额填好"
+                                },
+                            )
                         is ManualLendSaveResult.Executed ->
                             mapConfirmedLending(save.result)
                     }
@@ -155,7 +167,13 @@ internal fun mapLendingResult(
                 is ManualCollectSubmissionResult.Application ->
                     when (val save = collect.result) {
                         is ManualCollectSaveResult.InvalidInput ->
-                            DarkEntrySubmitResult.Rejected("请先把往来对象、账户、本金和利息分类填好")
+                            DarkEntrySubmitResult.Rejected(
+                                if (ManualCollectInputField.ORIGINAL_AMOUNT in save.fields) {
+                                    "原币信息无效，请检查后重试"
+                                } else {
+                                    "请先把往来对象、账户、本金和利息分类填好"
+                                },
+                            )
                         is ManualCollectSaveResult.Executed ->
                             mapConfirmedLending(save.result)
                     }

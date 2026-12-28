@@ -884,11 +884,13 @@ internal class AndroidRestoreUseCases(
  * restorable through its own migration instead of a typed rejection. The D-376 batch-1 v43
  * readable-fields slice extends it to include 42, the immediately preceding version whose
  * `42.sqm` edge a v42 backup must pass. The B12 v44 quick-entry-template slice extends it to
- * include 43, the immediately preceding version whose `43.sqm` edge a v43 backup must pass.
+ * include 43, the immediately preceding version whose `43.sqm` edge a v43 backup must pass. The
+ * B13 original-currency annotation slice extends it to include 44, the immediately preceding
+ * version whose `44.sqm` additive edge a v44 backup must pass.
  * The set remains a spec-recognised EXPLICIT set, never
  * automatically derived.
  */
-internal val RESTORE_SUPPORTED_SOURCE_VERSIONS: Set<Long> = setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L, 41L, 42L, 43L)
+internal val RESTORE_SUPPORTED_SOURCE_VERSIONS: Set<Long> = setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L, 41L, 42L, 43L, 44L)
 
 /**
  * The product's fixed single-ledger identity. F-8: ONE constant, used both by [buildLedgerGraph]

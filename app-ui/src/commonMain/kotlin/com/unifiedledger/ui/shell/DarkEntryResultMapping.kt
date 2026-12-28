@@ -4,10 +4,13 @@ import com.unifiedledger.application.ConfirmedManualExpenseResult
 import com.unifiedledger.application.ConfirmedManualIncomeResult
 import com.unifiedledger.application.ConfirmedManualTransferResult
 import com.unifiedledger.application.ManualEntrySubmissionResult
+import com.unifiedledger.application.ManualExpenseInputFailure
 import com.unifiedledger.application.ManualExpenseSaveResult
 import com.unifiedledger.application.ManualExpenseSubmissionResult
+import com.unifiedledger.application.ManualIncomeInputField
 import com.unifiedledger.application.ManualIncomeSaveResult
 import com.unifiedledger.application.ManualIncomeSubmissionResult
+import com.unifiedledger.application.ManualTransferInputField
 import com.unifiedledger.application.ManualTransferSaveResult
 import com.unifiedledger.application.ManualTransferSubmissionResult
 
@@ -27,7 +30,13 @@ internal fun mapExpenseResult(result: ManualExpenseSubmissionResult): DarkEntryS
         is ManualExpenseSubmissionResult.Application ->
             when (val save = result.result) {
                 is ManualExpenseSaveResult.InvalidInput ->
-                    DarkEntrySubmitResult.Rejected("请先把金额、分类和账户填好")
+                    DarkEntrySubmitResult.Rejected(
+                        save.failures
+                            .filterIsInstance<ManualExpenseInputFailure.InvalidOriginalAmount>()
+                            .firstOrNull()
+                            ?.let { darkOriginalAmountViolationMessage(it.violation) }
+                            ?: "请先把金额、分类和账户填好",
+                    )
                 is ManualExpenseSaveResult.Executed -> mapConfirmedExpense(save.result)
             }
         is ManualExpenseSubmissionResult.Recovered -> DarkEntrySubmitResult.Success
@@ -42,7 +51,13 @@ internal fun mapIncomeResult(result: ManualIncomeSubmissionResult): DarkEntrySub
         is ManualIncomeSubmissionResult.Application ->
             when (val save = result.result) {
                 is ManualIncomeSaveResult.InvalidInput ->
-                    DarkEntrySubmitResult.Rejected("请先把金额、分类和账户填好")
+                    DarkEntrySubmitResult.Rejected(
+                        if (ManualIncomeInputField.ORIGINAL_AMOUNT in save.fields) {
+                            "原币信息无效，请检查后重试"
+                        } else {
+                            "请先把金额、分类和账户填好"
+                        },
+                    )
                 is ManualIncomeSaveResult.Executed -> mapConfirmedIncome(save.result)
             }
         is ManualIncomeSubmissionResult.Recovered -> DarkEntrySubmitResult.Success
@@ -57,7 +72,13 @@ internal fun mapTransferResult(result: ManualTransferSubmissionResult): DarkEntr
         is ManualTransferSubmissionResult.Application ->
             when (val save = result.result) {
                 is ManualTransferSaveResult.InvalidInput ->
-                    DarkEntrySubmitResult.Rejected("请先把金额、转出账户和转入账户填好")
+                    DarkEntrySubmitResult.Rejected(
+                        if (ManualTransferInputField.ORIGINAL_AMOUNT in save.fields) {
+                            "原币信息无效，请检查后重试"
+                        } else {
+                            "请先把金额、转出账户和转入账户填好"
+                        },
+                    )
                 is ManualTransferSaveResult.Executed -> mapConfirmedTransfer(save.result)
             }
         is ManualTransferSubmissionResult.Recovered -> DarkEntrySubmitResult.Success

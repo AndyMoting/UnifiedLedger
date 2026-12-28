@@ -108,7 +108,8 @@ class DesktopRestoreWiringTest {
             // (v34 is conditionally admitted per D-221 until its A04 round-trip-equivalence leg
             // is proven, exactly like v1/v32/v33; the 08.D round-trip test delivers that leg's
             // evidence).
-            assertEquals(setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L, 41L, 42L, 43L), wiring.supportedSourceVersions)
+            assertEquals(setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L, 41L, 42L, 43L, 44L), wiring.supportedSourceVersions)
+            assertTrue(44L in wiring.supportedSourceVersions, "v44 must stay restorable after the v45 bump")
             assertTrue(43L in wiring.supportedSourceVersions, "v43 must stay restorable after the v44 bump")
             assertTrue(42L in wiring.supportedSourceVersions, "v42 must stay restorable after the v43 bump")
             assertTrue(41L in wiring.supportedSourceVersions, "v41 must stay restorable after the v42 bump")

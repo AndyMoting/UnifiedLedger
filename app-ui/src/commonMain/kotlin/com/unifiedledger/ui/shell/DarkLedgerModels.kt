@@ -30,6 +30,8 @@ import com.unifiedledger.domain.CategoryId
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerCatalog
 import com.unifiedledger.domain.Money
+import com.unifiedledger.domain.OriginalAmountInfo
+import com.unifiedledger.domain.OriginalAmountSummary
 import com.unifiedledger.domain.P705FailureCode
 import com.unifiedledger.domain.PostingId
 import com.unifiedledger.domain.TransactionId
@@ -318,6 +320,10 @@ data class DarkTransactionDetailData(
     val editAccountOptions: List<Pair<AccountId, String>> = emptyList(),
     val versionHistory: List<DarkVersionHistoryItem> = emptyList(),
     val versionHistoryError: String? = null,
+    val originalAmountInfo: OriginalAmountInfo? = null,
+    val originalAmountSummary: OriginalAmountSummary? = null,
+    val originalAmountHistory: List<DarkOriginalAmountHistoryItem> = emptyList(),
+    val originalAmountHistoryError: String? = null,
     val isVoided: Boolean = false,
     /** Raw persisted times for the statistics month projection; text fields stay display-only. */
     val occurredAt: Instant? = null,
@@ -331,6 +337,16 @@ data class DarkVersionHistoryItem(
     val occurredAtText: String,
     val statisticsAtText: String,
     val noteText: String?,
+)
+
+/** One immutable annotation revision carrying original-currency metadata (B13). */
+data class DarkOriginalAmountHistoryItem(
+    val annotationRevision: Long,
+    val isCurrent: Boolean,
+    val observedTransactionVersionId: TransactionVersionId,
+    val requestId: String,
+    val createdAt: String,
+    val originalAmountInfo: OriginalAmountInfo? = null,
 )
 
 sealed interface DarkTransactionDetailResult {
@@ -757,6 +773,10 @@ internal fun darkTransactionDetailData(
     editAccountOptions: List<Pair<AccountId, String>> = emptyList(),
     versionHistory: List<DarkVersionHistoryItem> = emptyList(),
     versionHistoryError: String? = null,
+    originalAmountInfo: OriginalAmountInfo? = null,
+    originalAmountSummary: OriginalAmountSummary? = null,
+    originalAmountHistory: List<DarkOriginalAmountHistoryItem> = emptyList(),
+    originalAmountHistoryError: String? = null,
 ): DarkTransactionDetailData =
     DarkTransactionDetailData(
         transactionId = detail.transactionId,
@@ -783,6 +803,10 @@ internal fun darkTransactionDetailData(
         editAccountOptions = editAccountOptions,
         versionHistory = versionHistory,
         versionHistoryError = versionHistoryError,
+        originalAmountInfo = originalAmountInfo,
+        originalAmountSummary = originalAmountSummary,
+        originalAmountHistory = originalAmountHistory,
+        originalAmountHistoryError = originalAmountHistoryError,
         occurredAt = detail.occurredAt,
         statisticsAt = detail.statisticsAt,
     )

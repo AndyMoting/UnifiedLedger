@@ -10,8 +10,11 @@ import com.unifiedledger.domain.FormalTransaction
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.Money
+import com.unifiedledger.domain.OriginalAmountInfo
+import com.unifiedledger.domain.OriginalAmountResult
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.TransactionId
+import com.unifiedledger.domain.validateOriginalAmountInfo
 import kotlin.time.Instant
 
 /**
@@ -39,6 +42,7 @@ data class ManualTransferRequestSnapshot(
     val note: String,
     val tagIds: Set<TagId> = emptySet(),
     val merchantId: MerchantId? = null,
+    val originalAmountInfo: OriginalAmountInfo? = null,
 )
 
 data class ConfirmedTransferReceipt(
@@ -127,6 +131,7 @@ class ExecuteConfirmedManualTransfer(
                 note = request.note,
                 tagIds = request.tagIds,
                 merchantId = request.merchantId,
+                originalAmountInfo = request.originalAmountInfo,
             )
         return commitPort.commitOnce(identity, snapshot, request.createdAt) {
             createFormalTransaction.create(snapshot, idSource.next())
@@ -149,6 +154,7 @@ data class ExplicitlyConfirmedManualTransfer(
     /** P7-08 08.B-1 (D-221; ruling R3): write-path-only annotation audit time (no default). */
     val createdAt: Instant,
     val confirmation: ExplicitManualSave,
+    val originalAmountInfo: OriginalAmountInfo? = null,
 )
 
 enum class ManualTransferInputField {
@@ -157,6 +163,7 @@ enum class ManualTransferInputField {
     DESTINATION_CREDIT,
     FEE,
     FEE_CATEGORY,
+    ORIGINAL_AMOUNT,
 }
 
 sealed interface ManualTransferSaveResult {
@@ -185,6 +192,7 @@ data class ManualTransferSaveInput(
     val tagIds: Set<TagId> = emptySet(),
     val merchantId: MerchantId? = null,
     val confirmation: ExplicitManualSave,
+    val originalAmountInfo: OriginalAmountInfo? = null,
 )
 
 class ExecuteManualTransferSave(
@@ -205,6 +213,10 @@ class ExecuteManualTransferSave(
         if (fee.minorUnits > 0L && input.feeCategoryId == null) {
             return ManualTransferSaveResult.InvalidInput(setOf(ManualTransferInputField.FEE_CATEGORY))
         }
+        val originalAmountInfo = input.originalAmountInfo
+        if (originalAmountInfo != null && validateOriginalAmountInfo(originalAmountInfo) is OriginalAmountResult.Failure) {
+            return ManualTransferSaveResult.InvalidInput(setOf(ManualTransferInputField.ORIGINAL_AMOUNT))
+        }
 
         return ManualTransferSaveResult.Executed(
             executeConfirmed.execute(
@@ -222,6 +234,7 @@ class ExecuteManualTransferSave(
                     merchantId = input.merchantId,
                     createdAt = input.createdAt,
                     confirmation = input.confirmation,
+                    originalAmountInfo = originalAmountInfo,
                 ),
             ),
         )

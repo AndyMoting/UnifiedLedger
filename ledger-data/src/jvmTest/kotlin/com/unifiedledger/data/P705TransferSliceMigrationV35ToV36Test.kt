@@ -39,7 +39,7 @@ class P705TransferSliceMigrationV35ToV36Test {
 
     @Test
     fun versionThirtyEightIsCurrent() {
-        assertEquals(44L, LedgerDatabase.Schema.version)
+        assertEquals(45L, LedgerDatabase.Schema.version)
     }
 
     @Test

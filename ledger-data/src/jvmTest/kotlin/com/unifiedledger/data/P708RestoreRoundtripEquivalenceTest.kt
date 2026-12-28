@@ -2,6 +2,7 @@ package com.unifiedledger.data
 
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.unifiedledger.application.AnnotationRequestId
 import com.unifiedledger.application.BudgetCommandResult
 import com.unifiedledger.application.BudgetIdSource
 import com.unifiedledger.application.BudgetRequestId
@@ -83,10 +84,14 @@ import com.unifiedledger.application.RequestId
 import com.unifiedledger.application.ResolveManualExpenseCommitStatus
 import com.unifiedledger.application.SPINE_NO_CHANGE_REASON_CODE
 import com.unifiedledger.application.SaveBudgetConfiguration
+import com.unifiedledger.application.TransactionAnnotationRequest
+import com.unifiedledger.application.TransactionAnnotationResult
 import com.unifiedledger.application.TransactionVoidFactIdSource
 import com.unifiedledger.application.TransactionVoidFactIds
 import com.unifiedledger.application.VoidTransactionRequest
 import com.unifiedledger.application.VoidTransactionResult
+import com.unifiedledger.application.annotationInputFingerprint
+import com.unifiedledger.application.canonicalTransactionAnnotationSnapshot
 import com.unifiedledger.data.db.LedgerDatabase
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.AccountKind
@@ -97,16 +102,20 @@ import com.unifiedledger.domain.CategoryKind
 import com.unifiedledger.domain.CounterpartyId
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.DomainResult
+import com.unifiedledger.domain.ExactDecimalRate
 import com.unifiedledger.domain.FormalTransaction
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.MerchantId
 import com.unifiedledger.domain.Money
+import com.unifiedledger.domain.OriginalAmountInfo
+import com.unifiedledger.domain.OriginalAmountSource
 import com.unifiedledger.domain.Posting
 import com.unifiedledger.domain.PostingId
 import com.unifiedledger.domain.PostingSet
 import com.unifiedledger.domain.PostingSetId
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.Transaction
+import com.unifiedledger.domain.TransactionAnnotation
 import com.unifiedledger.domain.TransactionId
 import com.unifiedledger.domain.TransactionKind
 import com.unifiedledger.domain.TransactionNoteUpdateIds
@@ -115,6 +124,7 @@ import com.unifiedledger.domain.TransactionVersion
 import com.unifiedledger.domain.TransactionVersionId
 import com.unifiedledger.domain.VoidReason
 import com.unifiedledger.domain.VoidReasonCode
+import com.unifiedledger.domain.encodeOriginalAmountCanonical
 import kotlinx.datetime.YearMonth
 import java.io.File
 import java.nio.file.Files
@@ -383,6 +393,10 @@ class P708RestoreRoundtripEquivalenceTest {
     /** B12 quick-entry template owners (43.sqm): one template and its durable one-tap intent. */
     private val quickEntryTemplateTables = listOf("quick_entry_template", "quick_entry_one_tap_intent")
 
+    /** B13 original-currency annotation owner tables (44.sqm). */
+    private val originalAmountOwnerTables =
+        listOf("transaction_annotation_original_amount", "manual_create_request_original_amount")
+
     /**
      * Every owner table the fixture writes, compared with `SELECT *` on the leg whose source and
      * snapshot are both at the current schema (v35). One list keeps the legs from drifting apart.
@@ -391,7 +405,7 @@ class P708RestoreRoundtripEquivalenceTest {
         preV34SurvivorTables + annotationOwnerTables + manualRequestTables + budgetOwnerTables +
             catalogOwnerTables + confirmedExpenseReceiptTables + preferenceAndCounterpartyTables + voidRestoreTables +
             importIntakeTables + importConfirmTables + mixedPaymentGroupTables + duplicateReviewTables +
-            reconciliationTables + noteUpdateReceiptTables + quickEntryTemplateTables
+            reconciliationTables + noteUpdateReceiptTables + quickEntryTemplateTables + originalAmountOwnerTables
 
     /**
      * The v34 and rollback owner set: everything in [currentSchemaOwnerTables] except the
@@ -521,6 +535,9 @@ class P708RestoreRoundtripEquivalenceTest {
                     countOn(isolated, "SELECT count(*) FROM manual_expense_request WHERE annotation_tag_ids IS NULL AND annotation_merchant_id IS NULL"),
                     "the legacy row must read as the frozen no-annotation default",
                 )
+                originalAmountOwnerTables.forEach { table ->
+                    assertEquals(0L, countOn(isolated, "SELECT count(*) FROM $table"), "$table must land empty on a v34 -> v45 migration")
+                }
             }
         } finally {
             dir.deleteRecursively()
@@ -628,6 +645,9 @@ class P708RestoreRoundtripEquivalenceTest {
                     "the CATEGORY config row must keep its FK target",
                 )
                 assertValueIdentical(source.path, snapshot.path, listOf("manual_expense_request")) { commonManualExpenseColumns }
+                originalAmountOwnerTables.forEach { table ->
+                    assertEquals(0L, countOn(isolated, "SELECT count(*) FROM $table"), "$table must land empty on a v33 -> v45 migration")
+                }
             }
         } finally {
             dir.deleteRecursively()
@@ -671,7 +691,7 @@ class P708RestoreRoundtripEquivalenceTest {
      * outside the set BEFORE it migrates, so passing 41 with this exact set proves both halves of
      * the gate that the restore whitelist carries.
      */
-    private val v41SupportedSourceVersions = setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L, 41L, 42L, 43L)
+    private val v41SupportedSourceVersions = setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L, 41L, 42L, 43L, 44L)
 
     /**
      * The v41 projection of `import_source_record`: every column a genuine v41 file carries.
@@ -742,11 +762,11 @@ class P708RestoreRoundtripEquivalenceTest {
                 }
                 // The strict path migrates the v41 file onto the current schema and stamps it.
                 assertEquals(
-                    StrictMigrationResult.Migrated(41L, 44L),
+                    StrictMigrationResult.Migrated(41L, 45L),
                     migrateIsolatedSnapshotStrictlyOn(isolated, 41L, v41SupportedSourceVersions),
-                    "the strict path must migrate the v41 snapshot onto the v44 schema through all additive edges",
+                    "the strict path must migrate the v41 snapshot onto the v45 schema through all additive edges",
                 )
-                assertEquals(44L, readAuthoritativeUserVersionOn(isolated), "the strict helper stamps the target version")
+                assertEquals(45L, readAuthoritativeUserVersionOn(isolated), "the strict helper stamps the target version")
                 // The edge's whole write surface is now present and nothing else moved: the guard
                 // count is 2 -> 4 (the UPDATE pair stays, the INSERT pair lands).
                 assertEquals(2L, sessionItemInsertGuardCountOn(isolated), "the v42 INSERT guard pair must land")
@@ -833,8 +853,16 @@ class P708RestoreRoundtripEquivalenceTest {
                     assertEquals(
                         0L,
                         countOn(isolated, "SELECT count(*) FROM $table"),
-                        "$table must land empty on the v41 -> v44 chain",
+                        "$table must land empty on the v41 -> v45 chain",
                     )
+                }
+                originalAmountOwnerTables.forEach { table ->
+                    assertEquals(
+                        1L,
+                        countOn(isolated, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = '$table'"),
+                        "$table must be created by the 44 -> 45 edge",
+                    )
+                    assertEquals(0L, countOn(isolated, "SELECT count(*) FROM $table"), "$table must land empty on a v41 -> v45 migration")
                 }
             }
             // Value-for-value, not merely counts: every seeded row of every seeded owner reads back
@@ -885,11 +913,11 @@ class P708RestoreRoundtripEquivalenceTest {
                     "the snapshot starts on the v43 schema",
                 )
                 assertEquals(
-                    StrictMigrationResult.Migrated(43L, 44L),
+                    StrictMigrationResult.Migrated(43L, 45L),
                     migrateIsolatedSnapshotStrictlyOn(isolated, 43L, v41SupportedSourceVersions),
-                    "the strict path must migrate a genuine v43 snapshot onto the v44 schema",
+                    "the strict path must migrate a genuine v43 snapshot onto the v45 schema",
                 )
-                assertEquals(44L, readAuthoritativeUserVersionOn(isolated))
+                assertEquals(45L, readAuthoritativeUserVersionOn(isolated))
                 assertTrue(foreignKeyCheckOn(isolated).ok, "every seeded v43 foreign key must still hold after the edge")
                 assertEquals(listOf("ok"), readIntegrityCheckRowsOn(isolated), "the migrated v43 copy must pass integrity_check")
                 quickEntryTemplateTables.forEach { table ->
@@ -899,6 +927,14 @@ class P708RestoreRoundtripEquivalenceTest {
                         "$table must be created by the 43 -> 44 edge",
                     )
                     assertEquals(0L, countOn(isolated, "SELECT count(*) FROM $table"), "$table must land empty on a v43 -> v44 migration")
+                }
+                originalAmountOwnerTables.forEach { table ->
+                    assertEquals(
+                        1L,
+                        countOn(isolated, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = '$table'"),
+                        "$table must be created by the 44 -> 45 edge",
+                    )
+                    assertEquals(0L, countOn(isolated, "SELECT count(*) FROM $table"), "$table must land empty on a v43 -> v45 migration")
                 }
                 v41OwnerTables.forEach { table ->
                     assertEquals(
@@ -933,6 +969,15 @@ class P708RestoreRoundtripEquivalenceTest {
             var sourceIntent: QuickEntryOneTapIntent? = null
             JdbcSqliteDriver("jdbc:sqlite:${source.path}").use { sourceDriver ->
                 assertEquals(44L, readAuthoritativeUserVersionOn(sourceDriver), "the source must be a genuine v44 file")
+                assertEquals(
+                    0L,
+                    countOn(
+                        sourceDriver,
+                        "SELECT count(*) FROM sqlite_master WHERE type = 'table' " +
+                            "AND name IN ('transaction_annotation_original_amount', 'manual_create_request_original_amount')",
+                    ),
+                    "a genuine v44 file predates both B13 original-amount tables",
+                )
                 val sourceAdapter = SqlDelightQuickEntryTemplateAdapter(LedgerDatabase(sourceDriver))
                 assertNull(sourceAdapter.findTemplate(ledger, "template-roundtrip"), "the template was deleted before the snapshot")
                 val original = assertNotNull(sourceAdapter.findOneTapIntentByRequest(ledger, request))
@@ -955,6 +1000,20 @@ class P708RestoreRoundtripEquivalenceTest {
             }
             JdbcSqliteDriver("jdbc:sqlite:${snapshot.path}", migrationSqliteProperties()).use { isolated ->
                 assertEquals(44L, readAuthoritativeUserVersionOn(isolated))
+                assertEquals(
+                    StrictMigrationResult.Migrated(44L, LedgerDatabase.Schema.version),
+                    migrateIsolatedSnapshotStrictlyOn(isolated, 44L, v41SupportedSourceVersions),
+                    "the strict path must migrate a genuine v44 snapshot onto the v45 schema",
+                )
+                assertEquals(45L, readAuthoritativeUserVersionOn(isolated))
+                originalAmountOwnerTables.forEach { table ->
+                    assertEquals(
+                        1L,
+                        countOn(isolated, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = '$table'"),
+                        "$table must be created by the 44 -> 45 edge",
+                    )
+                    assertEquals(0L, countOn(isolated, "SELECT count(*) FROM $table"), "$table must land empty on a v44 -> v45 migration")
+                }
                 val adapter = SqlDelightQuickEntryTemplateAdapter(LedgerDatabase(isolated))
                 val recovered = assertNotNull(adapter.findOneTapIntentByRequest(ledger, request))
                 assertEquals(assertNotNull(sourceIntent), recovered)
@@ -969,6 +1028,91 @@ class P708RestoreRoundtripEquivalenceTest {
                 assertEquals(1L, countOn(isolated, "SELECT count(*) FROM quick_entry_one_tap_intent"))
             }
             assertValueIdentical(source.path, snapshot.path, listOf("quick_entry_one_tap_intent"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aV44ToV45OriginalAmountMetadataRoundtripsValueIdentical() {
+        val dir = tempDir()
+        val v44 = File(dir, "source-v44-original.db")
+        val migrated = File(dir, "migrated-v45.db")
+        val snapshot = File(dir, "snapshot-v45.db")
+        try {
+            seedV44QuickEntryLibrary("jdbc:sqlite:${v44.path}")
+            JdbcSqliteDriver("jdbc:sqlite:${v44.path}").use { sourceDriver ->
+                runSnapshotIntoOn(sourceDriver, migrated.path)
+            }
+            val ledger = LedgerId(ledgerId)
+            val transactionId = TransactionId("tx-annotated")
+            val value =
+                OriginalAmountInfo(
+                    originalAmount = Money.ofMinor(1_000L, CurrencyUnit("USD", 2)),
+                    sourceReportedSettlementAmount = Money.ofMinor(7_200L, CurrencyUnit("CNY", 2)),
+                    channel = "channel-roundtrip",
+                    quotedRate = ExactDecimalRate.parse("7.2"),
+                    quotedRateDirection = "1 USD = 7.2 CNY",
+                    source = OriginalAmountSource.USER_ENTERED,
+                    note = "原币备注",
+                    referenceId = "ref-roundtrip",
+                )
+            JdbcSqliteDriver("jdbc:sqlite:${migrated.path}", migrationSqliteProperties()).use { driver ->
+                assertEquals(
+                    StrictMigrationResult.Migrated(44L, 45L),
+                    migrateIsolatedSnapshotStrictlyOn(driver, 44L, v41SupportedSourceVersions),
+                    "the strict path must migrate a genuine v44 snapshot onto the v45 schema",
+                )
+                assertEquals(45L, readAuthoritativeUserVersionOn(driver))
+                val database = LedgerDatabase(driver)
+                val store = SqlDelightTransactionAnnotationStore(database, driver)
+                val requestSnapshot = canonicalTransactionAnnotationSnapshot(transactionId, emptyList(), null, value)
+                val request =
+                    TransactionAnnotationRequest(
+                        ledgerId = ledger,
+                        requestId = AnnotationRequestId("annot-b13-roundtrip"),
+                        transactionId = transactionId,
+                        tagIds = emptyList(),
+                        merchantId = null,
+                        expectedAnnotationRevision = 0L,
+                        expectedCurrentVersionId = TransactionVersionId("tx-annotated-version-1"),
+                        requestSnapshot = requestSnapshot,
+                        inputFingerprint = annotationInputFingerprint(requestSnapshot),
+                        createdAt = Instant.parse("2026-04-01T03:00:00Z"),
+                        originalAmountInfo = value,
+                    )
+                val committed =
+                    store.commitOnce(request) {
+                        DomainResult.Success(TransactionAnnotation(emptyList(), null, value))
+                    }
+                assertIs<TransactionAnnotationResult.Accepted>(committed)
+                database.ledgerQueries.insertManualCreateRequestOriginalAmount(
+                    ledger_id = ledgerId,
+                    request_kind = "EXPENSE",
+                    request_id = "req-original-roundtrip",
+                    original_amount_canonical = checkNotNull(encodeOriginalAmountCanonical(value)),
+                )
+                assertEquals(value, store.load(ledger, transactionId)?.originalAmountInfo)
+                assertEquals(listOf(value), store.loadHistory(ledger, transactionId).orEmpty().mapNotNull { it.originalAmountInfo })
+            }
+            JdbcSqliteDriver("jdbc:sqlite:${migrated.path}").use { migratedDriver ->
+                runSnapshotIntoOn(migratedDriver, snapshot.path)
+            }
+            assertValueIdentical(migrated.path, snapshot.path, originalAmountOwnerTables)
+            JdbcSqliteDriver("jdbc:sqlite:${snapshot.path}").use { snapshotDriver ->
+                assertEquals(LedgerDatabase.Schema.version, readAuthoritativeUserVersionOn(snapshotDriver))
+                val store = SqlDelightTransactionAnnotationStore.forPlatformConfiguredDatabase(LedgerDatabase(snapshotDriver))
+                val loaded = assertNotNull(store.load(ledger, transactionId))
+                val info = assertNotNull(loaded.originalAmountInfo)
+                assertEquals(1_000L, info.originalAmount.minorUnits)
+                assertEquals("USD", info.originalAmount.currency.code)
+                assertEquals(7_200L, info.sourceReportedSettlementAmount?.minorUnits)
+                assertEquals("channel-roundtrip", info.channel)
+                assertEquals(ExactDecimalRate.parse("7.2"), info.quotedRate)
+                assertEquals("1 USD = 7.2 CNY", info.quotedRateDirection)
+                assertEquals("ref-roundtrip", info.referenceId)
+                assertEquals(listOf(info), store.loadHistory(ledger, transactionId).orEmpty().mapNotNull { it.originalAmountInfo })
+            }
         } finally {
             dir.deleteRecursively()
         }
@@ -1453,6 +1597,7 @@ class P708RestoreRoundtripEquivalenceTest {
                     annotationOwnerTables.forEach { table -> driver.execute(null, "DROP TABLE $table", 0) }
                 }
                 quickEntryTemplateTables.forEach { table -> driver.execute(null, "DROP TABLE $table", 0) }
+                originalAmountOwnerTables.forEach { table -> driver.execute(null, "DROP TABLE $table", 0) }
                 manualRequestTables.forEach { table ->
                     driver.execute(null, "ALTER TABLE $table DROP COLUMN annotation_tag_ids", 0)
                     driver.execute(null, "ALTER TABLE $table DROP COLUMN annotation_merchant_id", 0)
@@ -1562,6 +1707,54 @@ class P708RestoreRoundtripEquivalenceTest {
                     outcome = "ACCEPTED",
                 )
                 database.ledgerQueries.insertTransactionAnnotationCommandReceipt(ledgerId, "annot-request-2", "ACCEPTED", "tx-annotated", 2L)
+                if (stage == Stage.V35) {
+                    database.ledgerQueries.insertTransactionAnnotationOriginalAmount(
+                        ledger_id = ledgerId,
+                        transaction_id = "tx-annotated",
+                        annotation_revision = 1L,
+                        original_amount_minor = 1_000L,
+                        original_currency_code = "USD",
+                        original_currency_precision = 2L,
+                        source_reported_settlement_minor = 7_200L,
+                        source_reported_settlement_currency_code = "CNY",
+                        source_reported_settlement_currency_precision = 2L,
+                        channel = "channel-a",
+                        quoted_rate_numerator = "36",
+                        quoted_rate_denominator = "5",
+                        quoted_rate_direction = "1 USD = 7.2 CNY",
+                        original_amount_source = "USER_ENTERED",
+                        note = "travel",
+                        reference_id = "ref-a",
+                    )
+                    database.ledgerQueries.insertTransactionAnnotationOriginalAmount(
+                        ledger_id = ledgerId,
+                        transaction_id = "tx-annotated",
+                        annotation_revision = 2L,
+                        original_amount_minor = 2_000L,
+                        original_currency_code = "USD",
+                        original_currency_precision = 2L,
+                        source_reported_settlement_minor = null,
+                        source_reported_settlement_currency_code = null,
+                        source_reported_settlement_currency_precision = null,
+                        channel = null,
+                        quoted_rate_numerator = null,
+                        quoted_rate_denominator = null,
+                        quoted_rate_direction = null,
+                        original_amount_source = "OTHER",
+                        note = null,
+                        reference_id = null,
+                    )
+                    database.ledgerQueries.insertManualCreateRequestOriginalAmount(
+                        ledger_id = ledgerId,
+                        request_kind = "EXPENSE",
+                        request_id = "req-annotated",
+                        original_amount_canonical =
+                            "original-amount-info/v1|originalMinor=1000|originalCurrency=USD|originalPrecision=2|" +
+                                "settlementMinor=7200|settlementCurrency=CNY|settlementPrecision=2|channel=channel-a|" +
+                                "quotedRate=36/5|quotedRateDirection=1 USD = 7.2 CNY|source=USER_ENTERED|" +
+                                "note=travel|referenceId=ref-a",
+                    )
+                }
             }
 
             // Every leg carries a real budget chain: `32.sqm` is the v32 -> v33 edge, so a file
@@ -2702,6 +2895,8 @@ class P708RestoreRoundtripEquivalenceTest {
         // CURRENT schema fixture, so they must go before the pre-v44 migration recreates them.
         driver.execute(null, "DROP TABLE IF EXISTS quick_entry_one_tap_intent", 0)
         driver.execute(null, "DROP TABLE IF EXISTS quick_entry_template", 0)
+        driver.execute(null, "DROP TABLE IF EXISTS transaction_annotation_original_amount", 0)
+        driver.execute(null, "DROP TABLE IF EXISTS manual_create_request_original_amount", 0)
     }
 
     private fun stageVersion(stage: Stage): Long =
@@ -3244,6 +3439,8 @@ class P708RestoreRoundtripEquivalenceTest {
             "confirmed_transaction_note_update_receipt" -> "ledger_id, request_id"
             "quick_entry_template" -> "ledger_id, template_id"
             "quick_entry_one_tap_intent" -> "ledger_id, intent_id"
+            "transaction_annotation_original_amount" -> "ledger_id, transaction_id, annotation_revision"
+            "manual_create_request_original_amount" -> "ledger_id, request_kind, request_id"
             else -> "rowid"
         }
 

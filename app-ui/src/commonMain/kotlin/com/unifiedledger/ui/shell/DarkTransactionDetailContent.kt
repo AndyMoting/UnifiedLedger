@@ -175,6 +175,8 @@ internal fun DarkDetailContent(
         )
     var relatedExpanded by rememberSaveable(detail.transactionId) { mutableStateOf(false) }
     var merchantExpanded by rememberSaveable(detail.transactionId) { mutableStateOf(false) }
+    val postedSettlementAmount = darkPostedSettlementAmount(detail.legs)
+    val effectiveOriginalInfo = detail.originalAmountInfo ?: annotation?.originalAmountInfo
     val inlineField = inlineState.activeField
     val amountEditing = inlineField == DarkInlineField.AMOUNT
     val noteEditing = inlineField == DarkInlineField.NOTE
@@ -225,6 +227,12 @@ internal fun DarkDetailContent(
             onCancelAmount = onCancelInlineEdit,
             onEditCategory = { onInlineFieldClick(DarkInlineField.CATEGORY) },
         )
+        if (effectiveOriginalInfo != null) {
+            DarkOriginalAmountSummaryCard(
+                info = effectiveOriginalInfo,
+                postedSettlementAmount = postedSettlementAmount,
+            )
+        }
         DarkDetailInfoCard(
             detail = detail,
             noteEditable = noteEditable && !inlineState.isEditing,
@@ -298,8 +306,11 @@ internal fun DarkDetailContent(
         )
         val editOrigin = detail.editOrigin
         val hasVersionHistory = detail.versionHistory.isNotEmpty() || detail.versionHistoryError != null
+        val hasOriginalAmountHistory =
+            detail.originalAmountHistory.any { it.originalAmountInfo != null } ||
+                detail.originalAmountHistoryError != null
         val hasEdit = detail.canEdit && editOrigin != null
-        val moreVisible = routeReplacementActionVisible || hasVersionHistory || hasEdit || detail.canVoid
+        val moreVisible = routeReplacementActionVisible || hasVersionHistory || hasOriginalAmountHistory || hasEdit || detail.canVoid
         if (moreVisible) {
             var moreExpanded by rememberSaveable(detail.transactionId) { mutableStateOf(false) }
             DarkDetailMoreSection(
@@ -314,6 +325,13 @@ internal fun DarkDetailContent(
                 }
                 if (hasVersionHistory) {
                     DarkVersionHistoryCard(detail = detail, onRetry = onRetryVersionHistory)
+                }
+                if (hasOriginalAmountHistory) {
+                    DarkOriginalAmountHistoryCard(
+                        detail = detail,
+                        postedSettlementAmount = postedSettlementAmount,
+                        onRetry = onRetryVersionHistory,
+                    )
                 }
                 if (detail.canEdit && editOrigin != null) {
                     DarkEditSection(

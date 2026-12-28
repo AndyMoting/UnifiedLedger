@@ -1,5 +1,6 @@
 package com.unifiedledger.ui.shell
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -24,6 +25,7 @@ import androidx.compose.ui.unit.sp
 import com.unifiedledger.application.ManualRefundCandidate
 import com.unifiedledger.application.QuickEntryTemplateDraft
 import com.unifiedledger.domain.CurrencyUnit
+import com.unifiedledger.domain.OriginalAmountSource
 import com.unifiedledger.ui.LocalAppearancePreferences
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CoroutineScope
@@ -87,6 +89,20 @@ internal fun DarkQuickEntryContent(
     val accountEditedState = rememberSaveable { mutableStateOf(false) }
     val counterpartyEditedState = rememberSaveable { mutableStateOf(false) }
     val associationEditedState = rememberSaveable { mutableStateOf(false) }
+    val originalAmountTextState = rememberSaveable { mutableStateOf("") }
+    val originalCurrencyCodeState = rememberSaveable { mutableStateOf(DARK_ORIGINAL_AMOUNT_DEFAULT_CURRENCY) }
+    val originalCurrencyPrecisionTextState = rememberSaveable { mutableStateOf(DARK_ORIGINAL_AMOUNT_DEFAULT_PRECISION) }
+    val settlementAmountTextState = rememberSaveable { mutableStateOf("") }
+    val settlementCurrencyCodeState = rememberSaveable { mutableStateOf(DARK_ORIGINAL_AMOUNT_DEFAULT_SETTLEMENT_CURRENCY) }
+    val settlementCurrencyPrecisionTextState = rememberSaveable { mutableStateOf(DARK_ORIGINAL_AMOUNT_DEFAULT_PRECISION) }
+    val channelTextState = rememberSaveable { mutableStateOf("") }
+    val quotedRateTextState = rememberSaveable { mutableStateOf("") }
+    val quotedRateDirectionTextState = rememberSaveable { mutableStateOf("") }
+    val originalSourceState = rememberSaveable { mutableStateOf(OriginalAmountSource.USER_ENTERED) }
+    val originalNoteTextState = rememberSaveable { mutableStateOf("") }
+    val referenceIdTextState = rememberSaveable { mutableStateOf("") }
+    val originalAmountExpandedState = rememberSaveable { mutableStateOf(false) }
+    val originalAmountEditedState = rememberSaveable { mutableStateOf(false) }
     val message = remember { mutableStateOf(prefillResolution?.notice) }
     var showSaveTemplate by remember { mutableStateOf(false) }
     val refundState =
@@ -121,6 +137,20 @@ internal fun DarkQuickEntryContent(
             accountEditedState = accountEditedState,
             counterpartyEditedState = counterpartyEditedState,
             associationEditedState = associationEditedState,
+            originalAmountTextState = originalAmountTextState,
+            originalCurrencyCodeState = originalCurrencyCodeState,
+            originalCurrencyPrecisionTextState = originalCurrencyPrecisionTextState,
+            settlementAmountTextState = settlementAmountTextState,
+            settlementCurrencyCodeState = settlementCurrencyCodeState,
+            settlementCurrencyPrecisionTextState = settlementCurrencyPrecisionTextState,
+            channelTextState = channelTextState,
+            quotedRateTextState = quotedRateTextState,
+            quotedRateDirectionTextState = quotedRateDirectionTextState,
+            originalSourceState = originalSourceState,
+            originalNoteTextState = originalNoteTextState,
+            referenceIdTextState = referenceIdTextState,
+            originalAmountExpandedState = originalAmountExpandedState,
+            originalAmountEditedState = originalAmountEditedState,
         )
 
     val writeLocked = controller.submitting || controller.rechecking || controller.hasUnknownCommit
@@ -144,6 +174,7 @@ internal fun DarkQuickEntryContent(
             counterpartyEdited = draftState.counterpartyEdited,
             associationEdited = draftState.associationEdited,
             pendingCounterpartyName = draftState.newCounterpartyName,
+            originalAmountEdited = draftState.originalAmountEdited,
         )
     SideEffect {
         onActivityChange(activity)
@@ -382,6 +413,13 @@ private fun DarkQuickEntryBody(
             },
             modifier = Modifier.weight(1f).fillMaxWidth(),
         )
+        if (draftState.kind == DarkEntryKind.EXPENSE || draftState.kind == DarkEntryKind.INCOME) {
+            DarkQuickEntryOriginalAmountSection(
+                draftState = draftState,
+                message = message,
+                writeBusy = writeBusy,
+            )
+        }
         DarkQuickEntryDetailsSection(
             kind = draftState.kind,
             options = options,
@@ -547,6 +585,109 @@ internal fun DarkQuickEntryDetailsSection(
         submitting = submitting,
         submitEnabled = submitEnabled,
     )
+}
+
+@Composable
+private fun DarkQuickEntryOriginalAmountSection(
+    draftState: DarkQuickEntryDraftState,
+    message: MutableState<String?>,
+    writeBusy: Boolean,
+) {
+    val colors = DarkLedgerTheme.colors
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = !writeBusy) { draftState.originalAmountExpanded = !draftState.originalAmountExpanded }
+                    .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "原币信息（选填）",
+                color = colors.ink,
+                fontSize = 13.sp,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = if (draftState.originalAmountExpanded) "收起" else "展开",
+                color = colors.muted,
+                fontSize = 12.sp,
+            )
+        }
+        if (draftState.originalAmountExpanded) {
+            val error = (draftState.originalAmountFormResult() as? DarkOriginalAmountFormResult.Invalid)?.message
+            DarkOriginalAmountFormFields(
+                originalAmountText = draftState.originalAmountText,
+                onOriginalAmountChange = {
+                    draftState.originalAmountText = it
+                    draftState.originalAmountEdited = true
+                    message.value = null
+                },
+                originalCurrencyCode = draftState.originalCurrencyCode,
+                onOriginalCurrencyCodeChange = {
+                    draftState.originalCurrencyCode = it
+                    draftState.originalAmountEdited = true
+                },
+                originalCurrencyPrecisionText = draftState.originalCurrencyPrecisionText,
+                onOriginalCurrencyPrecisionChange = {
+                    draftState.originalCurrencyPrecisionText = it
+                    draftState.originalAmountEdited = true
+                },
+                settlementAmountText = draftState.settlementAmountText,
+                onSettlementAmountChange = {
+                    draftState.settlementAmountText = it
+                    draftState.originalAmountEdited = true
+                },
+                settlementCurrencyCode = draftState.settlementCurrencyCode,
+                onSettlementCurrencyCodeChange = {
+                    draftState.settlementCurrencyCode = it
+                    draftState.originalAmountEdited = true
+                },
+                settlementCurrencyPrecisionText = draftState.settlementCurrencyPrecisionText,
+                onSettlementCurrencyPrecisionChange = {
+                    draftState.settlementCurrencyPrecisionText = it
+                    draftState.originalAmountEdited = true
+                },
+                channel = draftState.channelText,
+                onChannelChange = {
+                    draftState.channelText = it
+                    draftState.originalAmountEdited = true
+                },
+                quotedRateText = draftState.quotedRateText,
+                onQuotedRateChange = {
+                    draftState.quotedRateText = it
+                    draftState.originalAmountEdited = true
+                },
+                quotedRateDirection = draftState.quotedRateDirectionText,
+                onQuotedRateDirectionChange = {
+                    draftState.quotedRateDirectionText = it
+                    draftState.originalAmountEdited = true
+                },
+                source = draftState.originalSource,
+                onSourceChange = {
+                    draftState.originalSource = it
+                    draftState.originalAmountEdited = true
+                },
+                note = draftState.originalNoteText,
+                onNoteChange = {
+                    draftState.originalNoteText = it
+                    draftState.originalAmountEdited = true
+                },
+                referenceId = draftState.referenceIdText,
+                onReferenceIdChange = {
+                    draftState.referenceIdText = it
+                    draftState.originalAmountEdited = true
+                },
+                enabled = !writeBusy,
+                onClear = {
+                    draftState.clearOriginalAmountDraft()
+                    message.value = null
+                },
+                error = error,
+            )
+        }
+    }
 }
 
 @Composable
