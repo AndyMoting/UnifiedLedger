@@ -256,12 +256,11 @@ internal class SqlDelightP806SnapshotReader(
                     .executeAsList()
                     .map { row -> P806ForecastFormalLink(occurrenceKey = row.occurrence_key, transactionId = row.transaction_id) }
             val occurrences = cashflowForecastOccurrences(request.ledgerId, links)
+            // SQLDelight maps a single-column SELECT directly to that column's Kotlin type.
             val calculatedAtEpochMs =
                 database.ledgerQueries
                     .p806CashflowForecastCalculatedAtEpochMs()
                     .executeAsOne()
-                    .calculated_at_epoch_ms
-                    ?: throw P806InvalidProjection("forecast snapshot calculated_at_epoch_ms is absent")
             P806SnapshotResult.Success(
                 P806CashflowForecastSnapshot(
                     catalogVersion = version,
