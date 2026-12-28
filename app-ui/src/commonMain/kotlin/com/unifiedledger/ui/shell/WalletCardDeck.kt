@@ -45,9 +45,12 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
@@ -55,6 +58,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -63,6 +67,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
@@ -104,6 +109,48 @@ private const val WALLET_AMOUNT_MIN_FONT_SIZE_SP: Float = 8f
 private const val WALLET_INLINE_MIN_FONT_SIZE_SP: Float = 15f
 private const val WALLET_AMOUNT_DECIMAL_SCALE: Float = 0.68f
 
+private data class WalletDeckPointerKey(
+    val ledgerId: String,
+    val ledgerGenerationKey: Int,
+    val activeAccountId: AccountId,
+)
+
+/**
+ * Live deck-space geometry of the rendered peel handle. Pointer-down arbitration maps the handle's
+ * current layout coordinates into the deck's coordinate space (including graphicsLayer translation,
+ * scale and hover lift) and returns no reserved region while the handle is not rendered.
+ */
+private class WalletDeckHandleArbitration {
+    var deckCoordinates: LayoutCoordinates? = null
+    var handleCoordinates: LayoutCoordinates? = null
+
+    fun reservedRegions(): List<WalletDeckReservedRegion> {
+        val deck = deckCoordinates ?: return emptyList()
+        val handle = handleCoordinates ?: return emptyList()
+        if (!deck.isAttached || !handle.isAttached) return emptyList()
+        val width = handle.size.width.toFloat()
+        val height = handle.size.height.toFloat()
+        if (width <= 0f || height <= 0f) return emptyList()
+        val topLeft = runCatching { deck.localPositionOf(handle, Offset.Zero) }.getOrNull() ?: return emptyList()
+        val bottomRight = runCatching { deck.localPositionOf(handle, Offset(width, height)) }.getOrNull() ?: return emptyList()
+        val left = minOf(topLeft.x, bottomRight.x)
+        val top = minOf(topLeft.y, bottomRight.y)
+        val right = maxOf(topLeft.x, bottomRight.x)
+        val bottom = maxOf(topLeft.y, bottomRight.y)
+        if (!left.isFinite() || !top.isFinite() || !right.isFinite() || !bottom.isFinite()) return emptyList()
+        if (right <= left || bottom <= top) return emptyList()
+        return listOf(
+            WalletDeckReservedRegion(
+                owner = WALLET_DECK_PEEL_FILM_HANDLE_OWNER,
+                left = left,
+                top = top,
+                right = right,
+                bottom = bottom,
+            ),
+        )
+    }
+}
+
 /** Combined highlight strength the scrim must defend against, including the metallic sheen bands. */
 internal const val SCRIM_HIGHLIGHT_ALPHA_PLAIN: Float = 0.24f
 internal const val SCRIM_HIGHLIGHT_ALPHA_TEXTURED: Float = 0.40f
@@ -131,6 +178,7 @@ internal fun WalletCardDeck(
     activeAccountId: AccountId?,
     onSelectAccount: (AccountId) -> Unit,
     onOpenAccountFlow: (AccountId) -> Unit,
+    peel: CardPeelController,
     modifier: Modifier = Modifier,
     availableHeightDp: Int? = null,
     ledgerId: String = "",
@@ -144,6 +192,9 @@ internal fun WalletCardDeck(
     val density = LocalDensity.current
     val hapticFeedback = LocalHapticFeedback.current
     val playSound = rememberPlatformSoundFeedback()
+    peel.travelPx = with(density) { CARD_PEEL_TRAVEL_DISTANCE_DP.dp.toPx() }
+    peel.touchSlopPx = with(density) { WALLET_DECK_GESTURE_TOUCH_SLOP.dp.toPx() }
+    val handleArbitration = remember { WalletDeckHandleArbitration() }
     var customizeTargetId by remember { mutableStateOf<AccountId?>(null) }
     var showAllAccounts by remember { mutableStateOf(false) }
     var headersExpanded by rememberSaveable { mutableStateOf(true) }
@@ -157,6 +208,12 @@ internal fun WalletCardDeck(
         )
     val main = layout.main ?: return
     val mainId = main.account.accountId
+    val deckPointerKey =
+        WalletDeckPointerKey(
+            ledgerId = ledgerId,
+            ledgerGenerationKey = ledgerGenerationKey,
+            activeAccountId = mainId,
+        )
     val cycleIds = layout.cycleAccountIds
     val customizeTarget = accounts.firstOrNull { it.account.accountId == customizeTargetId }
     val tiltProvider = LocalCardTiltProvider.current
@@ -188,19 +245,23 @@ internal fun WalletCardDeck(
         )
         onDispose {}
     }
+    DisposableEffect(peel) {
+        onDispose { peel.abort() }
+    }
     val focusRequester = remember { FocusRequester() }
-    val feedbackGate = remember(policy) { WalletDeckSelectionFeedback(policy) }
-    var gestureState by remember { mutableStateOf(WalletDeckGestureState()) }
-    val dragMotion = remember { WalletDeckDragMotion() }
+    val feedbackGate = remember(policy, deckPointerKey) { WalletDeckSelectionFeedback(policy) }
+    var gestureState by remember(deckPointerKey) { mutableStateOf(WalletDeckGestureState()) }
+    val dragMotion = remember(deckPointerKey) { WalletDeckDragMotion() }
     var deckWidthPx by remember { mutableFloatStateOf(0f) }
-    val rotateBase = remember { mutableFloatStateOf(0f) }
-    val rotateOrigin = remember { mutableFloatStateOf(0f) }
+    val rotateBase = remember(deckPointerKey) { mutableFloatStateOf(0f) }
+    val rotateOrigin = remember(deckPointerKey) { mutableFloatStateOf(0f) }
     val gestureContext =
         walletDeckGestureContext(
             layout = layout,
             activeAccountId = mainId,
             pxPerDp = density.density,
             deckWidth = deckWidthPx.takeIf { it > 0f } ?: Float.POSITIVE_INFINITY,
+            reservedRegions = emptyList(),
         )
     val emitConfirmation: () -> Boolean = {
         feedbackGate.confirm(
@@ -216,8 +277,16 @@ internal fun WalletCardDeck(
     }
     val onGestureEvent: (WalletDeckGestureEvent, WalletDeckGestureContext) -> WalletDeckGestureTransition =
         { event, context ->
+            val effectiveContext =
+                if (event is WalletDeckGestureEvent.PointerDown) {
+                    // Arbitrate against the rendered handle bounds, never a static rectangle or an
+                    // absent handle region.
+                    context.copy(reservedRegions = handleArbitration.reservedRegions())
+                } else {
+                    context
+                }
             val previous = gestureState
-            val transition = walletDeckGestureReduce(previous, event, context)
+            val transition = walletDeckGestureReduce(previous, event, effectiveContext)
             gestureState = transition.state
             when (event) {
                 is WalletDeckGestureEvent.PointerDown -> {
@@ -280,7 +349,7 @@ internal fun WalletCardDeck(
             if (event is WalletDeckGestureEvent.PointerUp) feedbackGate.endGesture()
             transition
         }
-    LaunchedEffect(dragMotion.isAnimating) {
+    LaunchedEffect(dragMotion, dragMotion.isAnimating) {
         if (!dragMotion.isAnimating) return@LaunchedEffect
         var lastNanos = 0L
         while (dragMotion.isAnimating) {
@@ -363,9 +432,11 @@ internal fun WalletCardDeck(
                 Modifier
                     .fillMaxWidth()
                     .onSizeChanged { deckWidthPx = it.width.toFloat() }
+                    .onGloballyPositioned { handleArbitration.deckCoordinates = it }
                     .then(
                         rememberWalletDeckGestureModifier(
                             context = gestureContext,
+                            resetKey = deckPointerKey,
                             onGestureEvent = onGestureEvent,
                         ),
                     ),
@@ -379,6 +450,7 @@ internal fun WalletCardDeck(
                 WalletDeckMainCard(
                     item = main,
                     masked = masked,
+                    peel = peel,
                     ledgerId = ledgerId,
                     ledgerGenerationKey = ledgerGenerationKey,
                     scopedStoredEncoded = if (ledgerId.isNotBlank()) preferences.accountCardFace(ledgerId, mainId.value) else null,
@@ -389,6 +461,7 @@ internal fun WalletCardDeck(
                     hovered = gestureState.hoverAccountId == mainId,
                     sensorTilt = { sensorTilt.value },
                     imageStore = imageStore,
+                    onHandleCoordinatesChanged = { coordinates -> handleArbitration.handleCoordinates = coordinates },
                     onVisibilityChanged = { visible -> primaryCardVisible = visible },
                     onToggleHeaders = { headersExpanded = !headersExpanded },
                     onOpenFlow = { onOpenAccountFlow(mainId) },
@@ -509,6 +582,7 @@ internal fun AccountCardBadge(
 private fun WalletDeckMainCard(
     item: WalletCardAccount,
     masked: Boolean,
+    peel: CardPeelController,
     ledgerId: String,
     ledgerGenerationKey: Int,
     scopedStoredEncoded: String?,
@@ -518,6 +592,7 @@ private fun WalletDeckMainCard(
     hovered: Boolean,
     sensorTilt: () -> CardTilt,
     imageStore: AccountCardImageStore,
+    onHandleCoordinatesChanged: (LayoutCoordinates?) -> Unit = {},
     onVisibilityChanged: (Boolean) -> Unit = {},
     onToggleHeaders: () -> Unit,
     onOpenFlow: () -> Unit,
@@ -539,7 +614,8 @@ private fun WalletDeckMainCard(
     val badgeInk = chooseCardBadgeInk(face)
     val badgeGlyph = accountCardBadgeGlyph(face, item.account.name)
     val typeLabel = walletCardTypeLabel(item)
-    val bodyTarget = walletDeckMainBodyTarget(item, masked)
+    val peelView = cardPeelPresentation(peel.state, globalMasked = masked)
+    val bodyTarget = walletDeckMainBodyTarget(item, privacyHidden = peelView.amountsHidden)
     val activeHeaderTarget = walletDeckActiveHeaderTarget(item, headersExpanded)
     val customizeTarget = walletDeckCustomizeTarget(item)
     val interactionSource = remember { MutableInteractionSource() }
@@ -630,7 +706,7 @@ private fun WalletDeckMainCard(
             ink = ink,
             badgeInk = badgeInk,
             badgeGlyph = badgeGlyph,
-            masked = masked,
+            peelView = peelView,
             ledgerId = ledgerId,
             ledgerGenerationKey = ledgerGenerationKey,
             bodyTarget = bodyTarget,
@@ -641,7 +717,20 @@ private fun WalletDeckMainCard(
             onToggleHeaders = onToggleHeaders,
             interactionSource = interactionSource,
             onCustomize = onCustomize,
+            persistenceMessage = peel.persistenceMessage,
+            onRetryPersistence = { peel.retryPersistence() },
         )
+        if (!peelView.globallyMasked) {
+            if (peelView.showFilm) {
+                CardPeelFilmLayer(view = peelView, modifier = Modifier.matchParentSize())
+            }
+            CardPeelHandle(
+                controller = peel,
+                view = peelView,
+                modifier = Modifier.align(Alignment.BottomEnd),
+                onCoordinatesChanged = onHandleCoordinatesChanged,
+            )
+        }
     }
 }
 
@@ -874,7 +963,7 @@ private fun ActiveCardContent(
     ink: Color,
     badgeInk: Color,
     badgeGlyph: String,
-    masked: Boolean,
+    peelView: CardPeelPresentation,
     ledgerId: String,
     ledgerGenerationKey: Int,
     bodyTarget: WalletDeckHitTarget,
@@ -885,6 +974,8 @@ private fun ActiveCardContent(
     onToggleHeaders: () -> Unit,
     interactionSource: MutableInteractionSource,
     onCustomize: () -> Unit,
+    persistenceMessage: String?,
+    onRetryPersistence: () -> Unit,
 ) {
     val activeHeaderActionLabel = if (headersExpanded) "收起其他账户卡头" else "展开其他账户卡头"
     Column(
@@ -949,6 +1040,39 @@ private fun ActiveCardContent(
                         .padding(horizontal = 10.dp, vertical = 6.dp),
             )
         }
+        if (persistenceMessage != null) {
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = persistenceMessage,
+                    color = ink,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = CARD_PEEL_PERSIST_RETRY_LABEL,
+                    color = ink,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier =
+                        Modifier
+                            .clip(RoundedCornerShape(DarkLedgerTheme.style.controlCornerRadius))
+                            .background(if (ink == Color.White) Color.Black.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.4f))
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = CARD_PEEL_PERSIST_RETRY_LABEL,
+                                onClick = onRetryPersistence,
+                            ).semantics { contentDescription = CARD_PEEL_PERSIST_RETRY_LABEL }
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
+        }
         Column(
             modifier =
                 Modifier
@@ -961,13 +1085,14 @@ private fun ActiveCardContent(
                         onClickLabel = "查看账户流水",
                         onClick = onOpenFlow,
                     ).semantics { contentDescription = bodyTarget.contentDescription }
+                    .then(if (peelView.globallyMasked) Modifier else Modifier.peelRevealClip(peelView.edgeFraction))
                     .padding(bottom = 14.dp),
             verticalArrangement = Arrangement.Bottom,
         ) {
             WalletBalanceRow(
                 item = item,
                 ink = ink,
-                masked = masked,
+                peelView = peelView,
                 ledgerId = ledgerId,
                 ledgerGenerationKey = ledgerGenerationKey,
             )
@@ -979,12 +1104,13 @@ private fun ActiveCardContent(
 private fun WalletBalanceRow(
     item: WalletCardAccount,
     ink: Color,
-    masked: Boolean,
+    peelView: CardPeelPresentation,
     ledgerId: String,
     ledgerGenerationKey: Int,
 ) {
+    // Mask first: masked or fully covered balances never format or measure the real amount.
     val previewText =
-        if (masked) {
+        if (!peelView.showsBalanceText) {
             QUIET_AMOUNT_MASK_PLACEHOLDER
         } else {
             splitQuietAmount(
@@ -1015,18 +1141,25 @@ private fun WalletBalanceRow(
         remember(previewText, textMeasurer, density, probeStyle) {
             (textMeasurer.measure(AnnotatedString(previewText), style = probeStyle).size.width / density.density).dp
         }
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+    // The peel handle owns the card's bottom-right corner: keep the balance row clear of that
+    // column so the reveal action and amount are never hidden under the handle.
+    BoxWithConstraints(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(end = WALLET_DECK_PEEL_FILM_HANDLE_DP.dp),
+    ) {
         val spacing = 8.dp
         val inlineAvailable = (maxWidth - actionWidth - spacing).coerceAtLeast(0.dp)
         val inlineFontSize = walletFittedFontSize(baseAmountWidth, inlineAvailable)
         if (inlineAvailable > 0.dp && inlineFontSize >= WALLET_INLINE_MIN_FONT_SIZE_SP) {
             Row(verticalAlignment = Alignment.Bottom) {
                 Column(modifier = Modifier.weight(1f)) {
-                    WalletBalanceLabel(ink = ink)
+                    WalletBalanceLabel(ink = ink, maskedNotice = peelView.maskedNotice)
                     WalletAmount(
                         item = item,
                         ink = ink,
-                        masked = masked,
+                        peelView = peelView,
                         ledgerId = ledgerId,
                         ledgerGenerationKey = ledgerGenerationKey,
                         fontSizeSp = inlineFontSize,
@@ -1044,11 +1177,11 @@ private fun WalletBalanceRow(
         } else {
             val stackedFontSize = walletFittedFontSize(baseAmountWidth, maxWidth)
             Column(modifier = Modifier.fillMaxWidth()) {
-                WalletBalanceLabel(ink = ink)
+                WalletBalanceLabel(ink = ink, maskedNotice = peelView.maskedNotice)
                 WalletAmount(
                     item = item,
                     ink = ink,
-                    masked = masked,
+                    peelView = peelView,
                     ledgerId = ledgerId,
                     ledgerGenerationKey = ledgerGenerationKey,
                     fontSizeSp = stackedFontSize,
@@ -1067,9 +1200,12 @@ private fun WalletBalanceRow(
 }
 
 @Composable
-private fun WalletBalanceLabel(ink: Color) {
+private fun WalletBalanceLabel(
+    ink: Color,
+    maskedNotice: String? = null,
+) {
     Text(
-        text = "余额",
+        text = maskedNotice ?: "余额",
         color = ink,
         fontSize = 12.sp,
         maxLines = 1,
@@ -1080,17 +1216,20 @@ private fun WalletBalanceLabel(ink: Color) {
 private fun WalletAmount(
     item: WalletCardAccount,
     ink: Color,
-    masked: Boolean,
+    peelView: CardPeelPresentation,
     ledgerId: String,
     ledgerGenerationKey: Int,
     fontSizeSp: Float,
 ) {
+    val concealed = !peelView.showsBalanceText
+    val amountModifier = Modifier.clearAndSetSemantics {}
     QuietAmountText(
         minorUnits = item.account.minorUnits,
+        modifier = amountModifier,
         precision = item.account.currency.precision,
         currencyCode = item.account.currency.code,
-        masked = masked,
-        animate = true,
+        masked = concealed,
+        animate = !peelView.globallyMasked,
         ledgerId = ledgerId,
         objectKey = item.account.accountId.value,
         ledgerGenerationKey = ledgerGenerationKey,
@@ -1100,6 +1239,21 @@ private fun WalletAmount(
         fontWeight = FontWeight.SemiBold,
     )
 }
+
+/** Clips a balance surface to the revealed region right of [edgeFraction] without touching layout. */
+private fun Modifier.peelRevealClip(edgeFraction: Float): Modifier =
+    drawWithContent {
+        val fraction = edgeFraction.coerceIn(0f, 1f)
+        val left = size.width * fraction
+        when {
+            left <= 0f -> drawContent()
+            left >= size.width -> Unit
+            else ->
+                clipRect(left = left, top = 0f, right = size.width, bottom = size.height) {
+                    this@drawWithContent.drawContent()
+                }
+        }
+    }
 
 private fun walletFittedFontSize(
     baseWidth: Dp,

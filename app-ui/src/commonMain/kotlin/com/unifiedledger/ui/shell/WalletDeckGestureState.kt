@@ -27,7 +27,7 @@ internal enum class WalletDeckGestureRegion {
 
 /**
  * An explicitly reserved screen region (in deck-local pixels) owned by another gesture, such as the
- * peel-film handle in the top-right corner. A pointer down inside it is never claimed by the deck
+ * peel-film handle in the bottom-right corner of the main card. A pointer down inside it is never claimed by the deck
  * state machine so the reserved owner can handle it first.
  */
 internal data class WalletDeckReservedRegion(
@@ -48,15 +48,17 @@ internal data class WalletDeckReservedRegion(
             pxPerDp: Float = 1f,
             widthDp: Float = WALLET_DECK_PEEL_FILM_HANDLE_DP,
             heightDp: Float = WALLET_DECK_PEEL_FILM_HANDLE_DP,
+            cardHeightDp: Float = WALLET_DECK_MAIN_CARD_HEIGHT_DP.toFloat(),
         ): WalletDeckReservedRegion {
             val width = widthDp * pxPerDp
             val height = heightDp * pxPerDp
+            val cardBottom = cardHeightDp * pxPerDp
             return WalletDeckReservedRegion(
                 owner = WALLET_DECK_PEEL_FILM_HANDLE_OWNER,
                 left = (deckWidth - width).coerceAtLeast(0f),
-                top = 0f,
+                top = (cardBottom - height).coerceAtLeast(0f),
                 right = deckWidth.coerceAtLeast(0f),
-                bottom = height.coerceAtLeast(0f),
+                bottom = cardBottom.coerceAtLeast(0f),
             )
         }
     }

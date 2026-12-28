@@ -20,10 +20,11 @@ import kotlin.time.TimeSource
 internal fun rememberWalletDeckGestureModifier(
     context: WalletDeckGestureContext,
     onGestureEvent: (WalletDeckGestureEvent, WalletDeckGestureContext) -> WalletDeckGestureTransition,
+    resetKey: Any? = Unit,
 ): Modifier {
     val latestContext = rememberUpdatedState(context)
     val latestHandler = rememberUpdatedState(onGestureEvent)
-    return Modifier.pointerInput(Unit) {
+    return Modifier.pointerInput(resetKey) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             val pointerId = down.id.walletGestureId()
