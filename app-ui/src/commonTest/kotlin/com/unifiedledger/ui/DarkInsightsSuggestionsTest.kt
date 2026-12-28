@@ -80,6 +80,7 @@ import com.unifiedledger.ui.shell.darkSuggestionEvidenceTexts
 import com.unifiedledger.ui.shell.darkSuggestionExplanation
 import com.unifiedledger.ui.shell.darkSuggestionPrefillCandidate
 import com.unifiedledger.ui.shell.darkSuggestionRetryAction
+import com.unifiedledger.ui.shell.darkSuggestionScopeCurrency
 import com.unifiedledger.ui.shell.darkSuggestionStoredState
 import com.unifiedledger.ui.shell.dashboardThemeModules
 import com.unifiedledger.ui.shell.showsRetry
@@ -826,7 +827,11 @@ class DarkInsightsSuggestionsTest {
                 ).value
             val novemberRecurring = novemberSnapshot.recurringItems.single()
             assertEquals(expectedKey, novemberRecurring.recurringId)
-            assertEquals(nowMs, novemberRecurring.dueAtEpochMs)
+            assertEquals(
+                Instant.parse("2026-11-15T15:59:59.999Z").toEpochMilliseconds(),
+                novemberRecurring.dueAtEpochMs,
+                "today's due instant is the Shanghai end of day, still eligible when evaluation runs later",
+            )
             assertEquals(4_200L, novemberRecurring.expectedAmountMinor)
             assertEquals(categoryId, novemberRecurring.categoryId)
             val novemberSpending = novemberSnapshot.categorySpending.single()

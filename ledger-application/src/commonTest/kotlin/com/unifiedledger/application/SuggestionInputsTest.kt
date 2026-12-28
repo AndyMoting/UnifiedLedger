@@ -42,6 +42,8 @@ class SuggestionInputsTest {
     private val selectedMonth = YearMonth(2026, 3)
     private val nearMidnightNowMs = Instant.parse("2026-03-15T15:59:59.500Z").toEpochMilliseconds()
 
+    private fun shanghaiDayEndMinusOne(date: LocalDate): Long = MonthlyBuckets.dayEndExclusive(date).toEpochMilliseconds() - 1L
+
     private fun revision(
         planId: RecurringBillPlanId = RecurringBillPlanId("plan-fixed"),
         amountKind: RecurringBillAmountKind = RecurringBillAmountKind.FIXED,
@@ -262,7 +264,7 @@ class SuggestionInputsTest {
         assertEquals(categoryFood, fixedItem.categoryId)
         assertEquals(4_200L, fixedItem.expectedAmountMinor)
         assertEquals("", fixedItem.displayName, "untrusted display text never reaches the item")
-        assertEquals(nearMidnightNowMs, fixedItem.dueAtEpochMs, "today's due instant is the captured now")
+        assertEquals(shanghaiDayEndMinusOne(LocalDate(2026, 3, 15)), fixedItem.dueAtEpochMs, "today's due instant is the Shanghai end of day")
         assertEquals(
             MonthlyBuckets.dayStart(LocalDate(2026, 3, 16)).toEpochMilliseconds(),
             byId.getValue(keyOf(tomorrowRevision, tomorrow)).dueAtEpochMs,
@@ -321,7 +323,7 @@ class SuggestionInputsTest {
             fun keyOf(date: RecurringBillDate): String = RecurringBillOccurrenceKey(ledger, rev.planId, date).value
 
             assertEquals(4, items.size, "today..today+3 map and today+4 is outside the date window")
-            assertEquals(nowMs, byId.getValue(keyOf(dates[0])).dueAtEpochMs, "today uses the captured now")
+            assertEquals(shanghaiDayEndMinusOne(startDate), byId.getValue(keyOf(dates[0])).dueAtEpochMs, "today uses the Shanghai end of day")
             for (index in 1..3) {
                 assertEquals(
                     MonthlyBuckets.dayStart(dates[index].toLocalDate()).toEpochMilliseconds(),
@@ -354,7 +356,7 @@ class SuggestionInputsTest {
         val aprilItems = suggestionRecurringItems(mapping, cny, YearMonth(2026, 4), monthEndToday, monthEndNow)
         assertEquals(setOf(keyOf(RecurringBillDate(2026, 3, 31))), marchItems.map { item -> item.recurringId }.toSet())
         assertEquals(setOf(keyOf(RecurringBillDate(2026, 4, 1))), aprilItems.map { item -> item.recurringId }.toSet())
-        assertEquals(monthEndNow, marchItems.single().dueAtEpochMs)
+        assertEquals(shanghaiDayEndMinusOne(LocalDate(2026, 3, 31)), marchItems.single().dueAtEpochMs)
         assertEquals(
             MonthlyBuckets.dayStart(LocalDate(2026, 4, 1)).toEpochMilliseconds(),
             aprilItems.single().dueAtEpochMs,
@@ -524,7 +526,7 @@ class SuggestionInputsTest {
             )
         assertEquals(1, ready.inputs.recurringItems.size)
         assertEquals(
-            nearMidnightNowMs,
+            shanghaiDayEndMinusOne(LocalDate(2026, 3, 15)),
             ready.inputs.recurringItems
                 .single()
                 .dueAtEpochMs,

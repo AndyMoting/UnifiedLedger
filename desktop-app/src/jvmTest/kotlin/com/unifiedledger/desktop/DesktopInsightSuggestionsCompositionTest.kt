@@ -9,6 +9,7 @@ import com.unifiedledger.application.ManualExpenseSaveResult
 import com.unifiedledger.application.ManualExpenseSubmissionResult
 import com.unifiedledger.application.MonthlyBuckets
 import com.unifiedledger.application.QueryMonthlyActivity
+import com.unifiedledger.application.RECURRING_DUE_SOON_WINDOW_MS
 import com.unifiedledger.application.RecurringBillOperationResult
 import com.unifiedledger.application.RecurringBillPlanInput
 import com.unifiedledger.application.RecurringBillPlanRecord
@@ -177,9 +178,7 @@ class DesktopInsightSuggestionsCompositionTest {
                 assertTrue(gateway.suggestionInputsAvailable)
                 assertEquals(graph.facade.currency, gateway.ledgerCurrency)
 
-                val beforeReadMs = graph.ledgerClock.now().toEpochMilliseconds()
                 val envelope = gateway.loadSuggestionInputsForLanding(currentMonth, graph.facade.currency)
-                val afterReadMs = graph.ledgerClock.now().toEpochMilliseconds()
                 assertNotNull(envelope.generation)
                 val inputs = assertIs<DarkSuggestionInputsRead.Ready>(envelope.value).inputs
                 assertTrue(depths.contains(1), "the suggestion read resolves the facade while the lease is held")
@@ -191,9 +190,10 @@ class DesktopInsightSuggestionsCompositionTest {
                 assertEquals(4_200L, recurring.expectedAmountMinor)
                 assertTrue(recurring.active)
                 assertEquals("", recurring.displayName)
-                assertTrue(
-                    recurring.dueAtEpochMs!! in beforeReadMs..afterReadMs,
-                    "today's occurrence due instant is the read clock instant captured inside the same lease",
+                assertEquals(
+                    MonthlyBuckets.dayEndExclusive(MonthlyBuckets.localDate(capturedNow)).toEpochMilliseconds() - 1L,
+                    recurring.dueAtEpochMs,
+                    "today's occurrence due instant is the last millisecond of today's Shanghai calendar day",
                 )
                 val spending = inputs.categorySpending.single()
                 assertEquals(CategoryId(DEFAULT_EXPENSE_GROUP_ID), spending.categoryId)
@@ -201,6 +201,16 @@ class DesktopInsightSuggestionsCompositionTest {
                 assertEquals(10_000L, spending.previousPeriodExpenseMinorUnits)
 
                 val nowEpochMs = graph.ledgerClock.now().toEpochMilliseconds()
+                val windowEndMs =
+                    if (nowEpochMs > Long.MAX_VALUE - RECURRING_DUE_SOON_WINDOW_MS) {
+                        Long.MAX_VALUE
+                    } else {
+                        nowEpochMs + RECURRING_DUE_SOON_WINDOW_MS
+                    }
+                assertTrue(
+                    recurring.dueAtEpochMs!! in nowEpochMs..windowEndMs,
+                    "today's end-of-day due instant stays inside the engine [now, now + 3d] window at evaluation time",
+                )
                 val snapshot =
                     com.unifiedledger.application.LocalSuggestionSnapshot(
                         scope =

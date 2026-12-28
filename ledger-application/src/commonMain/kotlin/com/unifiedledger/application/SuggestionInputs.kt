@@ -60,10 +60,12 @@ private val handledRecurringStages =
  * (DRAFT_READY, LINKED_CONFIRMED, SKIPPED, UNKNOWN_COMMIT_FROZEN) and occurrences with an
  * ACTIVE link are excluded rather than emitted inactive.
  *
- * The due instant keeps the engine's half-open-aware `[now, now + 3d]` window aligned with the
- * date window: today's occurrence uses [nowEpochMs] (eligible exactly now), and today+1..today+3
- * use the start of that calendar day in Asia/Shanghai, which is always inside `now + 3d` for
- * any instant today and still inside the date window. Untrusted display text is never copied.
+ * The due instant keeps the engine's `[now, now + 3d]` window aligned with the date window:
+ * today's occurrence uses the last millisecond of today's Asia/Shanghai calendar day (never
+ * earlier than the captured [nowEpochMs]), so it stays eligible for the whole day even when
+ * evaluation runs later than the read; today+1..today+3 use the start of that calendar day in
+ * Asia/Shanghai, which is always inside `now + 3d` for any instant today and still inside the
+ * date window. Untrusted display text is never copied.
  */
 fun suggestionRecurringItems(
     overview: RecurringBillOverview,
@@ -74,6 +76,7 @@ fun suggestionRecurringItems(
 ): List<SuggestionRecurringItem> {
     val todayDate = today.toLocalDate()
     val windowEndDate = todayDate.plus(RECURRING_DUE_SOON_DATE_DAYS, DateTimeUnit.DAY)
+    val todayEndMinusOneMs = MonthlyBuckets.dayEndExclusive(todayDate).toEpochMilliseconds() - 1L
     return overview.occurrences
         .mapNotNull { view ->
             val revision = view.revision
@@ -94,7 +97,7 @@ fun suggestionRecurringItems(
             if (view.links.any { link -> link.state == RecurringBillOccurrenceLinkState.ACTIVE }) return@mapNotNull null
             val dueAtEpochMs =
                 if (scheduledDate == todayDate) {
-                    nowEpochMs
+                    maxOf(todayEndMinusOneMs, nowEpochMs)
                 } else {
                     MonthlyBuckets.dayStart(scheduledDate).toEpochMilliseconds()
                 }
