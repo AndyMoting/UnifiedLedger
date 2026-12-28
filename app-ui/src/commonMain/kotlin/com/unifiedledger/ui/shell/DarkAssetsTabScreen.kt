@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -80,6 +81,7 @@ fun DarkAssetsTabScreen(
             ledgerId = readGateway?.ledgerId,
             recoveryGeneration = ledgerGenerationKey,
         )
+    val effectiveLedgerId = ledgerId.ifBlank { ledgerScope.ledgerId?.value.orEmpty() }
     var loadedSnapshot by remember { mutableStateOf<DarkAssetsSnapshot?>(null) }
     var deckState by
         rememberSaveable(
@@ -278,7 +280,7 @@ fun DarkAssetsTabScreen(
             currentSnapshot != null -> {
                 DarkAssetsLoaded(
                     data = currentSnapshot.data,
-                    ledgerId = ledgerId,
+                    ledgerId = effectiveLedgerId,
                     ledgerGenerationKey = ledgerGenerationKey,
                     createExpanded = createExpanded,
                     createName = createName,
@@ -339,6 +341,7 @@ private fun DarkAssetsLoaded(
     onHeaderStateChange: ((title: String, progress: Float) -> Unit)? = null,
 ) {
     val colors = DarkLedgerTheme.colors
+    val hostTiltModality = LocalCardTiltModality.current
     val walletAccounts = darkWalletCardAccounts(data)
     val activeWalletAccount = walletAccounts.firstOrNull { it.account.accountId == activeAccountId }
     var showAccountManager by remember { mutableStateOf(false) }
@@ -460,18 +463,25 @@ private fun DarkAssetsLoaded(
             }
             if (walletAccounts.isNotEmpty()) {
                 item(key = "wallet-deck") {
-                    WalletCardDeck(
-                        accounts = walletAccounts,
-                        activeAccountId = activeAccountId,
-                        onSelectAccount = onSelectDeckAccount,
-                        ledgerId = ledgerId,
-                        ledgerGenerationKey = ledgerGenerationKey,
-                        onOpenAccountFlow = { accountId ->
-                            val target = walletAccounts.firstOrNull { it.account.accountId == accountId }?.account
-                            if (target != null) darkOpenAssetAccountFlow(target, onSelectAccount)
-                        },
-                        availableHeightDp = availableDeckHeightDp,
-                    )
+                    val deckTiltModality =
+                        hostTiltModality.copy(
+                            createAccountOpen = hostTiltModality.createAccountOpen || createExpanded,
+                            accountManagerOpen = hostTiltModality.accountManagerOpen || showAccountManager,
+                        )
+                    CompositionLocalProvider(LocalCardTiltModality provides deckTiltModality) {
+                        WalletCardDeck(
+                            accounts = walletAccounts,
+                            activeAccountId = activeAccountId,
+                            onSelectAccount = onSelectDeckAccount,
+                            ledgerId = ledgerId,
+                            ledgerGenerationKey = ledgerGenerationKey,
+                            onOpenAccountFlow = { accountId ->
+                                val target = walletAccounts.firstOrNull { it.account.accountId == accountId }?.account
+                                if (target != null) darkOpenAssetAccountFlow(target, onSelectAccount)
+                            },
+                            availableHeightDp = availableDeckHeightDp,
+                        )
+                    }
                 }
             }
             if (activeWalletAccount != null) {

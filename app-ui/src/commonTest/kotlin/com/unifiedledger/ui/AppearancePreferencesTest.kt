@@ -4,6 +4,8 @@ import androidx.compose.runtime.snapshots.Snapshot
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -160,5 +162,58 @@ class AppearancePreferencesTest {
         assertFalse(resolveDarkMode(AppearanceMode.Light, systemDark = true))
         assertTrue(resolveDarkMode(AppearanceMode.Dark, systemDark = true))
         assertFalse(resolveDarkMode(AppearanceMode.Light, systemDark = false))
+    }
+
+    @Test
+    fun legacyAndLedgerScopedCardFaceCommitsAreIndependentAndSnapshotObservable() {
+        val preferences = InMemoryAppearancePreferences()
+        assertNull(preferences.accountCardFace("acc-1"))
+        assertNull(preferences.accountCardFace("ledger-a", "acc-1"))
+        assertTrue(preferences.setAccountCardFace("acc-1", "legacy-v1-raw"))
+        assertEquals("legacy-v1-raw", preferences.accountCardFace("acc-1"))
+        var legacyReads = 0
+        var scopedReads = 0
+        Snapshot.observe(readObserver = { legacyReads++ }) { preferences.accountCardFace("acc-1") }
+        Snapshot.observe(readObserver = { scopedReads++ }) { preferences.accountCardFace("ledger-a", "acc-1") }
+        assertTrue(preferences.setAccountCardFace("ledger-a", "acc-1", "scoped-a"))
+        assertTrue(preferences.setAccountCardFace("ledger-b", "acc-1", "scoped-b"))
+        assertEquals("scoped-a", preferences.accountCardFace("ledger-a", "acc-1"))
+        assertEquals("scoped-b", preferences.accountCardFace("ledger-b", "acc-1"))
+        assertEquals("legacy-v1-raw", preferences.accountCardFace("acc-1"))
+        assertTrue(legacyReads > 0)
+        assertTrue(scopedReads > 0)
+        assertTrue(preferences.setAccountCardFace("ledger-a", "acc-1", "v9|kept"))
+        assertEquals("v9|kept", preferences.accountCardFace("ledger-a", "acc-1"))
+        assertTrue(preferences.setAccountCardFace("ledger-a", "acc-1", null))
+        assertNull(preferences.accountCardFace("ledger-a", "acc-1"))
+        assertEquals("scoped-b", preferences.accountCardFace("ledger-b", "acc-1"))
+        assertEquals("legacy-v1-raw", preferences.accountCardFace("acc-1"))
+        assertTrue(preferences.setAccountCardFace("acc-1", null))
+        assertNull(preferences.accountCardFace("acc-1"))
+    }
+
+    @Test
+    fun scopedCardFaceWritesFailClosedForBlankScopes() {
+        val preferences = InMemoryAppearancePreferences()
+        assertFalse(preferences.setAccountCardFace("", "acc-1", "raw"))
+        assertFalse(preferences.setAccountCardFace("ledger-a", "", "raw"))
+        assertFalse(preferences.setAccountCardFace("   ", "acc-1", "raw"))
+        assertNull(preferences.accountCardFace("", "acc-1"))
+        assertNull(preferences.accountCardFace("ledger-a", ""))
+        assertTrue(preferences.setAccountCardFace("ledger-a", "acc-1", "raw"))
+        assertTrue(preferences.setAccountCardFace("ledger-b", "acc-2", ""))
+        assertEquals("raw", preferences.accountCardFace("ledger-a", "acc-1"))
+    }
+
+    @Test
+    fun scopedCardFacePreferenceKeysAreStableShortAndCollisionSafe() {
+        val first = cardFaceScopedPreferenceKey("ledger_a", "b_c")
+        val second = cardFaceScopedPreferenceKey("ledger", "a_b_c")
+        assertNotEquals(first, second)
+        assertEquals(first, cardFaceScopedPreferenceKey("ledger_a", "b_c"))
+        assertTrue(first.startsWith(CARD_FACE_SCOPED_KEY_PREFIX))
+        assertTrue(first.length <= 80)
+        assertTrue(CARD_FACE_LEGACY_KEY_PREFIX != CARD_FACE_SCOPED_KEY_PREFIX)
+        assertFalse(first.startsWith(CARD_FACE_LEGACY_KEY_PREFIX))
     }
 }

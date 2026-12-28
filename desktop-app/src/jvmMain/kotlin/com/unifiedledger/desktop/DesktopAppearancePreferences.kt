@@ -6,7 +6,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.unifiedledger.ui.AppearanceMode
 import com.unifiedledger.ui.AppearancePreferences
+import com.unifiedledger.ui.CARD_FACE_LEGACY_KEY_PREFIX
+import com.unifiedledger.ui.CARD_FACE_SCOPED_KEY_PREFIX
+import com.unifiedledger.ui.CardFaceCommitOutcome
 import com.unifiedledger.ui.UiStylePreset
+import com.unifiedledger.ui.cardFaceScopedPreferenceKey
+import com.unifiedledger.ui.commitCardFacePreference
 import com.unifiedledger.ui.resolveUnifiedTheme
 import java.util.prefs.Preferences
 
@@ -51,15 +56,16 @@ class DesktopAppearancePreferences(
         runCatching { store.get(KEY_LEDGER_MOUNTAIN, null) }.getOrNull(),
     )
     private val cardFaces = mutableStateMapOf<String, String>()
+    private val scopedCardFaces = mutableStateMapOf<String, String>()
 
     init {
         runCatching {
             store.keys().forEach { key ->
-                if (key.startsWith(CARD_FACE_KEY_PREFIX)) {
-                    val value = store.get(key, null)
-                    if (value != null) {
-                        cardFaces[key.removePrefix(CARD_FACE_KEY_PREFIX)] = value
-                    }
+                val value = store.get(key, null) ?: return@forEach
+                if (key.startsWith(CARD_FACE_LEGACY_KEY_PREFIX)) {
+                    cardFaces[key.removePrefix(CARD_FACE_LEGACY_KEY_PREFIX)] = value
+                } else if (key.startsWith(CARD_FACE_SCOPED_KEY_PREFIX)) {
+                    scopedCardFaces[key] = value
                 }
             }
         }
@@ -135,16 +141,40 @@ class DesktopAppearancePreferences(
     override fun setAccountCardFace(
         accountId: String,
         encoded: String?,
-    ) {
-        val key = CARD_FACE_KEY_PREFIX + accountId
-        if (encoded == null) {
-            cardFaces.remove(accountId)
-            persist { store.remove(key) }
-        } else {
-            cardFaces[accountId] = encoded
-            persist { store.put(key, encoded) }
-        }
+    ): Boolean {
+        val key = CARD_FACE_LEGACY_KEY_PREFIX + accountId
+        if (commitVerified(key, encoded) != CardFaceCommitOutcome.ConfirmedSuccess) return false
+        if (encoded == null) cardFaces.remove(accountId) else cardFaces[accountId] = encoded
+        return true
     }
+
+    override fun commitAccountCardFace(
+        ledgerId: String,
+        accountId: String,
+        encoded: String?,
+    ): CardFaceCommitOutcome {
+        if (ledgerId.isBlank() || accountId.isBlank()) return CardFaceCommitOutcome.ConfirmedRolledBack
+        val key = cardFaceScopedPreferenceKey(ledgerId, accountId)
+        val outcome = commitVerified(key, encoded)
+        if (outcome == CardFaceCommitOutcome.ConfirmedSuccess) {
+            if (encoded == null) scopedCardFaces.remove(key) else scopedCardFaces[key] = encoded
+        }
+        return outcome
+    }
+
+    override fun accountCardFace(
+        ledgerId: String,
+        accountId: String,
+    ): String? {
+        if (ledgerId.isBlank() || accountId.isBlank()) return null
+        return scopedCardFaces[cardFaceScopedPreferenceKey(ledgerId, accountId)]
+    }
+
+    override fun setAccountCardFace(
+        ledgerId: String,
+        accountId: String,
+        encoded: String?,
+    ): Boolean = commitAccountCardFace(ledgerId, accountId, encoded) == CardFaceCommitOutcome.ConfirmedSuccess
 
     private fun persist(write: () -> Unit) {
         runCatching {
@@ -152,6 +182,21 @@ class DesktopAppearancePreferences(
             store.flush()
         }
     }
+
+    /** Writes + flushes + reads back authoritative storage and verifies any rollback there. */
+    private fun commitVerified(
+        key: String,
+        encoded: String?,
+    ): CardFaceCommitOutcome =
+        commitCardFacePreference(
+            encoded = encoded,
+            readStored = { store.get(key, null) },
+            writeStored = { next ->
+                if (next == null) store.remove(key) else store.put(key, next)
+                store.flush()
+                true
+            },
+        )
 
     companion object {
         /** Dedicated preference node path (spec §3.6), separate from any ledger storage. */
@@ -164,7 +209,7 @@ class DesktopAppearancePreferences(
         const val KEY_SOUND_FEEDBACK: String = "appearance.soundFeedback"
         const val KEY_DASHBOARD_LAYOUT: String = "insights.dashboardLayout"
         const val KEY_LEDGER_MOUNTAIN: String = "appearance.ledgerMountain"
-        const val CARD_FACE_KEY_PREFIX: String = "account_card_face_"
+        const val CARD_FACE_KEY_PREFIX: String = CARD_FACE_LEGACY_KEY_PREFIX
 
         /** The product root: one user-scoped Preferences node per OS user. */
         fun forUser(): DesktopAppearancePreferences = DesktopAppearancePreferences(Preferences.userRoot().node(NODE_PATH))
