@@ -48,33 +48,33 @@ private const val SCROLL_REVEAL_ATTEMPTS = 240
 private const val WALK_SCAN_LIMIT = 1500
 
 /**
- * Injected drag pacing: 8 move steps with a 12 ms real sleep each (~96 ms drag), then 3 stationary
- * moves spaced 40 ms apart (~120 ms zero-velocity dwell) before release so `VelocityTracker` sees
+ * Injected drag pacing: 5 move steps with a 10 ms real sleep each (~50 ms drag), then 2 stationary
+ * moves spaced 35 ms apart (~70 ms zero-velocity dwell) before release so `VelocityTracker` sees
  * no fling.
  */
-private const val GESTURE_MOVE_STEPS = 8
-private const val GESTURE_MOVE_SLEEP_MILLIS = 12L
-private const val GESTURE_DWELL_MOVES = 3
-private const val GESTURE_DWELL_SLEEP_MILLIS = 40L
+private const val GESTURE_MOVE_STEPS = 5
+private const val GESTURE_MOVE_SLEEP_MILLIS = 10L
+private const val GESTURE_DWELL_MOVES = 2
+private const val GESTURE_DWELL_SLEEP_MILLIS = 35L
 
 /**
- * Pending-walk drag strides as a fraction of the scroll viewport height. Even with only two tall
- * rows visible, [WALK_FORWARD_STRIDE] stays under one row height; a jump halves the forward stride
- * down to [WALK_MIN_FORWARD_STRIDE] and clean overlaps restore it gently. Backtracking uses the
- * larger of [WALK_BACKTRACK_STRIDE] and 1.25x the forward stride, capped at [WALK_BACKTRACK_CAP],
- * so it always undoes at least the step that caused the jump.
+ * Pending-walk drag strides as a fraction of the scroll viewport height. With the zero-fling
+ * gesture, [WALK_FORWARD_STRIDE] advances cleanly under one row height per step; a jump halves the
+ * forward stride down to [WALK_MIN_FORWARD_STRIDE] and clean overlaps restore it gently.
+ * Backtracking uses the larger of [WALK_BACKTRACK_STRIDE] and 1.25x the forward stride, capped at
+ * [WALK_BACKTRACK_CAP], so it always undoes at least the step that caused the jump.
  */
-private const val WALK_FORWARD_STRIDE = 0.24f
-private const val WALK_BACKTRACK_STRIDE = 0.18f
+private const val WALK_FORWARD_STRIDE = 0.45f
+private const val WALK_BACKTRACK_STRIDE = 0.25f
 private const val WALK_BACKTRACK_RATIO = 1.25f
 private const val WALK_BACKTRACK_CAP = 0.45f
-private const val WALK_MIN_FORWARD_STRIDE = 0.10f
-private const val WALK_STRIDE_RECOVERY_STEP = 0.02f
+private const val WALK_MIN_FORWARD_STRIDE = 0.22f
+private const val WALK_STRIDE_RECOVERY_STEP = 0.05f
 
 /**
  * Consecutive no-progress scans tolerated before the walk calls a stall. At the minimum stride a
- * tall card's sole visible amount can legitimately repeat its window for about ten steps while
- * the list scrolls, so the bound leaves headroom for that traversal without hiding a dead gesture.
+ * tall card's sole visible amount can legitimately repeat its window for several steps while the
+ * list scrolls, so the bound leaves headroom for that traversal without hiding a dead gesture.
  */
 private const val WALK_STATIONARY_LIMIT = 24
 
@@ -310,21 +310,29 @@ class ImportReviewPagingInstrumentedTest {
     /**
      * One real-time drag gesture over the scroll container's bounds, injected directly so it never
      * calls `ui.settle()` (whose 180s budget exceeds the sweep deadline). Every event stamps
-     * `SystemClock.uptimeMillis()` at injection time: 8 move steps paced by 12 ms real sleeps
-     * (~96 ms drag), then 3 stationary moves spaced 40 ms apart (~120 ms zero-velocity dwell) before
+     * `SystemClock.uptimeMillis()` at injection time: 5 move steps paced by 10 ms real sleeps
+     * (~50 ms drag), then 2 stationary moves spaced 35 ms apart (~70 ms zero-velocity dwell) before
      * releasing at `(x, finish)`. The monotonic timestamps plus the dwell keep `VelocityTracker`
      * fling velocity near zero, so the list advances by the requested fraction instead of jumping
-     * past the visible rows. The caller handles cache refresh and a bounded pause; this helper only
-     * injects and releases the gesture.
+     * past the visible rows. When [cachedBounds] is non-null and valid it is used directly instead
+     * of walking the accessibility tree for `ui.scrollable()`; a null or invalid cache falls back to
+     * that query. The caller handles cache refresh and a bounded pause; this helper only injects and
+     * releases the gesture.
      */
     private fun inputScrollGesture(
         ui: AndroidScaleUi,
         forward: Boolean,
         fraction: Float = 0.5f,
+        cachedBounds: Rect? = null,
     ): Boolean {
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-        val container = runCatching { ui.scrollable() }.getOrNull() ?: return false
-        val bounds = Rect().also(container::getBoundsInScreen)
+        val bounds =
+            if (cachedBounds != null && cachedBounds.width() > 0 && cachedBounds.height() > 100) {
+                cachedBounds
+            } else {
+                val container = runCatching { ui.scrollable() }.getOrNull() ?: return false
+                Rect().also(container::getBoundsInScreen)
+            }
         if (bounds.width() <= 0 || bounds.height() <= 100) return false
         val distance = bounds.height() * fraction
         val center = bounds.centerY().toFloat()
@@ -442,8 +450,9 @@ class ImportReviewPagingInstrumentedTest {
      * Any other unseen or ambiguous window still fails after 10 retries, and clean overlaps restoring
      * the stride by [WALK_STRIDE_RECOVERY_STEP] (also after an accepted adjacent step) never weaken
      * the exact-order assertion. While a pending adjacent probe has not yet re-confirmed the last
-     * row, empty windows backtrack instead of advancing. The walk is bounded by [timeoutMillis] and
-     * [WALK_SCAN_LIMIT].
+     * row, empty windows backtrack instead of advancing. The scroll container's screen bounds are
+     * captured once before the loop and reused by every injected gesture instead of re-walking the
+     * accessibility tree on each step. The walk is bounded by [timeoutMillis] and [WALK_SCAN_LIMIT].
      */
     private fun walkPreviewRows(
         ui: AndroidScaleUi,
@@ -460,6 +469,7 @@ class ImportReviewPagingInstrumentedTest {
         var pendingAdjacentHead: String? = null
         var pendingAdjacentConfirmed = false
         val deadline = SystemClock.elapsedRealtime() + timeoutMillis
+        val scrollBounds = runCatching { Rect().also(ui.scrollable()::getBoundsInScreen) }.getOrNull()
         runCatching { ui.resetAutomationCache() }
         while (collected.size < targetRows &&
             scans < WALK_SCAN_LIMIT &&
@@ -489,10 +499,11 @@ class ImportReviewPagingInstrumentedTest {
                             WALK_BACKTRACK_CAP,
                             maxOf(WALK_BACKTRACK_STRIDE, forwardStride * WALK_BACKTRACK_RATIO),
                         ),
+                        scrollBounds,
                     )
                 } else {
                     runCatching { ui.resetAutomationCache() }
-                    walkForwardStep(ui, forwardStride)
+                    walkForwardStep(ui, forwardStride, scrollBounds)
                 }
                 continue
             }
@@ -536,7 +547,7 @@ class ImportReviewPagingInstrumentedTest {
                             if (forwardStride <= WALK_MIN_FORWARD_STRIDE) window.first() else null
                         pendingAdjacentConfirmed = false
                         stationary = 0
-                        walkBacktrackStep(ui, backtrack)
+                        walkBacktrackStep(ui, backtrack, scrollBounds)
                         continue
                     }
                 } else {
@@ -571,7 +582,7 @@ class ImportReviewPagingInstrumentedTest {
                         pendingAdjacentConfirmed = false
                         forwardStride = maxOf(WALK_MIN_FORWARD_STRIDE, forwardStride / 2f)
                         stationary = 0
-                        walkBacktrackStep(ui, backtrack)
+                        walkBacktrackStep(ui, backtrack, scrollBounds)
                         continue
                     }
                 }
@@ -587,7 +598,7 @@ class ImportReviewPagingInstrumentedTest {
             if (stationary >= WALK_STATIONARY_LIMIT) {
                 error("pending walk stalled at ${collected.size}/$targetRows rows without reaching the last expected row")
             }
-            walkForwardStep(ui, forwardStride)
+            walkForwardStep(ui, forwardStride, scrollBounds)
             if (unchanged) runCatching { ui.resetAutomationCache() }
         }
         if (collected.size < targetRows) {
@@ -603,30 +614,35 @@ class ImportReviewPagingInstrumentedTest {
     }
 
     /**
-     * One forward traversal step: a 0.24-viewport drag by default (or the walk's adapted stride),
-     * with the container's semantic forward scroll only as a fallback when the gesture is refused.
+     * One forward traversal step: a [WALK_FORWARD_STRIDE]-viewport drag by default (or the walk's
+     * adapted stride), reusing [cachedBounds] when supplied, with the container's semantic forward
+     * scroll only as a fallback when the gesture is refused. Pauses 40 ms after the step before the
+     * next accessibility scan.
      */
     private fun walkForwardStep(
         ui: AndroidScaleUi,
         fraction: Float = WALK_FORWARD_STRIDE,
+        cachedBounds: Rect? = null,
     ) {
-        val moved = inputScrollGesture(ui, forward = true, fraction = fraction)
+        val moved = inputScrollGesture(ui, forward = true, fraction = fraction, cachedBounds = cachedBounds)
         if (!moved) semanticScrollBatch(ui, forward = true, steps = 1, settleAfter = false)
-        SystemClock.sleep(80)
+        SystemClock.sleep(40L)
     }
 
     /**
      * Backtracks a jumped-over gap with a non-settling backward drag of [fraction] viewport heights
-     * (semantic backward scroll only when the gesture is refused), then always clears the
-     * UiAutomation client cache so the next scan cannot keep serving the stale jumped tree.
+     * (reusing [cachedBounds] when supplied, with semantic backward scroll only when the gesture is
+     * refused), pauses 40 ms, then always clears the UiAutomation client cache so the next scan
+     * cannot keep serving the stale jumped tree.
      */
     private fun walkBacktrackStep(
         ui: AndroidScaleUi,
         fraction: Float = WALK_BACKTRACK_STRIDE,
+        cachedBounds: Rect? = null,
     ) {
-        val moved = inputScrollGesture(ui, forward = false, fraction = fraction)
+        val moved = inputScrollGesture(ui, forward = false, fraction = fraction, cachedBounds = cachedBounds)
         if (!moved) semanticScrollBatch(ui, forward = false, steps = 1, settleAfter = false)
-        SystemClock.sleep(80)
+        SystemClock.sleep(40L)
         runCatching { ui.resetAutomationCache() }
     }
 }
