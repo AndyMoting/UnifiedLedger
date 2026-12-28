@@ -1376,6 +1376,44 @@ internal class P807Q2Flow1Ui(
         ui.click(text)
     }
 
+    fun clickAppUntil(
+        clickText: String,
+        effectText: String,
+    ) {
+        withUiDump("clickAppUntil:$clickText->$effectText") { ui.clickUntil(clickText, effectText) }
+    }
+
+    /**
+     * Clicks [clickText] until [effectText] is visible OR the clicked node itself reports
+     * `isSelected` (MochiChip sets the selection semantics on the chip, so a successful custom
+     * window click is observable even when the newly composed date field is below a small
+     * viewport's fold). The bounded retry matches [AndroidScaleUi.clickUntil].
+     */
+    fun clickAppUntilSelected(
+        clickText: String,
+        effectText: String,
+        attempts: Int = 5,
+    ) {
+        withUiDump("clickAppUntilSelected:$clickText->selected|$effectText") {
+            repeat(attempts) {
+                ui.click(clickText)
+                val observed =
+                    runCatching {
+                        ui.await(10_000) {
+                            ui.has(effectText) || selectedAppChip(clickText)
+                        }
+                    }.isSuccess
+                if (observed) return@withUiDump
+            }
+            error("click effect not observed: $clickText -> selected or $effectText")
+        }
+    }
+
+    private fun selectedAppChip(text: String): Boolean =
+        appNodes().any { node ->
+            node.isSelected && ui.labels(node).any { it == text }
+        }
+
     /**
      * Reaches a target that may sit below the fold, find-or-scroll: `ui.seek` itself looks before
      * it scrolls, so the list path is unchanged. Only when that fails do we classify the miss — a

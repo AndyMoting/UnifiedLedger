@@ -148,7 +148,7 @@ class P807Q2ImportSearchExportInstrumentedTest {
         ui.proceedThroughAccountLink()
         ui.awaitAppText(P807Q2Flow1Facts.PREVIEW_TITLE)
         ui.awaitAppText(P807Q2Flow1Facts.PREVIEW_SUBTITLE_ONE)
-        val importedAmountText = candidateAmountText(P807Q2Flow1Facts.IMPORTED_AMOUNT_MINOR)
+        val importedAmountText = candidateAmountText(P807Q2Flow1Facts.IMPORTED_AMOUNT_MINOR, "out")
         ui.awaitAppText(importedAmountText)
         // The preview scope holds only this session's one imported candidate, with its pre-filled
         // category and funding account already resolved in the card's meta line.
@@ -173,7 +173,7 @@ class P807Q2ImportSearchExportInstrumentedTest {
         )
         assertNull(
             "${P807Q2Flow1Facts.PREFIX} the session preview must never include the seed's pending candidate",
-            ui.awaitNoAppText(candidateAmountText(P807Q2Flow1Facts.SEED_CANDIDATE_AMOUNT_MINOR)),
+            ui.awaitNoAppText(candidateAmountText(P807Q2Flow1Facts.SEED_CANDIDATE_AMOUNT_MINOR, "in")),
         )
         ui.seekApp(P807Q2Flow1Facts.CONFIRM_BATCH_BUTTON_ONE)
         ui.clickApp(P807Q2Flow1Facts.CONFIRM_BATCH_BUTTON_ONE)
@@ -251,7 +251,7 @@ class P807Q2ImportSearchExportInstrumentedTest {
         )
         ui.clickApp(P807Q2Flow1Facts.HOME_SEARCH_ORB_DESCRIPTION)
         ui.awaitAppText(P807Q2Flow1Facts.SEARCH_WINDOW_HEADER)
-        ui.clickApp(P807Q2Flow1Facts.SEARCH_WINDOW_CUSTOM)
+        ui.clickAppUntilSelected(P807Q2Flow1Facts.SEARCH_WINDOW_CUSTOM, P807Q2Flow1Facts.SEARCH_CUSTOM_START_LABEL)
         ui.seekApp(P807Q2Flow1Facts.SEARCH_CUSTOM_END_LABEL)
         assertTrue(
             "${P807Q2Flow1Facts.PREFIX} the custom window must expose both bound fields",
@@ -332,7 +332,7 @@ class P807Q2ImportSearchExportInstrumentedTest {
         // seeded October rows and excludes the imported November row, so only an applied upper
         // end can answer 共 2 笔. The detail's close returns to the same result surface; the
         // submitted form stays collapsed behind the summary bar until 「修改筛选」 re-opens it.
-        ui.clickApp(P807Q2Flow1Facts.SEARCH_EDIT_FILTERS_LABEL)
+        ui.clickAppUntil(P807Q2Flow1Facts.SEARCH_EDIT_FILTERS_LABEL, P807Q2Flow1Facts.SEARCH_WINDOW_HEADER)
         ui.seekApp(P807Q2Flow1Facts.SEARCH_CUSTOM_END_LABEL)
         assertTrue(
             "${P807Q2Flow1Facts.PREFIX} the seed window's form must be back in the viewport",
@@ -457,7 +457,23 @@ class P807Q2ImportSearchExportInstrumentedTest {
 
     // ------------------------------------------------------------------ display mirrors (app-ui internal copy)
 
-    private fun candidateAmountText(minorUnits: Long): String = readableExportAmountText(minorUnits, CATALOG_MANAGED_CURRENCY.precision) + " " + CATALOG_MANAGED_CURRENCY.code
+    /**
+     * The exact signed amount text the dark import preview renders for one candidate row
+     * (`formatDarkPreviewSignedAmount`): an outgoing expense gets a leading `-` and an incoming
+     * income a leading `+`; a neutral row stays unsigned. The export amount column keeps its own
+     * unsigned [readableExportAmountText] shape and does not use this helper.
+     */
+    private fun candidateAmountText(
+        minorUnits: Long,
+        directionToken: String,
+    ): String {
+        val amountText = readableExportAmountText(minorUnits, CATALOG_MANAGED_CURRENCY.precision) + " " + CATALOG_MANAGED_CURRENCY.code
+        return when (directionToken) {
+            "out" -> "-$amountText"
+            "in" -> "+$amountText"
+            else -> amountText
+        }
+    }
 
     /**
      * The product's own result-row copy for [detail] (`flowRowHeaderText`, the shared search row
