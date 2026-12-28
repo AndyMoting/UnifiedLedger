@@ -16,7 +16,7 @@ import kotlinx.datetime.plus
 import kotlin.time.Clock
 
 internal class DarkInsightsController(
-    private val gateway: DarkInsightsGateway?,
+    internal val gateway: DarkInsightsGateway?,
     private val fallbackMonth: YearMonth = MonthlyBuckets.currentMonth(LedgerClock { Clock.System.now() }),
     initialSelectedMonth: YearMonth? = null,
     initialTheme: DashboardTheme = DashboardTheme.default,

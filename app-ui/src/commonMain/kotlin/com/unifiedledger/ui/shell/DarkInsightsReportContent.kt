@@ -29,6 +29,7 @@ internal fun LazyListScope.darkInsightsThemeItems(
     onEditDashboard: () -> Unit,
     onManageBudget: () -> Unit,
     onRetryBudget: () -> Unit = {},
+    onSuggestionPrefill: (com.unifiedledger.application.SuggestionPrefillCandidate) -> Unit = {},
 ) {
     when (controller.selectedTheme) {
         DashboardTheme.ASSETS -> {
@@ -47,6 +48,14 @@ internal fun LazyListScope.darkInsightsThemeItems(
         DashboardTheme.INCOME,
         DashboardTheme.BUDGET,
         -> darkInsightsModuleItems(controller, onEditDashboard, onManageBudget, onRetryBudget)
+    }
+    // B16 (T18): exactly one unconditional collapsed-by-default suggestions card across every
+    // Insights theme; it is never a DashboardModule or a Home/Ledger tab entry.
+    item(key = "insights-suggestions") {
+        DarkInsightsSuggestionsCard(
+            controller = controller,
+            onSuggestionPrefill = onSuggestionPrefill,
+        )
     }
 }
 

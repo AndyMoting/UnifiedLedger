@@ -4,7 +4,7 @@
 
 仓库包含四个可构建的 Kotlin Multiplatform 共享库模块：`ledger-domain`、`ledger-application`、`ledger-data` 和 `app-ui`。另有 `android-app` 与 `desktop-app` 两个只做平台装配的组合根。12 个 RG 场景的领域、应用和持久化运行时均已进入共享库，`golden/rules-v2/` 已发布全部 12 个 case。
 
-`ledger-data` 使用 SQLDelight `2.3.2`，当前 schema 为 `v46`，迁移文件 `1.sqm`～`45.sqm`（`v1 -> v46`）。`45.sqm` 是 B14 的加性边（`v45 -> v46`）：新建周期账单计划、修订、期次、占用、候选、关联、提醒、草稿与自动入账尝试表及其索引；`44.sqm` 是 B13 的加性边（`v44 -> v45`）：新建原币信息注解表 `transaction_annotation_original_amount`（含不可变守卫触发器）与手工创建重放侧表 `manual_create_request_original_amount`；此前 `43.sqm` 是 B12 的加性边（`v43 -> v44`）：新建快捷记账模板表 `quick_entry_template` 与一键记账意图日志表 `quick_entry_one_tap_intent` 及其索引。迁移链包含 `ALTER TABLE DROP COLUMN`（SQLite ≥ 3.35.0），Android system SQLite 自 API 34 满足；`ledger-data` 声明 minSdk 34。
+`ledger-data` 使用 SQLDelight `2.3.2`，当前 schema 为 `v47`，迁移文件 `1.sqm`～`46.sqm`（`v1 -> v47`）。`46.sqm` 是 B16 的加性边（`v46 -> v47`）：新建账本作用域的 `suggestion_dismissal` 与 `suggestion_dedupe_state` 两张本地建议状态表，零回填；`45.sqm` 是 B14 的加性边（`v45 -> v46`）：新建周期账单计划、修订、期次、占用、候选、关联、提醒、草稿与自动入账尝试表及其索引；`44.sqm` 是 B13 的加性边（`v44 -> v45`）：新建原币信息注解表 `transaction_annotation_original_amount`（含不可变守卫触发器）与手工创建重放侧表 `manual_create_request_original_amount`；此前 `43.sqm` 是 B12 的加性边（`v43 -> v44`）：新建快捷记账模板表 `quick_entry_template` 与一键记账意图日志表 `quick_entry_one_tap_intent` 及其索引；`42.sqm` 是 `D-376` 的加性边：为 `import_source_record` 增加可空展示列，并新建 `import_payment_account_mapping` 与 `import_merchant_category_memory`。迁移链包含 `ALTER TABLE DROP COLUMN`（SQLite ≥ 3.35.0），Android system SQLite 自 API 34 满足；`ledger-data` 声明 minSdk 34。
 
 技术基线：Kotlin Multiplatform `2.4.20`、Gradle Wrapper `9.5.0`、JDK 21、Compose Multiplatform `1.12.0`、`mochi-compose` `0.7.0`（`io.github.feice11:mochi-{compose,ios,nothing,icons}:0.7.0`）、Material3 `1.9.0`、Android Gradle Plugin `9.3.1`、min/compile/target SDK `34/37/37`。Android 只使用 system SQLite driver；Desktop 使用 `app.cash.sqldelight:sqlite-driver:2.3.2`（JDBC，传递 xerial `sqlite-jdbc` 3.51.3.0）。
 
@@ -80,6 +80,7 @@ ID 与 Clock 都是应用能力。当前源码在持久化 `commitOnce` 的原�
 - 稳定存储、备份与恢复（P7-06，`D-176`、`D-177`、`D-179`、`D-183`、`D-380`）：组合根经 `LedgerRuntimeOwner` 取得活动账本图，全部业务工作在 lease 内执行；备份在 lease 内取一致快照并认证加密；恢复按冻结顺序预检和切换，任一失败零切换；正常导出完成直接展示成功提示，残留警告仅限失败/取消分支。契约见[运行时归属](specs/archive/2026-09-24-p7-06-stable-storage-runtime-owner-design.md)、[备份导出](specs/archive/2026-09-24-p7-06-backup-export-design.md)、[恢复预检](specs/archive/2026-09-25-p7-06-restore-preflight-design.md)、[恢复切换](specs/archive/2026-09-26-p7-06-restore-confirm-switch-design.md)。
 - 报表与下钻（P8-06，`D-343`）：复用 `LedgerCurrentStateReadPort` 上的复合 typed 快照；收支判定、日均和日桶换算留在应用层，数据层只加 SELECT-only 命名查询。契约见[设计](specs/archive/2026-11-16-p8-06-report-drilldown-design.md)。
 - 呈现（`D-369`、`D-377`、`D-378`、`D-379`）：应用层输出纯显示投影；Android 与 Desktop 统一使用 `DarkLedgerShell` 与 `QuietLedgerTheme`（`mochi-compose` 0.7.0，`UiStylePreset`：`IOS` 默认/失败关闭、`DEFAULT`、`NOTHING` × 浅/深/跟随系统）；旧 `P503App`、`hig/*` 与 `io.github.kyant0:backdrop` 已清退。历史契约见[呈现清理](specs/archive/2026-11-27-android-presentation-cleanup-design.md)、[界面修订](specs/archive/2026-12-11-android-visual-shell-revision-design.md)。
+- 本地建议（B16，`T18`）：`46.sqm` 新增账本作用域的 `suggestion_dismissal` 与 `suggestion_dedupe_state` 两张本地状态表并零回填；洞察主题仅通过一张默认折叠的建议卡展示离线规则、依据与只读预填入口，预填只在用户显式确认快速记账后写入；可选智能增强默认关闭且零实时网络。
 
 ## 正式数据流
 
@@ -151,7 +152,7 @@ Python 只用于旧账迁移、规则原型、来源解析实验和黄金结果�
 | 平台边界 | 已确定 | 业务核心共享，系统能力和 UI 平台独立 |
 | Python | 已确定 | 仅用于迁移、规则原型和黄金结果基线 |
 | 运行方式 | 已确定 | 本地优先；同步与 AI 默认关闭且不影响核心验收 |
-| 数据库与迁移 | 已确定 | SQLDelight `2.3.2`；Android 只用 system SQLite；Desktop 用 `sqlite-driver:2.3.2`（JDBC，xerial `sqlite-jdbc` 3.51.3.0）；当前 schema `v46`，`1.sqm`～`45.sqm` |
+| 数据库与迁移 | 已确定 | SQLDelight `2.3.2`；Android 只用 system SQLite；Desktop 用 `sqlite-driver:2.3.2`（JDBC，xerial `sqlite-jdbc` 3.51.3.0）；当前 schema `v47`，`1.sqm`～`46.sqm` |
 | UI 与导航库 | 部分已确定 | Compose Multiplatform `1.12.0` + `mochi-compose` `0.7.0`（`io.github.feice11:mochi-{compose,ios,nothing,icons}:0.7.0`）；Android 与 Desktop 统一使用 `DarkLedgerShell` / `QuietLedgerTheme`（`IOS` / `DEFAULT` / `NOTHING`）；导航库仍暂缓 |
 | 依赖注入方案 | 暂缓决定 | 模块构造关系和测试替身需求稳定后选择 |
 | RG-01 Golden JSON decoding | 已确定 | `ledger-application` commonMain 使用 `kotlinx-serialization-json 1.11.0` runtime-only；不启用 compiler plugin，不引入 Ktor |

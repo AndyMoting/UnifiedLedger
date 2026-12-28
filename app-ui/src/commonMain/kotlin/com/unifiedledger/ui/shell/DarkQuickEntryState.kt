@@ -1,6 +1,9 @@
 package com.unifiedledger.ui.shell
 
 import com.unifiedledger.application.ManualRefundCandidate
+import com.unifiedledger.application.SuggestionEntryKind
+import com.unifiedledger.application.SuggestionPrefillCandidate
+import com.unifiedledger.application.formatExactMinorUnits
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.ui.formatMinorUnits
 import com.unifiedledger.ui.maskAmountText
@@ -16,6 +19,44 @@ internal fun darkQuickEntryInitialKind(
     initialType: DarkEntryKind = DarkEntryKind.EXPENSE,
     initialKind: DarkEntryKind = initialType,
 ): DarkEntryKind = initialKind
+
+internal fun darkEntryKindForSuggestion(kind: SuggestionEntryKind): DarkEntryKind =
+    when (kind) {
+        SuggestionEntryKind.EXPENSE -> DarkEntryKind.EXPENSE
+        SuggestionEntryKind.INCOME -> DarkEntryKind.INCOME
+        SuggestionEntryKind.TRANSFER -> DarkEntryKind.TRANSFER
+    }
+
+internal data class DarkQuickEntrySuggestionSeed(
+    val kind: DarkEntryKind,
+    val expression: String,
+    val categoryId: String?,
+)
+
+/**
+ * Seeds only kind, amount expression and category from a read-only suggestion hint. Notes, accounts,
+ * counterparties, tags, merchants and all other fields stay untouched, and nothing is submitted.
+ */
+internal fun darkQuickEntrySuggestionSeed(
+    prefill: SuggestionPrefillCandidate?,
+    options: DarkEntryOptions,
+): DarkQuickEntrySuggestionSeed? {
+    if (prefill == null) return null
+    val kind = darkEntryKindForSuggestion(prefill.entryKind)
+    if (kind !in darkQuickEntryAvailableKinds(options)) return null
+    val expression =
+        if (prefill.currencyCode == options.currency.code) {
+            formatExactMinorUnits(prefill.suggestedAmountMinor, options.currency.precision)
+        } else {
+            ""
+        }
+    val categories = darkQuickEntryActiveCategories(options, kind)
+    val categoryId =
+        prefill.suggestedCategoryId
+            ?.value
+            ?.takeIf { id -> categories.any { category -> category.categoryId.value == id } }
+    return DarkQuickEntrySuggestionSeed(kind = kind, expression = expression, categoryId = categoryId)
+}
 
 /** Whether the form has any unsaved input, including manual type/category/account changes. */
 internal fun darkQuickEntryHasUnsavedInput(

@@ -86,6 +86,7 @@ import com.unifiedledger.application.ResolveTransactionCorrectionCommitStatus
 import com.unifiedledger.application.ResolveTransactionVoidCommitStatus
 import com.unifiedledger.application.ReviewImportDuplicateCandidate
 import com.unifiedledger.application.SaveBudgetConfiguration
+import com.unifiedledger.application.SuggestionStateStore
 import com.unifiedledger.application.SummarizeLedgerActivity
 import com.unifiedledger.application.TagMerchantAuthority
 import com.unifiedledger.application.TagMerchantCatalogReader
@@ -420,6 +421,9 @@ class P503LedgerFacade(
     val quickEntryTemplateIdSource: (() -> String)? = null,
     /** B14 (T19): recurring bill plan/occurrence operations, wired by both product roots. */
     val recurringBills: RecurringBillOperations? = null,
+    // B16 (T18): ledger-scoped local suggestion dismiss/snooze/dedupe persistence. Plain nullable
+    // default keeps legacy constructions valid; an unwired root simply has no persisted state.
+    val suggestionStateStore: SuggestionStateStore? = null,
 ) {
     private val session = catalogSession
     private val fallbackOptionsProvider = baseOptionsProvider

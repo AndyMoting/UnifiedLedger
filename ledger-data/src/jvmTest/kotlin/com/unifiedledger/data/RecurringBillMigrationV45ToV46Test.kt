@@ -29,7 +29,7 @@ class RecurringBillMigrationV45ToV46Test : MigrationTestSupport() {
         try {
             LedgerDatabase.Schema.create(driver)
 
-            assertEquals(46L, LedgerDatabase.Schema.version)
+            assertEquals(47L, LedgerDatabase.Schema.version)
             assertEquals(
                 listOf(
                     "recurring_bill_auto_post_attempt",
@@ -212,8 +212,8 @@ class RecurringBillMigrationV45ToV46Test : MigrationTestSupport() {
                 LedgerDatabase.Schema.migrate(driver, 1, LedgerDatabase.Schema.version)
             }
 
-            val fresh = schemaMetadata(urlOf(freshPath))
-            val migrated = schemaMetadata(urlOf(migratedPath))
+            val fresh = schemaMetadata(urlOf(freshPath)).projectToV46()
+            val migrated = schemaMetadata(urlOf(migratedPath)).projectToV46()
             assertEquals(
                 fresh.objects.filterNot { it.startsWith("table|import_source_record|") },
                 migrated.objects.filterNot { it.startsWith("table|import_source_record|") },
@@ -459,6 +459,24 @@ class RecurringBillMigrationV45ToV46Test : MigrationTestSupport() {
                 },
                 0,
             ).value
+
+    /**
+     * Projects the CURRENT fresh schema back to the v46 surface this test verifies: the post-v46
+     * B16 suggestion-state owners (the two tables from 46.sqm) are removed before the
+     * object-for-object comparison so the v45 -> v46 migration is compared against a clean v46.
+     */
+    private fun SchemaMetadata.projectToV46(): SchemaMetadata {
+        val postV46TableNames =
+            setOf(
+                "suggestion_dismissal",
+                "suggestion_dedupe_state",
+            )
+        return copy(
+            objects = objects.filterNot { row -> row.split('|').getOrNull(1) in postV46TableNames },
+            foreignKeys = foreignKeys.filterNot { row -> row.substringBefore('|') in postV46TableNames },
+            indexes = indexes.filterNot { row -> row.substringBefore('|') in postV46TableNames },
+        )
+    }
 
     private fun tempDatabase(): Path = Files.createTempFile("ledger-data-v45-v46-recurring-", ".db")
 

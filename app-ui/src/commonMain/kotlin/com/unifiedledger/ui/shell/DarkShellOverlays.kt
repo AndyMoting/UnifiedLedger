@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
+import com.unifiedledger.application.SuggestionPrefillCandidate
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CounterpartyId
 import com.unifiedledger.domain.LedgerId
@@ -22,6 +23,7 @@ internal fun DarkLedgerShellOverlays(
     entryPrefillCounterpartyId: CounterpartyId?,
     entryPrefillAccountId: AccountId?,
     entryPrefill: DarkQuickEntryPrefill? = null,
+    entryPrefillSuggestion: SuggestionPrefillCandidate? = null,
     dataVersion: Int,
     selectedAccount: DarkAssetAccountItem?,
     readGateway: DarkLedgerReadGateway?,
@@ -200,6 +202,7 @@ internal fun DarkLedgerShellOverlays(
                 prefillCounterpartyId = entryPrefillCounterpartyId,
                 prefillAccountId = entryPrefillAccountId,
                 prefill = entryPrefill,
+                prefillSuggestion = entryPrefillSuggestion,
                 frozenSnapshotStore = entryFrozenSnapshotStore,
                 ledgerGenerationKey = entryGenerationKey,
                 onBusyChanged = onEntryBusyChanged,

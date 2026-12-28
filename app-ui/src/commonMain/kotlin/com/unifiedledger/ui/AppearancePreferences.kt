@@ -197,6 +197,16 @@ interface AppearancePreferences {
     fun ambientMode(): AmbientMode = AmbientMode.Off
 
     fun setAmbientMode(mode: AmbientMode) {}
+
+    /** B16 (T18): local suggestions master switch (default on); device-local, never a backup fact. */
+    fun suggestionsEnabled(): Boolean = true
+
+    fun setSuggestionsEnabled(enabled: Boolean) {}
+
+    /** B16 (T18): reduced-frequency mode keeps only critical local suggestions (default off). */
+    fun suggestionReducedFrequency(): Boolean = false
+
+    fun setSuggestionReducedFrequency(reduced: Boolean) {}
 }
 
 /** Result of a card-face preference write after authoritative read-back verification. */
@@ -312,6 +322,8 @@ class InMemoryAppearancePreferences(
     soundFeedback: Boolean = false,
     dashboardLayout: String? = null,
     ambientMode: AmbientMode = AmbientMode.Off,
+    suggestionsEnabled: Boolean = true,
+    suggestionReducedFrequency: Boolean = false,
 ) : AppearancePreferences {
     // Snapshot state, not plain fields (D-374 决定 11): a settings surface reads these through the port
     // inside composition, so a setter must invalidate the reader.
@@ -326,6 +338,8 @@ class InMemoryAppearancePreferences(
     private var mountainAppearanceEncoded: String? by mutableStateOf(null)
     private val scopedCardFaces = mutableStateMapOf<String, String>()
     private var ambientModeValue: AmbientMode by mutableStateOf(ambientMode)
+    private var suggestionsEnabledValue: Boolean by mutableStateOf(suggestionsEnabled)
+    private var suggestionReducedFrequencyValue: Boolean by mutableStateOf(suggestionReducedFrequency)
     private val scopedCardPeel = mutableStateMapOf<String, Boolean>()
 
     override fun appearance(): AppearanceMode = appearanceMode
@@ -380,6 +394,18 @@ class InMemoryAppearancePreferences(
 
     override fun setAmbientMode(mode: AmbientMode) {
         ambientModeValue = mode
+    }
+
+    override fun suggestionsEnabled(): Boolean = suggestionsEnabledValue
+
+    override fun setSuggestionsEnabled(enabled: Boolean) {
+        suggestionsEnabledValue = enabled
+    }
+
+    override fun suggestionReducedFrequency(): Boolean = suggestionReducedFrequencyValue
+
+    override fun setSuggestionReducedFrequency(reduced: Boolean) {
+        suggestionReducedFrequencyValue = reduced
     }
 
     override fun accountCardFace(accountId: String): String? = cardFaces[accountId]

@@ -16741,3 +16741,52 @@ ORDER BY occurrence_key, transaction_id;
 -- (exact integer seconds projected to epoch milliseconds, never a second clock read).
 p806CashflowForecastCalculatedAtEpochMs:
 SELECT CAST(strftime('%s', 'now') AS INTEGER) * 1000 AS calculated_at_epoch_ms;
+-- B16 (T18, v47, `46.sqm`): ledger-scoped local suggestion dismissal/snooze state.
+-- Pure display/advisory state only; suggestionsEnabled and reducedFrequency live in
+-- AppearancePreferences, never in SQLite. No accounting fact or write path reads this table.
+CREATE TABLE suggestion_dismissal (
+  ledger_id TEXT NOT NULL,
+  dedupe_key TEXT NOT NULL,
+  dismissed INTEGER NOT NULL CHECK (dismissed IN (0,1)),
+  snoozed_until_epoch_ms INTEGER,
+  PRIMARY KEY (ledger_id, dedupe_key)
+);
+-- B16 (T18, v47, `46.sqm`): ledger-scoped local suggestion dedupe state (one emission per key).
+CREATE TABLE suggestion_dedupe_state (
+  ledger_id TEXT NOT NULL,
+  dedupe_key TEXT NOT NULL,
+  emitted_at_epoch_ms INTEGER NOT NULL,
+  PRIMARY KEY (ledger_id, dedupe_key)
+);
+
+-- B16: one ledger's dismissal/snooze rows; strictly scoped by ledger_id.
+selectSuggestionDismissalsForLedger:
+SELECT dedupe_key, dismissed, snoozed_until_epoch_ms
+FROM suggestion_dismissal
+WHERE ledger_id = ?;
+
+-- B16: claim-first friendly upsert of one ledger-scoped dismissal/snooze row.
+upsertSuggestionDismissal:
+INSERT INTO suggestion_dismissal(ledger_id, dedupe_key, dismissed, snoozed_until_epoch_ms)
+VALUES (?, ?, ?, ?)
+ON CONFLICT(ledger_id, dedupe_key) DO UPDATE SET
+  dismissed = excluded.dismissed,
+  snoozed_until_epoch_ms = excluded.snoozed_until_epoch_ms;
+
+-- B16: clears one ledger-scoped dismissal/snooze row (strictly ledger-scoped).
+deleteSuggestionDismissal:
+DELETE FROM suggestion_dismissal
+WHERE ledger_id = ? AND dedupe_key = ?;
+
+-- B16: one ledger's emitted-key rows; strictly scoped by ledger_id.
+selectSuggestionDedupeStateForLedger:
+SELECT dedupe_key, emitted_at_epoch_ms
+FROM suggestion_dedupe_state
+WHERE ledger_id = ?;
+
+-- B16: records one ledger-scoped suggestion emission timestamp.
+markSuggestionEmitted:
+INSERT INTO suggestion_dedupe_state(ledger_id, dedupe_key, emitted_at_epoch_ms)
+VALUES (?, ?, ?)
+ON CONFLICT(ledger_id, dedupe_key) DO UPDATE SET
+  emitted_at_epoch_ms = excluded.emitted_at_epoch_ms;

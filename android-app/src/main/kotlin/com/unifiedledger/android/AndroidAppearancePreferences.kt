@@ -55,6 +55,8 @@ class AndroidAppearancePreferences internal constructor(
     private var ambientModeValue: AmbientMode by mutableStateOf(
         AmbientMode.fromStored(runCatching { store.getString(KEY_AMBIENT_MODE, null) }.getOrNull()),
     )
+    private var suggestionsEnabledValue: Boolean by mutableStateOf(store.getBoolean(KEY_SUGGESTIONS_ENABLED, true))
+    private var suggestionReducedFrequencyValue: Boolean by mutableStateOf(store.getBoolean(KEY_SUGGESTION_REDUCED_FREQUENCY, false))
     private val cardFaces =
         mutableStateMapOf<String, String>().apply {
             store.all.forEach { (key, value) ->
@@ -148,6 +150,20 @@ class AndroidAppearancePreferences internal constructor(
     override fun setAmbientMode(mode: AmbientMode) {
         ambientModeValue = mode
         store.edit().putString(KEY_AMBIENT_MODE, mode.storedToken).apply()
+    }
+
+    override fun suggestionsEnabled(): Boolean = suggestionsEnabledValue
+
+    override fun setSuggestionsEnabled(enabled: Boolean) {
+        suggestionsEnabledValue = enabled
+        store.edit().putBoolean(KEY_SUGGESTIONS_ENABLED, enabled).apply()
+    }
+
+    override fun suggestionReducedFrequency(): Boolean = suggestionReducedFrequencyValue
+
+    override fun setSuggestionReducedFrequency(reduced: Boolean) {
+        suggestionReducedFrequencyValue = reduced
+        store.edit().putBoolean(KEY_SUGGESTION_REDUCED_FREQUENCY, reduced).apply()
     }
 
     override fun accountCardFace(accountId: String): String? = cardFaces[accountId]
@@ -292,6 +308,8 @@ class AndroidAppearancePreferences internal constructor(
         const val KEY_DASHBOARD_LAYOUT: String = "insights.dashboardLayout"
         const val KEY_LEDGER_MOUNTAIN: String = "appearance.ledgerMountain"
         const val KEY_AMBIENT_MODE: String = "calendar.offlineAmbientMode"
+        const val KEY_SUGGESTIONS_ENABLED: String = "appearance.suggestionsEnabled"
+        const val KEY_SUGGESTION_REDUCED_FREQUENCY: String = "appearance.suggestionReducedFrequency"
         const val CARD_FACE_KEY_PREFIX: String = "account_card_face_"
     }
 }

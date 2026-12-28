@@ -17,7 +17,7 @@ class B13OriginalAmountMigrationV44ToV45Test : MigrationTestSupport() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         try {
             LedgerDatabase.Schema.create(driver)
-            assertEquals(46L, LedgerDatabase.Schema.version)
+            assertEquals(47L, LedgerDatabase.Schema.version)
             assertEquals(
                 listOf(
                     "ledger_id",
@@ -209,9 +209,10 @@ class B13OriginalAmountMigrationV44ToV45Test : MigrationTestSupport() {
 
     /**
      * Projects the CURRENT fresh schema back to the v45 surface this test verifies. Both the fresh
-     * database and the migrated copy are created at [LedgerDatabase.Schema.version] (v46 once B14
-     * lands); the post-v45 B14 recurring-bill owners (the nine tables and nine indexes from
-     * 45.sqm) are removed before the object-for-object v45 comparison.
+     * database and the migrated copy are created at [LedgerDatabase.Schema.version] (v47 once B14
+     * and B16 land); the post-v45 B14 recurring-bill owners (the nine tables and nine indexes from
+     * 45.sqm) and the post-v45 B16 suggestion-state owners (the two tables from 46.sqm) are
+     * removed before the object-for-object v45 comparison.
      */
     private fun SchemaMetadata.projectToV45(): SchemaMetadata {
         val postV45TableNames =
@@ -225,6 +226,8 @@ class B13OriginalAmountMigrationV44ToV45Test : MigrationTestSupport() {
                 "recurring_bill_reminder",
                 "recurring_bill_draft",
                 "recurring_bill_auto_post_attempt",
+                "suggestion_dismissal",
+                "suggestion_dedupe_state",
             )
         val postV45ObjectNames =
             postV45TableNames +

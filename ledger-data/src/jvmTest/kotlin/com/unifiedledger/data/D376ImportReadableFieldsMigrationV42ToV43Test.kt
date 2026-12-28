@@ -49,7 +49,7 @@ class D376ImportReadableFieldsMigrationV42ToV43Test : MigrationTestSupport() {
         try {
             LedgerDatabase.Schema.create(driver)
 
-            assertEquals(46L, LedgerDatabase.Schema.version)
+            assertEquals(47L, LedgerDatabase.Schema.version)
             assertEquals(
                 listOf(
                     "counterparty_text",

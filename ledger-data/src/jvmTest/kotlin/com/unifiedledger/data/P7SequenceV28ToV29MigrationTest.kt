@@ -19,7 +19,7 @@ import kotlin.test.assertTrue
 class P7SequenceV28ToV29MigrationTest {
     @Test
     fun versionTwentyNineIsCurrent() {
-        assertEquals(46L, LedgerDatabase.Schema.version)
+        assertEquals(47L, LedgerDatabase.Schema.version)
     }
 
     @Test
@@ -50,7 +50,7 @@ class P7SequenceV28ToV29MigrationTest {
             JdbcSqliteDriver(url, migrationProperties()).use { driver ->
                 LedgerDatabase.Schema.create(driver)
                 driver.execute(null, "PRAGMA foreign_keys = OFF", 0)
-                // B12/B13/B14 owners were added after this simulated historical surface.
+                // B12/B13/B14/B16 owners were added after this simulated historical surface.
                 listOf(
                     "recurring_bill_occurrence_link",
                     "recurring_bill_auto_post_attempt",
@@ -65,6 +65,8 @@ class P7SequenceV28ToV29MigrationTest {
                     "quick_entry_template",
                     "transaction_annotation_original_amount",
                     "manual_create_request_original_amount",
+                    "suggestion_dismissal",
+                    "suggestion_dedupe_state",
                 ).forEach { table -> driver.execute(null, "DROP TABLE IF EXISTS $table", 0) }
                 P7_V29_TABLES.forEach { table -> driver.execute(null, "DROP TABLE $table", 0) }
                 driver.execute(null, "PRAGMA user_version = 28", 0)

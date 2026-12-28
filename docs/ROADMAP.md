@@ -80,7 +80,7 @@
 
 ### 未编号专项：Quiet Ledger 2.0 界面统一与能力收口（进行中，`D-377`–`D-381`）
 
-- 已合入 `main`（`#536`–`#544`，`5f742b6f`，`D-377`）：`MainActivity` 切换至 `DarkLedgerShell` 底部三 Tab 外壳（账本 / 资产 / 洞察，头像进入「我的」），接入账本明细、资产与账户流水、洞察页（`DarkInsightsTabScreen`）、快速记账、搜索、可读导出、三步导入与真实账单交互修复、加密备份与恢复、分类管理、交易编辑、版本历史及追加式回收站；该阶段保持当时的库表版本，零账务语义与持久化改动；后续 B12 增加 `43.sqm`（`v43 -> v44`）、B13 增加 `44.sqm`（`v44 -> v45`）、B14 增加 `45.sqm`（`v45 -> v46`），当前 schema 为 `v46`（`1.sqm`～`45.sqm`）。
+- 已合入 `main`（`#536`–`#544`，`5f742b6f`，`D-377`）：`MainActivity` 切换至 `DarkLedgerShell` 底部三 Tab 外壳（账本 / 资产 / 洞察，头像进入「我的」），接入账本明细、资产与账户流水、洞察页（`DarkInsightsTabScreen`）、快速记账、搜索、可读导出、三步导入与真实账单交互修复、加密备份与恢复、分类管理、交易编辑、版本历史及追加式回收站；该阶段保持当时的库表版本，零账务语义与持久化改动；后续 B12 增加 `43.sqm`（`v43 -> v44`）、B13 增加 `44.sqm`（`v44 -> v45`）、B14 增加 `45.sqm`（`v45 -> v46`）、B16 增加 `46.sqm`（`v46 -> v47`），当前 schema 为 `v47`（`1.sqm`～`46.sqm`）。
 - Wave 1–2（分支 `feat/quiet-ledger-2-mochi`，`D-378`–`D-381`）：界面层统一至 `io.github.feice11:mochi-{compose,ios,nothing,icons}:0.7.0`（`UiStylePreset`：`IOS` 默认/失败关闭、`DEFAULT`、`NOTHING` × 浅/深/跟随系统），清退旧第三方 Compose 组件库、`io.github.kyant0:backdrop`、`hig/*` 与 `P503App`；Desktop 端同步统一至 `DarkLedgerShell` 与 `java.util.prefs.Preferences` 外观持久化；修复 4 项真机缺陷（导出成功提示去残留误报、月份选择器矢量箭头替换 `▾`、账本行副标题去噪、转账 `TransferFlowFormalFactory.dynamic(catalog)` 失败关闭式解析）。
 - Wave 3（进行中）：交付 Wallet 叠层卡包、全链路隐私金额掩码、分阶段导入预览进度，并完成真机端到端验证。
 - Wave 3 本分支交付：收支日历（`CalendarReadGateway`、`CalendarController`、`CalendarTabScreen`）与四 Tab 外壳（账本 / 日历 / 洞察 / 资产，`D-383`）；上文三 Tab 句保留为 `#536`–`#544` 的已合入历史记录。
