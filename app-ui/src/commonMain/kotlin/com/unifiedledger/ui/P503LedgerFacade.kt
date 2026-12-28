@@ -70,6 +70,8 @@ import com.unifiedledger.application.QueryTransactionDetail
 import com.unifiedledger.application.QueryTransactionVersionHistory
 import com.unifiedledger.application.QueryWidgetMonthlySnapshot
 import com.unifiedledger.application.QueryYearActiveDays
+import com.unifiedledger.application.QuickEntryOneTapCoordinator
+import com.unifiedledger.application.QuickEntryTemplatePort
 import com.unifiedledger.application.ReplaceConfirmedImportRoute
 import com.unifiedledger.application.ReplaceImportCandidateRoute
 import com.unifiedledger.application.ResolveImportRouteReplacementCommitStatus
@@ -408,6 +410,12 @@ class P503LedgerFacade(
      * the read simply absent; both product roots pass the same preview store.
      */
     val importLatestMonth: ImportLatestMonthReadPort? = null,
+    // B12 quick entry templates: the durable template store, the one-tap coordinator and the
+    // template id mint. All plain nullable defaults keep legacy constructions compiling and let
+    // the gateway hide the surface while unwired.
+    val quickEntryTemplates: QuickEntryTemplatePort? = null,
+    val quickEntryOneTap: QuickEntryOneTapCoordinator? = null,
+    val quickEntryTemplateIdSource: (() -> String)? = null,
 ) {
     private val session = catalogSession
     private val fallbackOptionsProvider = baseOptionsProvider

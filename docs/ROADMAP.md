@@ -73,14 +73,14 @@
 
 ### 账单导入重做（Batch 1–4）
 
-- Batch 1 `#524`（`90041716`）：SQLite `v43`、可读展示字段、账户映射和商家记忆表、微信红包与银行已结算退款准入。
+- Batch 1 `#524`（`90041716`）：SQLite 第 43 版、可读展示字段、账户映射和商家记忆表、微信红包与银行已结算退款准入。
 - Batch 2 `#525`（`367a71c8`）：批量绑定账户、兜底分类、预填优先级、先追加后批量提交。
 - Batch 3 `#526`（`eb905ae9`）：Android 三步界面、只看支出/收入筛选、500 条候选分片读、空月首页提示。
 - Batch 4 `#527`（`425f3700`）与 `#528`（`984c9607`）：记录 `D-376`、归档决定与规格并精简正式文档；修复创建账户兜底、顶部安全区和目录弹窗。已完成。
 
 ### 未编号专项：Quiet Ledger 2.0 界面统一与能力收口（进行中，`D-377`–`D-381`）
 
-- 已合入 `main`（`#536`–`#544`，`5f742b6f`，`D-377`）：`MainActivity` 切换至 `DarkLedgerShell` 底部三 Tab 外壳（账本 / 资产 / 洞察，头像进入「我的」），接入账本明细、资产与账户流水、洞察页（`DarkInsightsTabScreen`）、快速记账、搜索、可读导出、三步导入与真实账单交互修复、加密备份与恢复、分类管理、交易编辑、版本历史及追加式回收站；schema 保持 `v43`（`1.sqm`～`42.sqm`），零账务语义与持久化改动。
+- 已合入 `main`（`#536`–`#544`，`5f742b6f`，`D-377`）：`MainActivity` 切换至 `DarkLedgerShell` 底部三 Tab 外壳（账本 / 资产 / 洞察，头像进入「我的」），接入账本明细、资产与账户流水、洞察页（`DarkInsightsTabScreen`）、快速记账、搜索、可读导出、三步导入与真实账单交互修复、加密备份与恢复、分类管理、交易编辑、版本历史及追加式回收站；当前 schema 为 `v44`（`1.sqm`～`43.sqm`），零账务语义与持久化改动。
 - Wave 1–2（分支 `feat/quiet-ledger-2-mochi`，`D-378`–`D-381`）：界面层统一至 `io.github.feice11:mochi-{compose,ios,nothing,icons}:0.7.0`（`UiStylePreset`：`IOS` 默认/失败关闭、`DEFAULT`、`NOTHING` × 浅/深/跟随系统），清退旧第三方 Compose 组件库、`io.github.kyant0:backdrop`、`hig/*` 与 `P503App`；Desktop 端同步统一至 `DarkLedgerShell` 与 `java.util.prefs.Preferences` 外观持久化；修复 4 项真机缺陷（导出成功提示去残留误报、月份选择器矢量箭头替换 `▾`、账本行副标题去噪、转账 `TransferFlowFormalFactory.dynamic(catalog)` 失败关闭式解析）。
 - Wave 3（进行中）：交付 Wallet 叠层卡包、全链路隐私金额掩码、分阶段导入预览进度，并完成真机端到端验证。
 - Wave 3 本分支交付：收支日历（`CalendarReadGateway`、`CalendarController`、`CalendarTabScreen`）与四 Tab 外壳（账本 / 日历 / 洞察 / 资产，`D-383`）；上文三 Tab 句保留为 `#536`–`#544` 的已合入历史记录。

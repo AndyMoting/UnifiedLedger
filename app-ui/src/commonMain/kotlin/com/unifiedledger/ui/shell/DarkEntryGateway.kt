@@ -5,6 +5,7 @@ import com.unifiedledger.application.ManualLendSaveInput
 import com.unifiedledger.application.ManualLendingRequestSnapshot
 import com.unifiedledger.application.ManualRefundCandidatesResult
 import com.unifiedledger.application.ManualRefundReceiptRequest
+import com.unifiedledger.application.QuickEntryTemplateDraft
 import com.unifiedledger.application.RequestId
 import com.unifiedledger.domain.LedgerId
 
@@ -149,4 +150,35 @@ interface DarkEntryGateway {
     ): DarkEntryRecheckResult = DarkEntryRecheckResult.Unavailable
 
     suspend fun createCounterparty(name: String): DarkCounterpartyCreateResult = DarkCounterpartyCreateResult.Failed("当前暂不支持新建往来对象")
+
+    /** True when the durable template store is wired (prefill management + one-tap journal). */
+    val quickEntryTemplatesAvailable: Boolean
+        get() = false
+
+    suspend fun loadQuickEntryTemplates(): DarkQuickEntryTemplatesResult = DarkQuickEntryTemplatesResult.Unavailable("当前暂不支持模板记账")
+
+    suspend fun saveQuickEntryTemplate(
+        draft: QuickEntryTemplateDraft,
+        templateId: String? = null,
+        expectedRevision: Long? = null,
+    ): DarkQuickEntryTemplateSaveOutcome = DarkQuickEntryTemplateSaveOutcome.Unavailable("当前暂不支持模板记账")
+
+    suspend fun deleteQuickEntryTemplate(templateId: String): DarkQuickEntryTemplateMutationOutcome = DarkQuickEntryTemplateMutationOutcome.Unavailable("当前暂不支持模板记账")
+
+    suspend fun loadUnresolvedQuickEntryOneTapIntents(): DarkQuickEntryOneTapIntentsResult = DarkQuickEntryOneTapIntentsResult.Unavailable("当前暂不支持模板记账")
+
+    suspend fun executeQuickEntryOneTap(
+        templateId: String,
+        expectedTemplateRevision: Long,
+    ): DarkQuickEntryOneTapOutcome = DarkQuickEntryOneTapOutcome.Unavailable("当前暂不支持一键记账")
+
+    suspend fun recheckQuickEntryOneTapIntent(intentId: String): DarkQuickEntryOneTapRecheckOutcome = DarkQuickEntryOneTapRecheckOutcome.NotSupported
+
+    suspend fun recoverPendingQuickEntryOneTapIntent(intentId: String): DarkQuickEntryOneTapOutcome = DarkQuickEntryOneTapOutcome.Unavailable("当前暂不支持一键记账")
+
+    /** Explicit user reconfirmation of a frozen pending/unknown intent with its original request id. */
+    suspend fun reconfirmQuickEntryOneTapIntent(intentId: String): DarkQuickEntryOneTapOutcome = DarkQuickEntryOneTapOutcome.Unavailable("当前暂不支持一键记账")
+
+    /** Explicit user abandonment of a pending/unknown intent so the template becomes unblocked. */
+    suspend fun abandonQuickEntryOneTapIntent(intentId: String): DarkQuickEntryOneTapOutcome = DarkQuickEntryOneTapOutcome.Unavailable("当前暂不支持一键记账")
 }

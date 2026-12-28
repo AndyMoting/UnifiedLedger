@@ -13,6 +13,7 @@ internal class DarkShellRemaining6State {
     var quickEntryPrefillOriginalTransactionId by mutableStateOf<String?>(null)
     var quickEntryPrefillCounterpartyId by mutableStateOf<String?>(null)
     var quickEntryPrefillAccountId by mutableStateOf<String?>(null)
+    var quickEntryPrefill by mutableStateOf<DarkQuickEntryPrefill?>(null)
 
     fun openRouteReplacement(transactionId: String?) {
         routeReplacementTransactionId = transactionId
@@ -34,6 +35,7 @@ internal class DarkShellRemaining6State {
         quickEntryPrefillOriginalTransactionId = null
         quickEntryPrefillCounterpartyId = null
         quickEntryPrefillAccountId = null
+        quickEntryPrefill = null
     }
 
     fun prepareQuickEntry(
@@ -45,5 +47,14 @@ internal class DarkShellRemaining6State {
         quickEntryPrefillOriginalTransactionId = originalTransactionId
         quickEntryPrefillCounterpartyId = counterpartyId
         quickEntryPrefillAccountId = accountId
+        quickEntryPrefill = null
+    }
+
+    fun prepareQuickEntryPrefill(prefill: DarkQuickEntryPrefill) {
+        clearTransientOverlays()
+        quickEntryPrefillOriginalTransactionId = null
+        quickEntryPrefillCounterpartyId = null
+        quickEntryPrefillAccountId = null
+        quickEntryPrefill = prefill
     }
 }

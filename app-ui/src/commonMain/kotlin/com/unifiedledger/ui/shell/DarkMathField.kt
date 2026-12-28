@@ -47,6 +47,16 @@ internal const val DARK_MATH_FIELD_MASKED_STATE: String = "金额已隐藏"
 internal const val DARK_MATH_PENDING_TEXT: String = "算式未完成"
 
 /**
+ * Whether the amount field must keep its mask applied. A prefilled amount stays masked even
+ * while the field has focus, so focusing the field cannot reveal the prefilled raw digits.
+ */
+internal fun darkMathFieldMaskActive(
+    maskEnabled: Boolean,
+    focused: Boolean,
+    prefilledAmount: Boolean,
+): Boolean = maskEnabled && (prefilledAmount || !focused)
+
+/**
  * Quick-entry math field: a compact editable expression line (hardware keyboard, IME and paste
  * supported) above the large tabular-numeral evaluation preview. The expression itself always
  * stays in the shared [DarkExpressionDraft] ASCII grammar; only its display glyphs are folded.
@@ -66,12 +76,13 @@ internal fun DarkMathField(
     modifier: Modifier = Modifier,
     caption: String? = null,
     message: String? = null,
+    prefilledAmount: Boolean = false,
 ) {
     val colors = DarkLedgerTheme.colors
     val focusManager = LocalFocusManager.current
     val maskEnabled = LocalAmountMask.current
     var focused by remember { mutableStateOf(false) }
-    val maskActive = maskEnabled && !focused
+    val maskActive = darkMathFieldMaskActive(maskEnabled, focused, prefilledAmount)
 
     val displayExpression = darkDisplayExpression(expression)
     var fieldValue by remember {
@@ -105,7 +116,7 @@ internal fun DarkMathField(
     val displayCaption = caption?.let(::maskAmountText)
     val amountSemantics = quietCurrencySymbol(currency.code) + formatMinorUnits(previewMinorUnits, currency.precision)
     val stateDescriptionText =
-        if (maskActive) {
+        if (maskEnabled) {
             DARK_MATH_FIELD_MASKED_STATE
         } else {
             buildString {

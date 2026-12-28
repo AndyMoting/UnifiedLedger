@@ -262,14 +262,14 @@ class DarkRefundControllerTest {
     @Test
     fun noteCappingCountsUnicodeCodePointsWithoutSplittingEmoji() {
         val emoji = "\uD83D\uDE00"
-        val capped = capDarkEntryNote(emoji.repeat(50))
-        assertEquals(40, darkCodePointCount(capped))
-        assertEquals(80, capped.length)
-        assertEquals(emoji.repeat(40), capped)
+        val capped = capDarkEntryNote(emoji.repeat(250))
+        assertEquals(200, darkCodePointCount(capped))
+        assertEquals(400, capped.length)
+        assertEquals(emoji.repeat(200), capped)
 
-        val mixed = capDarkEntryNote("a" + emoji.repeat(50))
-        assertEquals(40, darkCodePointCount(mixed))
-        assertEquals("a" + emoji.repeat(39), mixed)
+        val mixed = capDarkEntryNote("a" + emoji.repeat(250))
+        assertEquals(200, darkCodePointCount(mixed))
+        assertEquals("a" + emoji.repeat(199), mixed)
         assertEquals("短备注", capDarkEntryNote("短备注"))
     }
 

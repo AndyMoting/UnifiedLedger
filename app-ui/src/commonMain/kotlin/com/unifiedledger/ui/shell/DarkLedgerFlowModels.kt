@@ -469,12 +469,14 @@ internal fun darkLedgerFlowPrefixKeys(
     collapsed: Boolean,
     showTodayEmpty: Boolean,
     isEmptyMonth: Boolean,
+    showQuickTemplates: Boolean = false,
 ): List<String> =
     buildList {
         add("month-bar")
         add("mountain")
         if (!collapsed) add("date-ruler")
         add("summary")
+        if (showQuickTemplates) add("quick-templates")
         if (showTodayEmpty) add("today-empty")
         if (isEmptyMonth) add("empty")
     }

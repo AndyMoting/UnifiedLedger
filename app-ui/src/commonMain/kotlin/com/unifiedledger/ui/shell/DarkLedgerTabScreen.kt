@@ -45,6 +45,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -76,6 +77,7 @@ import com.unifiedledger.ui.theme.DarkLedgerColors
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import com.unifiedledger.ui.theme.ledgerAmountColor
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -85,7 +87,7 @@ import ui.feice.mochi.basic.MochiEmptyState
 import ui.feice.mochi.basic.MochiSurface
 
 @Composable
-fun DarkLedgerTabScreen(
+internal fun DarkLedgerTabScreen(
     readGateway: DarkLedgerReadGateway?,
     dataVersion: Int,
     onOpenTransaction: (TransactionId) -> Unit,
@@ -106,6 +108,11 @@ fun DarkLedgerTabScreen(
     onFocusedDayBackHandlerChanged: ((() -> Boolean)?) -> Unit = {},
     appResumeNonce: Int = 0,
     quickEntryActive: Boolean = false,
+    entryGateway: DarkEntryGateway? = null,
+    onOpenQuickEntryPrefill: ((DarkQuickEntryPrefill) -> Unit)? = null,
+    onQuickEntryTemplateCommitted: () -> Unit = {},
+    quickEntryActionScope: CoroutineScope? = null,
+    quickEntryTemplateController: DarkQuickEntryTemplatesController? = null,
 ) {
     val colors = DarkLedgerTheme.colors
     val preset = LocalUiStylePreset.current
@@ -123,6 +130,35 @@ fun DarkLedgerTabScreen(
     var todayLocateSequence by remember(ledgerGenerationKey) { mutableStateOf(0L) }
     var liveReportingToday by remember(ledgerGenerationKey) { mutableStateOf<LocalDate?>(null) }
     val scope = rememberCoroutineScope()
+    val templateActionScope = quickEntryActionScope ?: scope
+    val templateController =
+        remember(entryGateway, ledgerGenerationKey, quickEntryTemplateController) {
+            quickEntryTemplateController ?: DarkQuickEntryTemplatesController(entryGateway)
+        }
+    var templateOptions by remember(entryGateway, ledgerGenerationKey) { mutableStateOf<DarkEntryOptions?>(null) }
+    LaunchedEffect(entryGateway, dataVersion, ledgerGenerationKey, quickEntryActive) {
+        val gw = entryGateway
+        if (gw == null || !gw.quickEntryTemplatesAvailable) {
+            templateController.clear()
+            templateOptions = null
+            return@LaunchedEffect
+        }
+        templateController.refresh()
+        templateOptions =
+            gw.peekCachedOptions() ?: ((gw.loadOptions() as? DarkEntryOptionsResult.Loaded)?.options)
+    }
+    val templateStripState =
+        if (entryGateway?.quickEntryTemplatesAvailable == true) {
+            DarkQuickEntryTemplateStripState(
+                controller = templateController,
+                options = templateOptions ?: darkQuickEntryRecoveryOptions(),
+                onOpenPrefill = { prefill -> onOpenQuickEntryPrefill?.invoke(prefill) },
+                onCommitted = onQuickEntryTemplateCommitted,
+                actionScope = templateActionScope,
+            )
+        } else {
+            null
+        }
     val runtimeGeneration = readGateway?.runtimeGeneration
     val latestDataVersion = rememberUpdatedState(dataVersion)
     val latestLedgerGenerationKey = rememberUpdatedState(ledgerGenerationKey)
@@ -409,6 +445,7 @@ fun DarkLedgerTabScreen(
                         liveReportingToday = liveReportingToday,
                         snapshotFresh = loadedDataVersion == dataVersion,
                         quickEntryActive = quickEntryActive,
+                        templateStripState = templateStripState,
                         ledgerId = ledgerId,
                         ledgerGenerationKey = ledgerGenerationKey,
                         dataVersion = dataVersion,
@@ -451,6 +488,7 @@ private fun DarkLedgerLoadedContent(
     liveReportingToday: LocalDate?,
     snapshotFresh: Boolean,
     quickEntryActive: Boolean,
+    templateStripState: DarkQuickEntryTemplateStripState?,
     ledgerId: String,
     ledgerGenerationKey: Int,
     dataVersion: Int,
@@ -598,6 +636,7 @@ private fun DarkLedgerLoadedContent(
             collapsed = storedAppearance.collapsed,
             showTodayEmpty = showTodayEmpty,
             isEmptyMonth = data.isEmptyMonth,
+            showQuickTemplates = templateStripState != null,
         )
 
     var focusedDayPaging by remember(data.month, ledgerGenerationKey) { mutableStateOf(DarkFocusedDayPaginationSession()) }
@@ -764,82 +803,37 @@ private fun DarkLedgerLoadedContent(
         }
     }
 
-    LaunchedEffect(
-        pendingTodayLocate,
-        data.month,
-        data.today,
-        data.dayGroups,
-        data.daySummaries,
-        data.daySummariesKnown,
-        snapshotFresh,
-        dataVersion,
-        ledgerGenerationKey,
-        listState,
-    ) {
-        val pending = pendingTodayLocate ?: return@LaunchedEffect
-        val targetMonth = YearMonth(pending.targetDate.year, pending.targetDate.month)
-        if (data.month != targetMonth) return@LaunchedEffect
-        // Wait for the refreshed snapshot (live Today date and current dataVersion) before
-        // consuming the one-shot locate, so a stale month snapshot cannot strand Today.
-        if (!snapshotFresh || data.today != pending.targetDate) return@LaunchedEffect
-        val currentPrefixKeys =
-            darkLedgerFlowPrefixKeys(
-                collapsed = storedAppearance.collapsed,
-                showTodayEmpty = todayEmptyDate == effectiveToday && todayLoadedCount == 0,
-                isEmptyMonth = data.isEmptyMonth,
-            )
-        val plan = darkLedgerTodayPlan(data = data, loadedItems = data.items, today = pending.targetDate)
-        applyTodayPlan(plan, currentPrefixKeys)
-        onTodayLocateHandled(pending.sequence)
-    }
-
-    val latestOnRequestedFocusDateConsumed = rememberUpdatedState(onRequestedFocusDateConsumed)
-    LaunchedEffect(
-        requestedFocusDate,
-        data.month,
-        snapshotFresh,
-        dataVersion,
-        ledgerGenerationKey,
-        data.dayGroups,
-    ) {
-        val targetDate = requestedFocusDate ?: return@LaunchedEffect
-        val targetMonth = YearMonth(targetDate.year, targetDate.month)
-        if (data.month != targetMonth) return@LaunchedEffect
-        if (!snapshotFresh) return@LaunchedEffect
-        focusedDayLoadMoreJob?.cancel()
-        focusedDayLoadMoreJob = null
-        todayEmptyDate = null
-        focusedDayPaging = focusedDayPaging.enter(targetDate)
-        focusedDayState = DarkFocusedDayState.Loading(targetDate)
-        latestOnRequestedFocusDateConsumed.value()
-    }
-
-    DarkTodayEmptyQuickEntryEffects(
-        retainedTarget = retainedTodayEmptyQuickEntry,
-        onRetainedTargetChange = onRetainedTodayEmptyQuickEntryChange,
-        quickEntryActive = quickEntryActive,
-        dataVersion = dataVersion,
-        snapshotFresh = snapshotFresh,
+    DarkLedgerLoadedTodayEffects(
+        pendingTodayLocate = pendingTodayLocate,
         data = data,
-        effectiveToday = effectiveToday,
-        storedAppearance = storedAppearance,
-        todayEmptyDate = todayEmptyDate,
-        todayLoadedCount = todayLoadedCount,
+        snapshotFresh = snapshotFresh,
+        dataVersion = dataVersion,
         ledgerGenerationKey = ledgerGenerationKey,
         listState = listState,
+        storedAppearance = storedAppearance,
+        effectiveToday = effectiveToday,
+        todayEmptyDate = todayEmptyDate,
+        todayLoadedCount = todayLoadedCount,
+        showQuickTemplates = templateStripState != null,
         applyTodayPlan = applyTodayPlan,
-    )
-
-    // T08-08-03: locating Today when it is empty must bring the empty card into view even when
-    // the user was scrolled deep in the month; wait for the card item to be composed first.
-    DarkLedgerTodayEmptyScrollEffect(
+        onTodayLocateHandled = onTodayLocateHandled,
+        requestedFocusDate = requestedFocusDate,
+        onRequestedFocusDateConsumed = onRequestedFocusDateConsumed,
+        focusedDayPaging = focusedDayPaging,
+        onFocusedDayPagingChange = { focusedDayPaging = it },
+        onFocusedDayStateChange = { focusedDayState = it },
+        onClearFocusedDayLoadMoreJob = {
+            focusedDayLoadMoreJob?.cancel()
+            focusedDayLoadMoreJob = null
+        },
+        onTodayEmptyDateChange = { todayEmptyDate = it },
+        retainedTodayEmptyQuickEntry = retainedTodayEmptyQuickEntry,
+        onRetainedTodayEmptyQuickEntryChange = onRetainedTodayEmptyQuickEntryChange,
+        quickEntryActive = quickEntryActive,
+        showTodayEmpty = showTodayEmpty,
         todayEmptyScrollRequest = todayEmptyScrollRequest,
         todayEmptyScrollConsumed = todayEmptyScrollConsumed,
-        showTodayEmpty = showTodayEmpty,
-        collapsed = storedAppearance.collapsed,
-        isEmptyMonth = data.isEmptyMonth,
-        listState = listState,
-        onConsumed = { consumed -> todayEmptyScrollConsumed = consumed },
+        onTodayEmptyScrollConsumed = { todayEmptyScrollConsumed = it },
     )
 
     if (focusedDay != null) {
@@ -926,6 +920,7 @@ private fun DarkLedgerLoadedContent(
             onRetryBudget = onRetryBudget,
             ledgerId = ledgerId,
             ledgerGenerationKey = ledgerGenerationKey,
+            templateStripState = templateStripState,
         )
     }
     if (showMonthPicker) {
@@ -945,6 +940,117 @@ private fun DarkLedgerLoadedContent(
 }
 
 @Composable
+private fun DarkLedgerLoadedTodayEffects(
+    pendingTodayLocate: DarkTodayLocateRequest?,
+    data: DarkLedgerMonthData,
+    snapshotFresh: Boolean,
+    dataVersion: Int,
+    ledgerGenerationKey: Int,
+    listState: LazyListState,
+    storedAppearance: DarkMountainAppearance,
+    effectiveToday: LocalDate,
+    todayEmptyDate: LocalDate?,
+    todayLoadedCount: Int,
+    showQuickTemplates: Boolean,
+    applyTodayPlan: suspend (DarkLedgerTodayPlan, List<String>) -> Unit,
+    onTodayLocateHandled: (Long) -> Unit,
+    requestedFocusDate: LocalDate?,
+    onRequestedFocusDateConsumed: () -> Unit,
+    focusedDayPaging: DarkFocusedDayPaginationSession,
+    onFocusedDayPagingChange: (DarkFocusedDayPaginationSession) -> Unit,
+    onFocusedDayStateChange: (DarkFocusedDayState) -> Unit,
+    onClearFocusedDayLoadMoreJob: () -> Unit,
+    onTodayEmptyDateChange: (LocalDate?) -> Unit,
+    retainedTodayEmptyQuickEntry: DarkTodayEmptyQuickEntryTarget?,
+    onRetainedTodayEmptyQuickEntryChange: (DarkTodayEmptyQuickEntryTarget?) -> Unit,
+    quickEntryActive: Boolean,
+    showTodayEmpty: Boolean,
+    todayEmptyScrollRequest: Int,
+    todayEmptyScrollConsumed: Int,
+    onTodayEmptyScrollConsumed: (Int) -> Unit,
+) {
+    LaunchedEffect(
+        pendingTodayLocate,
+        data.month,
+        data.today,
+        data.dayGroups,
+        data.daySummaries,
+        data.daySummariesKnown,
+        snapshotFresh,
+        dataVersion,
+        ledgerGenerationKey,
+        listState,
+    ) {
+        val pending = pendingTodayLocate ?: return@LaunchedEffect
+        val targetMonth = YearMonth(pending.targetDate.year, pending.targetDate.month)
+        if (data.month != targetMonth) return@LaunchedEffect
+        // Wait for the refreshed snapshot (live Today date and current dataVersion) before
+        // consuming the one-shot locate, so a stale month snapshot cannot strand Today.
+        if (!snapshotFresh || data.today != pending.targetDate) return@LaunchedEffect
+        val currentPrefixKeys =
+            darkLedgerFlowPrefixKeys(
+                collapsed = storedAppearance.collapsed,
+                showTodayEmpty = todayEmptyDate == effectiveToday && todayLoadedCount == 0,
+                isEmptyMonth = data.isEmptyMonth,
+                showQuickTemplates = showQuickTemplates,
+            )
+        val plan = darkLedgerTodayPlan(data = data, loadedItems = data.items, today = pending.targetDate)
+        applyTodayPlan(plan, currentPrefixKeys)
+        onTodayLocateHandled(pending.sequence)
+    }
+
+    val latestOnRequestedFocusDateConsumed = rememberUpdatedState(onRequestedFocusDateConsumed)
+    LaunchedEffect(
+        requestedFocusDate,
+        data.month,
+        snapshotFresh,
+        dataVersion,
+        ledgerGenerationKey,
+        data.dayGroups,
+    ) {
+        val targetDate = requestedFocusDate ?: return@LaunchedEffect
+        val targetMonth = YearMonth(targetDate.year, targetDate.month)
+        if (data.month != targetMonth) return@LaunchedEffect
+        if (!snapshotFresh) return@LaunchedEffect
+        onClearFocusedDayLoadMoreJob()
+        onTodayEmptyDateChange(null)
+        onFocusedDayPagingChange(focusedDayPaging.enter(targetDate))
+        onFocusedDayStateChange(DarkFocusedDayState.Loading(targetDate))
+        latestOnRequestedFocusDateConsumed.value()
+    }
+
+    DarkTodayEmptyQuickEntryEffects(
+        retainedTarget = retainedTodayEmptyQuickEntry,
+        onRetainedTargetChange = onRetainedTodayEmptyQuickEntryChange,
+        quickEntryActive = quickEntryActive,
+        dataVersion = dataVersion,
+        snapshotFresh = snapshotFresh,
+        data = data,
+        effectiveToday = effectiveToday,
+        storedAppearance = storedAppearance,
+        todayEmptyDate = todayEmptyDate,
+        todayLoadedCount = todayLoadedCount,
+        ledgerGenerationKey = ledgerGenerationKey,
+        listState = listState,
+        applyTodayPlan = applyTodayPlan,
+        showQuickTemplates = showQuickTemplates,
+    )
+
+    // T08-08-03: locating Today when it is empty must bring the empty card into view even when
+    // the user was scrolled deep in the month; wait for the card item to be composed first.
+    DarkLedgerTodayEmptyScrollEffect(
+        todayEmptyScrollRequest = todayEmptyScrollRequest,
+        todayEmptyScrollConsumed = todayEmptyScrollConsumed,
+        showTodayEmpty = showTodayEmpty,
+        collapsed = storedAppearance.collapsed,
+        isEmptyMonth = data.isEmptyMonth,
+        listState = listState,
+        onConsumed = onTodayEmptyScrollConsumed,
+        showQuickTemplates = showQuickTemplates,
+    )
+}
+
+@Composable
 private fun DarkTodayEmptyQuickEntryEffects(
     retainedTarget: DarkTodayEmptyQuickEntryTarget?,
     onRetainedTargetChange: (DarkTodayEmptyQuickEntryTarget?) -> Unit,
@@ -959,6 +1065,7 @@ private fun DarkTodayEmptyQuickEntryEffects(
     ledgerGenerationKey: Int,
     listState: LazyListState,
     applyTodayPlan: suspend (DarkLedgerTodayPlan, List<String>) -> Unit,
+    showQuickTemplates: Boolean,
 ) {
     // B06-T08: a quick entry launched from the Today empty card keeps its target day until the
     // refreshed snapshot lands after saving; cancelling the sheet without a write drops it.
@@ -998,6 +1105,7 @@ private fun DarkTodayEmptyQuickEntryEffects(
                 collapsed = storedAppearance.collapsed,
                 showTodayEmpty = todayEmptyDate == effectiveToday && todayLoadedCount == 0,
                 isEmptyMonth = data.isEmptyMonth,
+                showQuickTemplates = showQuickTemplates,
             )
         val plan = darkLedgerTodayPlan(data = data, loadedItems = data.items, today = retained.date)
         applyTodayPlan(plan, currentPrefixKeys)
@@ -1014,6 +1122,7 @@ private fun DarkLedgerTodayEmptyScrollEffect(
     isEmptyMonth: Boolean,
     listState: LazyListState,
     onConsumed: (Int) -> Unit,
+    showQuickTemplates: Boolean,
 ) {
     LaunchedEffect(todayEmptyScrollRequest, showTodayEmpty, collapsed, isEmptyMonth, listState) {
         if (todayEmptyScrollRequest == 0 || todayEmptyScrollRequest == todayEmptyScrollConsumed || !showTodayEmpty) return@LaunchedEffect
@@ -1022,6 +1131,7 @@ private fun DarkLedgerTodayEmptyScrollEffect(
                 collapsed = collapsed,
                 showTodayEmpty = true,
                 isEmptyMonth = isEmptyMonth,
+                showQuickTemplates = showQuickTemplates,
             )
         val index = prefixKeys.indexOf("today-empty")
         if (index >= 0) {
@@ -1064,8 +1174,11 @@ private fun DarkLedgerMonthListView(
     onRetryBudget: () -> Unit,
     ledgerId: String,
     ledgerGenerationKey: Int,
+    templateStripState: DarkQuickEntryTemplateStripState? = null,
 ) {
     val colors = DarkLedgerTheme.colors
+    val stripState = templateStripState
+    var showTemplateManager by rememberSaveable { mutableStateOf(false) }
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val availableHeight = maxHeight
         LazyColumn(
@@ -1141,6 +1254,16 @@ private fun DarkLedgerMonthListView(
                     )
                 }
             }
+            if (stripState != null) {
+                item(key = "quick-templates") {
+                    Box(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                        DarkQuickEntryTemplatesStrip(
+                            state = stripState,
+                            onOpenManager = { showTemplateManager = true },
+                        )
+                    }
+                }
+            }
             if (showTodayEmpty) {
                 item(key = "today-empty") {
                     Box(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
@@ -1201,6 +1324,12 @@ private fun DarkLedgerMonthListView(
                 }
             }
         }
+    }
+    if (showTemplateManager && stripState != null) {
+        DarkQuickEntryTemplateManagerDialog(
+            state = stripState,
+            onDismiss = { showTemplateManager = false },
+        )
     }
 }
 

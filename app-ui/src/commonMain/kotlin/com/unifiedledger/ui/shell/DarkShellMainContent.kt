@@ -17,6 +17,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -35,6 +36,7 @@ import com.unifiedledger.ui.ExternalNavigationChannel
 import com.unifiedledger.ui.ExternalNavigationRequest
 import com.unifiedledger.ui.ShareRejectionReason
 import com.unifiedledger.ui.theme.DarkLedgerTheme
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.YearMonth
@@ -465,6 +467,7 @@ internal fun DarkLedgerShellScaffold(
                 DarkLedgerShellMainContent(
                     selectedTab = selectedTab,
                     tabContent = tabContent,
+                    entryGateway = entryGateway,
                     readGateway = readGateway,
                     catalogGateway = catalogGateway,
                     insightsGateway = insightsGateway,
@@ -503,6 +506,8 @@ internal fun DarkLedgerShellScaffold(
                     onSelectAccount = { account -> onSelectedAccountChange(account) },
                     onOpenLendingPositions = { remaining6.showLendingPositions = true },
                     onOpenMine = openMine,
+                    onOpenQuickEntryPrefill = remaining6Wiring.openPrefillQuickEntry,
+                    onQuickEntryTemplateCommitted = remaining6Wiring.quickEntryTemplateCommitted,
                     onOpenQuickEntry = {
                         if (!remaining6Wiring.effectiveShellBusyState.blocksDock) {
                             remaining6.clearQuickEntryPrefill()
@@ -660,6 +665,7 @@ private fun DarkShellOverlaysSection(
         entryPrefillOriginalTransactionId = remaining6.quickEntryPrefillOriginalTransactionId?.let(::TransactionId),
         entryPrefillCounterpartyId = remaining6.quickEntryPrefillCounterpartyId?.let(::CounterpartyId),
         entryPrefillAccountId = remaining6.quickEntryPrefillAccountId?.let(::AccountId),
+        entryPrefill = remaining6.quickEntryPrefill,
         dataVersion = dataVersion,
         selectedAccount = selectedAccount,
         readGateway = readGateway,
@@ -762,6 +768,7 @@ private fun DarkShellOverlaysSection(
 internal fun DarkLedgerShellMainContent(
     selectedTab: DarkShellTab,
     tabContent: (@Composable (DarkShellTab) -> Unit)?,
+    entryGateway: DarkEntryGateway? = null,
     readGateway: DarkLedgerReadGateway?,
     catalogGateway: DarkCatalogGateway?,
     insightsGateway: DarkInsightsGateway?,
@@ -792,6 +799,10 @@ internal fun DarkLedgerShellMainContent(
     onSelectAccount: (DarkAssetAccountItem) -> Unit,
     onOpenLendingPositions: () -> Unit,
     onOpenMine: () -> Unit,
+    onOpenQuickEntryPrefill: ((DarkQuickEntryPrefill) -> Unit)? = null,
+    onQuickEntryTemplateCommitted: () -> Unit = {},
+    quickEntryActionScope: CoroutineScope? = null,
+    quickEntryTemplateController: DarkQuickEntryTemplatesController? = null,
     onOpenQuickEntry: () -> Unit = {},
     onInsightsBackHandlerChanged: ((() -> Boolean)?) -> Unit,
     onLedgerNestedBackHandlerChange: ((() -> Boolean)?) -> Unit = {},
@@ -810,6 +821,13 @@ internal fun DarkLedgerShellMainContent(
     ambientCovered: Boolean = false,
 ) {
     val activeLedgerId = readGateway?.ledgerId?.value.orEmpty()
+    // Fallback for direct callers: this composable outlives the selected tab, so a scope or
+    // controller created here still survives a tab switch during a one-tap dispatch.
+    val templateActionScope = quickEntryActionScope ?: rememberCoroutineScope()
+    val templateController =
+        remember(entryGateway, ledgerGenerationKey, quickEntryTemplateController) {
+            quickEntryTemplateController ?: DarkQuickEntryTemplatesController(entryGateway)
+        }
     var showCreateAccount by rememberSaveable { mutableStateOf(false) }
     var assetsCanCreate by rememberSaveable { mutableStateOf(false) }
     var calendarOverlayOpen by remember { mutableStateOf(false) }
@@ -943,6 +961,11 @@ internal fun DarkLedgerShellMainContent(
                                     DarkShellTab.LEDGER ->
                                         DarkLedgerTabScreen(
                                             readGateway = readGateway,
+                                            entryGateway = entryGateway,
+                                            onOpenQuickEntryPrefill = onOpenQuickEntryPrefill,
+                                            onQuickEntryTemplateCommitted = onQuickEntryTemplateCommitted,
+                                            quickEntryActionScope = templateActionScope,
+                                            quickEntryTemplateController = templateController,
                                             dataVersion = dataVersion,
                                             ledgerId = activeLedgerId,
                                             ledgerGenerationKey = ledgerGenerationKey,

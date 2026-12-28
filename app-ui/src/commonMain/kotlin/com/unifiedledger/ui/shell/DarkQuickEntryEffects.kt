@@ -44,8 +44,9 @@ internal fun DarkQuickEntrySelectionEffect(
     controller: DarkEntryController,
     scope: CoroutineScope,
     message: MutableState<String?>? = null,
+    prefillBlockers: DarkQuickEntryPrefillBlockers = DarkQuickEntryPrefillBlockers(),
 ) {
-    LaunchedEffect(options, kind) {
+    LaunchedEffect(options, kind, prefillBlockers) {
         val selection =
             darkQuickEntryRevalidateSelection(
                 options = options,
@@ -54,6 +55,7 @@ internal fun DarkQuickEntrySelectionEffect(
                 sourceAccountId = draftState.sourceAccountId,
                 destinationAccountId = draftState.destinationAccountId,
                 prefillAccountId = controller.prefillAccountId,
+                prefillBlockers = prefillBlockers,
             )
         if (draftState.sourceAccountId != selection.sourceAccountId) draftState.sourceAccountId = selection.sourceAccountId
         if (kind == DarkEntryKind.TRANSFER) {

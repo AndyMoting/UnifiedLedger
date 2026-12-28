@@ -131,7 +131,7 @@ fun DarkLedgerShell(
     val updateShellBusyState: ((DarkShellBusyState) -> DarkShellBusyState) -> Unit = { transform ->
         shellBusyState = transform(shellBusyState)
     }
-    val remaining6 = remember(ledgerGenerationKey) { DarkShellRemaining6State() }
+    val remaining6 = rememberSaveable(ledgerGenerationKey, saver = DARK_SHELL_REMAINING6_STATE_SAVER) { DarkShellRemaining6State() }
     val pendingOperationStores =
         rememberDarkPendingOperationStores(
             pendingOperationsHost,

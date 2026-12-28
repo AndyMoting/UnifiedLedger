@@ -478,6 +478,10 @@ class DesktopCatalogMigrationTest {
         listOf("account_link_key", "remark_text", "payment_method_text", "item_text", "counterparty_text").forEach { column ->
             driver.execute(null, "ALTER TABLE import_source_record DROP COLUMN $column", 0)
         }
+        // ... and the B12 quick-entry template owners (43.sqm): the fixture is built from the
+        // CURRENT schema, so both tables (and their indexes) go before the migration recreates them.
+        driver.execute(null, "DROP TABLE IF EXISTS quick_entry_one_tap_intent", 0)
+        driver.execute(null, "DROP TABLE IF EXISTS quick_entry_template", 0)
     }
 
     private fun JdbcSqliteDriver.hasTableForMigrationTest(table: String): Boolean {
