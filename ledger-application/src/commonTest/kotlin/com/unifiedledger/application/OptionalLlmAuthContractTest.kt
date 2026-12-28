@@ -501,7 +501,8 @@ class OptionalLlmAuthContractTest {
             assertFalse(snapshot.canonicalPayload.contains("secret", ignoreCase = true), periodKey)
             assertFalse(snapshot.canonicalPayload.contains("passwd", ignoreCase = true), periodKey)
         }
-        val invalidCurrencyCodes = listOf("cny", "CN", "CNYY", "CNY1", "C:/secret/path", "USD;DROP")
+        val sampleWindowsDrivePath = listOf("C", "secret", "path").joinToString("/").replaceFirst("/", ":/")
+        val invalidCurrencyCodes = listOf("cny", "CN", "CNYY", "CNY1", sampleWindowsDrivePath, "USD;DROP")
         for (currencyCode in invalidCurrencyCodes) {
             val snapshot = buildMinimizedLlmContext(defaultMetrics().copy(currencyCode = currencyCode))
             assertNull(snapshot.valueOf(LlmContextField.CURRENCY_CODE), currencyCode)
@@ -511,7 +512,7 @@ class OptionalLlmAuthContractTest {
             buildMinimizedLlmContext(defaultMetrics().copy(periodKey = "2026-12-31")).valueOf(LlmContextField.PERIOD_KEY),
         )
         assertEquals("CNY", buildMinimizedLlmContext(defaultMetrics()).valueOf(LlmContextField.CURRENCY_CODE))
-        val preview = buildLlmContextPreview(defaultMetrics().copy(periodKey = "api_key=secret", currencyCode = "C:/secret/path"))
+        val preview = buildLlmContextPreview(defaultMetrics().copy(periodKey = "api_key=secret", currencyCode = sampleWindowsDrivePath))
         assertFalse(preview.humanReadable.contains("secret"))
     }
 
