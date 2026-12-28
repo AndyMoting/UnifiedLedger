@@ -9,6 +9,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -69,6 +70,8 @@ import com.unifiedledger.ui.shell.LedgerLeaseDarkLendingGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkReadableExportGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkReconciliationGateway
 import com.unifiedledger.ui.shell.LedgerLeaseDarkTagMerchantGateway
+import com.unifiedledger.ui.shell.LocalAccountCardImageStore
+import com.unifiedledger.ui.shell.LocalCardTiltProvider
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -77,6 +80,12 @@ import java.security.SecureRandom
 
 class MainActivity : ComponentActivity() {
     private val shellResumeNonce = mutableStateOf(0)
+    private val cardFaceImageStore: AndroidCardFaceImageStore by lazy {
+        AndroidCardFaceImageStore(applicationContext)
+    }
+    private val cardTiltProvider: AndroidCardTiltProvider by lazy {
+        AndroidCardTiltProvider(this)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // D-203 startup trace: the earliest application-code point of the cold-start path.
@@ -111,6 +120,8 @@ class MainActivity : ComponentActivity() {
         val holder = ledgerProcessHolderFor(this)
         setContent {
             val appearancePreferences = remember { AndroidAppearancePreferences(applicationContext) }
+            val faceImageStore = cardFaceImageStore
+            val tiltProvider = cardTiltProvider
             val appearanceMode = appearancePreferences.appearance()
             val darkTheme = isDarkAppearance(appearanceMode)
             DisposableEffect(darkTheme) {
@@ -150,6 +161,18 @@ class MainActivity : ComponentActivity() {
                 rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                     holder?.safSlot?.deliverRestoreSourceResult?.invoke(uri)
                 }
+            val cardFacePickerLauncher =
+                rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+                    faceImageStore.deliverPickerResult(uri)
+                }
+            DisposableEffect(cardFacePickerLauncher, faceImageStore) {
+                faceImageStore.attachPickerLauncher {
+                    cardFacePickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                    )
+                }
+                onDispose { faceImageStore.detachPickerLauncher() }
+            }
             DisposableEffect(
                 holder,
                 importSafLauncher,
@@ -177,6 +200,8 @@ class MainActivity : ComponentActivity() {
             CompositionLocalProvider(
                 LocalAppearancePreferences provides appearancePreferences,
                 LocalAppearanceMode provides appearanceMode,
+                LocalAccountCardImageStore provides faceImageStore,
+                LocalCardTiltProvider provides tiltProvider,
             ) {
                 if (controller != null && startupView == DarkStartupView.Shell && ledger != null) {
                     val activeLedger = ledger
@@ -341,11 +366,13 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         shellResumeNonce.value += 1
+        cardTiltProvider.setForeground(true)
         ledgerProcessHolderFor(this)?.externalNavigationChannel?.onHostResumed(this)
     }
 
     override fun onPause() {
         super.onPause()
+        cardTiltProvider.setForeground(false)
         ledgerProcessHolderFor(this)?.externalNavigationChannel?.onHostPaused(this)
     }
 

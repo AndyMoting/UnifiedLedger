@@ -8,7 +8,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.unifiedledger.ui.AppearanceMode
 import com.unifiedledger.ui.AppearancePreferences
+import com.unifiedledger.ui.CARD_FACE_LEGACY_KEY_PREFIX
+import com.unifiedledger.ui.CARD_FACE_SCOPED_KEY_PREFIX
+import com.unifiedledger.ui.CardFaceCommitOutcome
 import com.unifiedledger.ui.UiStylePreset
+import com.unifiedledger.ui.cardFaceScopedPreferenceKey
+import com.unifiedledger.ui.commitCardFacePreference
 import com.unifiedledger.ui.resolveUnifiedTheme
 
 /**
@@ -42,8 +47,16 @@ class AndroidAppearancePreferences(
     private val cardFaces =
         mutableStateMapOf<String, String>().apply {
             store.all.forEach { (key, value) ->
-                if (key.startsWith(CARD_FACE_KEY_PREFIX) && value is String) {
-                    put(key.removePrefix(CARD_FACE_KEY_PREFIX), value)
+                if (key.startsWith(CARD_FACE_LEGACY_KEY_PREFIX) && value is String) {
+                    put(key.removePrefix(CARD_FACE_LEGACY_KEY_PREFIX), value)
+                }
+            }
+        }
+    private val scopedCardFaces =
+        mutableStateMapOf<String, String>().apply {
+            store.all.forEach { (key, value) ->
+                if (key.startsWith(CARD_FACE_SCOPED_KEY_PREFIX) && value is String) {
+                    put(key, value)
                 }
             }
         }
@@ -115,16 +128,55 @@ class AndroidAppearancePreferences(
     override fun setAccountCardFace(
         accountId: String,
         encoded: String?,
-    ) {
-        val key = CARD_FACE_KEY_PREFIX + accountId
-        if (encoded == null) {
-            cardFaces.remove(accountId)
-            store.edit().remove(key).apply()
-        } else {
-            cardFaces[accountId] = encoded
-            store.edit().putString(key, encoded).apply()
-        }
+    ): Boolean {
+        val key = CARD_FACE_LEGACY_KEY_PREFIX + accountId
+        if (commitVerified(key, encoded) != CardFaceCommitOutcome.ConfirmedSuccess) return false
+        if (encoded == null) cardFaces.remove(accountId) else cardFaces[accountId] = encoded
+        return true
     }
+
+    override fun commitAccountCardFace(
+        ledgerId: String,
+        accountId: String,
+        encoded: String?,
+    ): CardFaceCommitOutcome {
+        if (ledgerId.isBlank() || accountId.isBlank()) return CardFaceCommitOutcome.ConfirmedRolledBack
+        val key = cardFaceScopedPreferenceKey(ledgerId, accountId)
+        val outcome = commitVerified(key, encoded)
+        if (outcome == CardFaceCommitOutcome.ConfirmedSuccess) {
+            if (encoded == null) scopedCardFaces.remove(key) else scopedCardFaces[key] = encoded
+        }
+        return outcome
+    }
+
+    override fun accountCardFace(
+        ledgerId: String,
+        accountId: String,
+    ): String? {
+        if (ledgerId.isBlank() || accountId.isBlank()) return null
+        return scopedCardFaces[cardFaceScopedPreferenceKey(ledgerId, accountId)]
+    }
+
+    override fun setAccountCardFace(
+        ledgerId: String,
+        accountId: String,
+        encoded: String?,
+    ): Boolean = commitAccountCardFace(ledgerId, accountId, encoded) == CardFaceCommitOutcome.ConfirmedSuccess
+
+    /** Synchronous commit + authoritative read-back verification, including rollback. */
+    private fun commitVerified(
+        key: String,
+        encoded: String?,
+    ): CardFaceCommitOutcome =
+        commitCardFacePreference(
+            encoded = encoded,
+            readStored = { store.getString(key, null) },
+            writeStored = { next ->
+                val editor = store.edit()
+                if (next == null) editor.remove(key) else editor.putString(key, next)
+                editor.commit()
+            },
+        )
 
     private fun readAppearanceMode(stored: String?): AppearanceMode = AppearanceMode.entries.firstOrNull { it.name == stored } ?: AppearanceMode.FollowSystem
 

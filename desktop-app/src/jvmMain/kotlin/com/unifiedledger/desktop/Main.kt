@@ -230,6 +230,9 @@ import com.unifiedledger.ui.ledgerStorageLayout
 import com.unifiedledger.ui.openExplicitGeneration
 import com.unifiedledger.ui.openGenerationForSelection
 import com.unifiedledger.ui.openStableStorageLedger
+import com.unifiedledger.ui.shell.LocalAccountCardImageStore
+import com.unifiedledger.ui.shell.LocalCardTiltProvider
+import com.unifiedledger.ui.shell.UnavailableCardTiltProvider
 import java.awt.KeyEventDispatcher
 import java.awt.KeyboardFocusManager
 import java.awt.event.KeyEvent
@@ -401,12 +404,15 @@ internal fun DesktopRoot(
 ) {
     val controller = remember { DesktopStartupController(openDatabase, backupWiring, restoreWiring, openExplicitGeneration).also { it.start() } }
     val appearancePreferences = remember { DesktopAppearancePreferences.forUser() }
+    val cardFaceImageStore = remember { DesktopCardFaceImageStore() }
     Window(onCloseRequest = onExit, title = "UnifiedLedger Desktop") {
         val appearanceMode = appearancePreferences.appearance()
         val darkTheme = isDarkAppearance(appearanceMode)
         CompositionLocalProvider(
             LocalAppearancePreferences provides appearancePreferences,
             LocalAppearanceMode provides appearanceMode,
+            LocalAccountCardImageStore provides cardFaceImageStore,
+            LocalCardTiltProvider provides UnavailableCardTiltProvider,
         ) {
             val ledger = controller.ledger
             when {

@@ -32,6 +32,82 @@ enum class AccountCardTexture {
     RAYS,
 }
 
+/** Built-in badge icon choices for a customised card face. */
+enum class CardFaceIcon(
+    val label: String,
+) {
+    AUTO("自动"),
+    BANK("银行"),
+    CARD("卡片"),
+    WALLET("钱包"),
+    COIN("金币"),
+    CHART("趋势"),
+    GLOBE("全球"),
+    STAR("星标"),
+}
+
+fun cardFaceIconLabel(icon: CardFaceIcon): String = icon.label
+
+/** Badge glyph for a custom icon; [CardFaceIcon.AUTO] keeps the account monogram. */
+fun cardFaceIconGlyph(
+    icon: CardFaceIcon,
+    accountName: String,
+): String =
+    when (icon) {
+        CardFaceIcon.AUTO -> accountCardMonogram(accountName)
+        CardFaceIcon.BANK -> "银"
+        CardFaceIcon.CARD -> "卡"
+        CardFaceIcon.WALLET -> "钱"
+        CardFaceIcon.COIN -> "币"
+        CardFaceIcon.CHART -> "升"
+        CardFaceIcon.GLOBE -> "汇"
+        CardFaceIcon.STAR -> "星"
+    }
+
+/** The four static specular materials offered by the card-face editor. */
+enum class CardMaterialKind(
+    val label: String,
+) {
+    METALLIC("金属"),
+    BRUSHED("拉丝"),
+    MATTE("磨砂"),
+    HOLO("镭射"),
+}
+
+fun cardMaterialLabel(kind: CardMaterialKind): String = kind.label
+
+/**
+ * Versioned material and lighting configuration. All geometry fields are bounded integers so the
+ * encoded preference is deterministic and lossless across platforms; only rendering converts them
+ * to visual floats.
+ */
+data class MaterialSpec(
+    val kind: CardMaterialKind = CardMaterialKind.METALLIC,
+    val angleDegrees: Int = DEFAULT_ANGLE_DEGREES,
+    val intensityPercent: Int = DEFAULT_INTENSITY_PERCENT,
+    val tintArgb: Long = DEFAULT_TINT_ARGB,
+) {
+    val intensity: Float get() = intensityPercent.coerceIn(0, MAX_INTENSITY_PERCENT) / 100f
+
+    fun normalized(): MaterialSpec =
+        copy(
+            angleDegrees = normalizeCardAngle(angleDegrees),
+            intensityPercent = intensityPercent.coerceIn(0, MAX_INTENSITY_PERCENT),
+            tintArgb = opaqueArgb(tintArgb),
+        )
+
+    companion object {
+        const val DEFAULT_ANGLE_DEGREES: Int = 18
+        const val DEFAULT_INTENSITY_PERCENT: Int = 60
+        const val MAX_INTENSITY_PERCENT: Int = 100
+        const val DEFAULT_TINT_ARGB: Long = 0xFFFFFFFFL
+    }
+}
+
+internal fun normalizeCardAngle(angleDegrees: Int): Int = ((angleDegrees % 360) + 360) % 360
+
+internal fun opaqueArgb(argb: Long): Long = 0xFF000000L or (argb and 0x00FFFFFFL)
+
 /**
  * One resolved card face: two opaque ARGB tones, a procedural texture and the preset that seeded
  * it (or `null` for the automatic by-kind fallback). [isCreditDarkened] records that the credit
@@ -43,6 +119,10 @@ data class AccountCardFace(
     val texture: AccountCardTexture,
     val presetId: String? = null,
     val isCreditDarkened: Boolean = false,
+    val icon: CardFaceIcon = CardFaceIcon.AUTO,
+    /** Opaque app-private image asset token; never a path, URI or raw bytes. */
+    val imageAssetId: String? = null,
+    val material: MaterialSpec = MaterialSpec(),
 )
 
 /** One built-in Chinese bank / payment preset, matched against the account name by keyword. */
@@ -59,10 +139,22 @@ data class AccountCardPreset(
 const val CREDIT_DARKEN_FRACTION: Float = 0.26f
 
 private const val ENCODING_VERSION: String = "v1"
+private const val ENCODING_VERSION_V2: String = "v2"
 private const val ENCODING_SEPARATOR: String = "|"
 private const val ENCODING_NULL_PRESET: String = "-"
-private const val DEEP_INK_ARGB: Long = 0xFF101828L
-private const val WHITE_ARGB: Long = 0xFFFFFFFFL
+private const val ENCODING_V2_FIELD_COUNT: Int = 12
+private const val ENCODING_NULL_IMAGE: String = "-"
+internal const val DEEP_INK_ARGB: Long = 0xFF101828L
+internal const val WHITE_ARGB: Long = 0xFFFFFFFFL
+
+private val CARD_FACE_ASSET_ID_PATTERN: Regex = Regex("^[A-Za-z0-9_-]{8,64}$")
+
+/** True only for an opaque app-private asset token (never a URI, path or image payload). */
+fun isValidCardFaceAssetId(token: String?): Boolean {
+    if (token == null || token.length !in 8..64) return false
+    if (token.contains("..")) return false
+    return CARD_FACE_ASSET_ID_PATTERN.matches(token)
+}
 
 private val CREDIT_KEYWORDS: List<String> = listOf("信用卡", "花呗", "白条")
 private val INVESTMENT_KEYWORDS: List<String> = listOf("投资", "基金", "股票", "证券", "理财")
@@ -153,6 +245,103 @@ fun chooseCardInk(primaryArgb: Long): Color =
         Color(DEEP_INK_ARGB)
     }
 
+/** WCAG AA minimum contrast ratio for card lettering against its own surface. */
+internal const val CARD_TEXT_MIN_CONTRAST: Double = 4.5
+
+/** Worst-case lightening from textures, material layers and specular sheen. */
+internal const val CARD_FACE_HIGHLIGHT_WORST_ALPHA: Float = 0.40f
+
+/** Opaque midpoint between two gradient endpoints (sRGB channels, rounded). */
+internal fun mixCardArgb(
+    first: Long,
+    second: Long,
+): Long {
+    fun channel(shift: Int): Long {
+        val a = (first ushr shift) and 0xFFL
+        val b = (second ushr shift) and 0xFFL
+        return ((a + b + 1L) / 2L) and 0xFFL
+    }
+    return 0xFF000000L or (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
+}
+
+/** The gradient samples that must all stay legible: both endpoints and the midpoint. */
+internal fun cardFaceGradientSamples(
+    primaryArgb: Long,
+    secondaryArgb: Long,
+): List<Long> = listOf(primaryArgb, secondaryArgb, mixCardArgb(primaryArgb, secondaryArgb))
+
+/** Composites an arbitrary colour (opaque or alpha) over an opaque card colour in sRGB. */
+internal fun blendCardArgb(
+    backgroundArgb: Long,
+    foregroundArgb: Long,
+    foregroundAlpha: Float,
+): Long {
+    val a = foregroundAlpha.coerceIn(0f, 1f).toDouble()
+    val foregroundOpacity = (((foregroundArgb ushr 24) and 0xFFL) / 255.0) * a
+
+    fun channel(shift: Int): Long {
+        val bg = ((backgroundArgb ushr shift) and 0xFFL).toDouble()
+        val fg = ((foregroundArgb ushr shift) and 0xFFL).toDouble()
+        val blended = kotlin.math.round(fg * foregroundOpacity + bg * (1.0 - foregroundOpacity))
+        return blended.toLong().coerceIn(0L, 255L)
+    }
+    return 0xFF000000L or (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
+}
+
+/** Card endpoint after the worst-case white highlight layer has been composited over it. */
+internal fun highlightedCardArgb(
+    argb: Long,
+    highlightAlpha: Float = CARD_FACE_HIGHLIGHT_WORST_ALPHA,
+): Long = blendCardArgb(argb, WHITE_ARGB, highlightAlpha)
+
+/** WCAG contrast ratio between two opaque ARGB colours. */
+internal fun cardFaceContrastRatio(
+    foregroundArgb: Long,
+    backgroundArgb: Long,
+): Double {
+    val first = relativeLuminance(foregroundArgb)
+    val second = relativeLuminance(backgroundArgb)
+    val lighter = maxOf(first, second)
+    val darker = minOf(first, second)
+    return (lighter + 0.05) / (darker + 0.05)
+}
+
+/**
+ * Gradient-aware ink selection. Both endpoints and the midpoint are evaluated, so a mixed
+ * light/dark gradient never renders dark ink on the dark endpoint: any dark sample selects white
+ * ink, which [walletCardScrim] then protects with a dark scrim across every sample.
+ */
+fun chooseCardInkForGradient(
+    primaryArgb: Long,
+    secondaryArgb: Long,
+): Color =
+    if (cardFaceGradientSamples(primaryArgb, secondaryArgb).any { sample ->
+            relativeLuminance(sample) < WHITE_INK_LUMINANCE_THRESHOLD
+        }
+    ) {
+        Color(WHITE_ARGB)
+    } else {
+        Color(DEEP_INK_ARGB)
+    }
+
+/** Gradient-aware ink for a whole face; a visible photo always uses protected white ink. */
+fun chooseCardInk(face: AccountCardFace): Color = chooseCardInkForGradient(face.primaryArgb, face.secondaryArgb)
+
+/**
+ * Ink used while a custom private photo is visible. The photo layer carries a bounded dark scrim
+ * so white ink stays readable regardless of the picture's own luminance.
+ */
+fun cardFaceInk(
+    face: AccountCardFace,
+    hasVisibleImage: Boolean,
+): Color = if (hasVisibleImage) Color(WHITE_ARGB) else chooseCardInk(face)
+
+/** Badge glyph text for a face: custom icon glyph when chosen, otherwise the account monogram. */
+fun accountCardBadgeGlyph(
+    face: AccountCardFace,
+    accountName: String,
+): String = cardFaceIconGlyph(face.icon, accountName)
+
 /**
  * Ink for the circular white brand badge on top of a card face: a deepened version of the card's
  * own hue on saturated faces, or the deep ink itself on pale faces where darkening stays light.
@@ -183,6 +372,104 @@ fun resolveAccountCardFace(
     storedEncoded: String? = null,
 ): AccountCardFace {
     storedEncoded?.let { raw -> decodeAccountCardFace(raw) }?.let { stored -> return stored }
+    return autoAccountCardFace(accountName, accountKind)
+}
+
+/** True when [raw] decodes as a versioned v2 card face; used only for source diagnostics. */
+fun isV2AccountCardFace(raw: String?): Boolean = raw != null && raw.split(ENCODING_SEPARATOR).firstOrNull() == ENCODING_VERSION_V2
+
+/** Where a resolved face came from: the ledger-scoped preference, the legacy unscoped key, or auto. */
+enum class AccountCardFaceSource {
+    SCOPED,
+    LEGACY,
+    AUTO,
+}
+
+data class ResolvedAccountCardFace(
+    val face: AccountCardFace,
+    val source: AccountCardFaceSource,
+    /** Stored bytes existed but could not be decoded; the raw preference is never overwritten. */
+    val storedValueInvalid: Boolean = false,
+    /** A custom image reference was dropped because it was missing or unverified. */
+    val imageDropped: Boolean = false,
+    /** Legacy unscoped bytes exist but ownership by this ledger could not be proven. */
+    val legacyUnverified: Boolean = false,
+)
+
+/**
+ * Ledger + account isolated resolution.
+ *
+ * - A ledger-scoped value wins. Malformed / unknown-version scoped values fall back to the safe
+ *   auto preset without touching the stored preference. A missing or unreadable private image is
+ *   dropped, leaving the preset / gradient face that keeps text legible.
+ * - Only when the scoped slot is empty is the legacy unscoped value considered for display and
+ *   only when the caller proves the unscoped key belongs to this ledger ([legacyOwnershipProven]).
+ *   The legacy key is shared by every ledger, so two ledgers with the same account id would
+ *   otherwise leak one ledger's customization into the other. When ownership cannot be proven the
+ *   automatic preset is returned and the raw legacy value is left untouched. Proven legacy values
+ *   never propagate custom image references either.
+ * - Legacy values are decoded read-only and never migrated or overwritten here.
+ */
+fun resolveAccountCardFaceForScope(
+    accountName: String,
+    accountKind: AccountKind,
+    scopedEncoded: String?,
+    legacyEncoded: String?,
+    isImageAssetReadable: (String) -> Boolean = { true },
+    legacyOwnershipProven: Boolean = false,
+): ResolvedAccountCardFace {
+    if (scopedEncoded != null) {
+        val decoded = decodeAccountCardFace(scopedEncoded, allowImageAsset = true)
+        if (decoded != null) {
+            val assetId = decoded.imageAssetId
+            if (assetId != null && !isImageAssetReadable(assetId)) {
+                return ResolvedAccountCardFace(
+                    face = decoded.copy(imageAssetId = null),
+                    source = AccountCardFaceSource.SCOPED,
+                    imageDropped = true,
+                )
+            }
+            return ResolvedAccountCardFace(decoded, AccountCardFaceSource.SCOPED)
+        }
+        return ResolvedAccountCardFace(
+            face = autoAccountCardFace(accountName, accountKind),
+            source = AccountCardFaceSource.AUTO,
+            storedValueInvalid = true,
+        )
+    }
+    if (legacyEncoded != null) {
+        if (!legacyOwnershipProven) {
+            val malformed = decodeAccountCardFace(legacyEncoded, allowImageAsset = false) == null
+            return ResolvedAccountCardFace(
+                face = autoAccountCardFace(accountName, accountKind),
+                source = AccountCardFaceSource.AUTO,
+                storedValueInvalid = malformed,
+                legacyUnverified = true,
+            )
+        }
+        val decoded = decodeAccountCardFace(legacyEncoded, allowImageAsset = false)
+        if (decoded != null) {
+            val hadImage = decodeAccountCardFace(legacyEncoded, allowImageAsset = true)?.imageAssetId != null
+            return ResolvedAccountCardFace(
+                face = decoded,
+                source = AccountCardFaceSource.LEGACY,
+                imageDropped = hadImage,
+            )
+        }
+        return ResolvedAccountCardFace(
+            face = autoAccountCardFace(accountName, accountKind),
+            source = AccountCardFaceSource.AUTO,
+            storedValueInvalid = true,
+        )
+    }
+    return ResolvedAccountCardFace(autoAccountCardFace(accountName, accountKind), AccountCardFaceSource.AUTO)
+}
+
+/** Automatic keyword / kind face used when no explicit face applies, and by "恢复默认". */
+fun autoAccountCardFace(
+    accountName: String,
+    accountKind: AccountKind = AccountKind.ASSET,
+): AccountCardFace {
     val credit = isCreditAccount(accountName, accountKind)
     val preset = matchAccountCardPreset(accountName)
     if (preset != null) {
@@ -266,40 +553,56 @@ private fun fallbackFace(
     )
 }
 
-/** Lossless, versioned encoding of a card face for the (no-SQLite-change) preferences port. */
-fun encodeAccountCardFace(face: AccountCardFace): String =
-    listOf(
-        ENCODING_VERSION,
+/** Lossless v2 encoding of a card face for the device-local preferences port (never ledger backup). */
+fun encodeAccountCardFace(face: AccountCardFace): String {
+    val material = face.material.normalized()
+    val presetToken =
+        face.presetId?.takeIf { id -> ACCOUNT_CARD_PRESETS.any { it.id == id } } ?: ENCODING_NULL_PRESET
+    val imageToken = face.imageAssetId?.takeIf(::isValidCardFaceAssetId) ?: ENCODING_NULL_IMAGE
+    return listOf(
+        ENCODING_VERSION_V2,
         formatArgbHex(face.primaryArgb),
         formatArgbHex(face.secondaryArgb),
         face.texture.name,
-        face.presetId ?: ENCODING_NULL_PRESET,
+        presetToken,
         if (face.isCreditDarkened) "1" else "0",
+        face.icon.name,
+        imageToken,
+        material.kind.name,
+        material.angleDegrees.toString(),
+        material.intensityPercent.toString(),
+        formatArgbHex(material.tintArgb),
     ).joinToString(ENCODING_SEPARATOR)
+}
 
-/** Fail-closed decoder: any unknown, truncated or corrupt string returns `null`. */
-fun decodeAccountCardFace(raw: String?): AccountCardFace? {
+/**
+ * Fail-closed decoder for both the legacy v1 string and the versioned v2 string. Any unknown,
+ * truncated or corrupt value returns `null` so callers fall back to a safe auto preset.
+ * When [allowImageAsset] is false (legacy unscoped ownership), a custom image reference is dropped
+ * rather than propagated.
+ */
+fun decodeAccountCardFace(
+    raw: String?,
+    allowImageAsset: Boolean = true,
+): AccountCardFace? {
     if (raw.isNullOrEmpty()) return null
     val parts = raw.split(ENCODING_SEPARATOR)
+    return when (parts.firstOrNull()) {
+        ENCODING_VERSION -> decodeAccountCardFaceV1(parts)
+        ENCODING_VERSION_V2 -> decodeAccountCardFaceV2(parts, allowImageAsset)
+        else -> null
+    }
+}
+
+private fun decodeAccountCardFaceV1(parts: List<String>): AccountCardFace? {
     if (parts.size != 6) return null
-    if (parts[0] != ENCODING_VERSION) return null
     val primary = parseArgbHex(parts[1]) ?: return null
     val secondary = parseArgbHex(parts[2]) ?: return null
     val texture = AccountCardTexture.entries.firstOrNull { it.name == parts[3] } ?: return null
-    val presetPart = parts[4]
-    val presetId =
-        if (presetPart == ENCODING_NULL_PRESET) {
-            null
-        } else {
-            if (ACCOUNT_CARD_PRESETS.none { it.id == presetPart }) return null
-            presetPart
-        }
-    val credit =
-        when (parts[5]) {
-            "0" -> false
-            "1" -> true
-            else -> return null
-        }
+    val presetToken = parts[4]
+    if (!isValidPresetToken(presetToken)) return null
+    val presetId = presetIdFromToken(presetToken)
+    val credit = parseCreditToken(parts[5]) ?: return null
     return AccountCardFace(
         primaryArgb = primary,
         secondaryArgb = secondary,
@@ -308,6 +611,54 @@ fun decodeAccountCardFace(raw: String?): AccountCardFace? {
         isCreditDarkened = credit,
     )
 }
+
+private fun decodeAccountCardFaceV2(
+    parts: List<String>,
+    allowImageAsset: Boolean,
+): AccountCardFace? {
+    if (parts.size != ENCODING_V2_FIELD_COUNT) return null
+    val primary = parseArgbHex(parts[1]) ?: return null
+    val secondary = parseArgbHex(parts[2]) ?: return null
+    val texture = AccountCardTexture.entries.firstOrNull { it.name == parts[3] } ?: return null
+    val presetToken = parts[4]
+    if (!isValidPresetToken(presetToken)) return null
+    val presetId = presetIdFromToken(presetToken)
+    val credit = parseCreditToken(parts[5]) ?: return null
+    val icon = CardFaceIcon.entries.firstOrNull { it.name == parts[6] } ?: return null
+    val imageToken = parts[7]
+    val imageAssetId =
+        when {
+            imageToken == ENCODING_NULL_IMAGE -> null
+            !isValidCardFaceAssetId(imageToken) -> return null
+            !allowImageAsset -> null
+            else -> imageToken
+        }
+    val materialKind = CardMaterialKind.entries.firstOrNull { it.name == parts[8] } ?: return null
+    val angle = parts[9].toIntOrNull()?.takeIf { it in 0..359 } ?: return null
+    val intensity = parts[10].toIntOrNull()?.takeIf { it in 0..MaterialSpec.MAX_INTENSITY_PERCENT } ?: return null
+    val tint = parseArgbHex(parts[11])?.let(::opaqueArgb) ?: return null
+    return AccountCardFace(
+        primaryArgb = primary,
+        secondaryArgb = secondary,
+        texture = texture,
+        presetId = presetId,
+        isCreditDarkened = credit,
+        icon = icon,
+        imageAssetId = imageAssetId,
+        material = MaterialSpec(kind = materialKind, angleDegrees = angle, intensityPercent = intensity, tintArgb = tint),
+    )
+}
+
+private fun isValidPresetToken(token: String): Boolean = token == ENCODING_NULL_PRESET || ACCOUNT_CARD_PRESETS.any { it.id == token }
+
+private fun presetIdFromToken(token: String): String? = token.takeUnless { it == ENCODING_NULL_PRESET }
+
+private fun parseCreditToken(token: String): Boolean? =
+    when (token) {
+        "0" -> false
+        "1" -> true
+        else -> null
+    }
 
 private fun formatArgbHex(argb: Long): String = (argb and 0xFFFFFFFFL).toString(16).padStart(8, '0')
 

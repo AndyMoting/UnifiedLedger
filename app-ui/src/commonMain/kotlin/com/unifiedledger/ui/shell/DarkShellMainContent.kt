@@ -154,6 +154,20 @@ internal fun DarkLedgerShellScaffold(
     val routeReplacementTransactionId = remaining6.routeReplacementTransactionId?.let(::TransactionId)
     val navigation = DarkShellNavigation(selectedTab = selectedTab, showMine = showMine)
     val routeReplacementActive = remaining6.routeReplacementActive || routeReplacementTransactionId != null || remaining6Wiring.routeReplacementUnresolved
+    val shellTiltModality =
+        CardTiltModality(
+            accountFlowOpen = selectedAccount != null,
+            quickEntryOpen = showEntrySheet,
+            searchOpen = showSearch,
+            recycleBinOpen = showRecycleBin,
+            detailOpen = selectedDetailTransactionId != null,
+            annotationEditOpen = annotationEditTransactionId != null,
+            routeReplacementOpen = routeReplacementActive,
+            lendingPositionsOpen = remaining6.showLendingPositions,
+            mineOpen = showMine,
+            budgetSheetOpen = budgetSheetOpen,
+            restoreTerminalOpen = restoreTerminal != null,
+        )
     val entrySheetInitialKind =
         DarkEntryKind.entries.firstOrNull { it.name == entrySheetInitialKindName } ?: DarkEntryKind.EXPENSE
 
@@ -392,6 +406,7 @@ internal fun DarkLedgerShellScaffold(
                     ledgerRequestedMonth = ledgerRequestedMonth,
                     insightsRequestedMonth = insightsRequestedMonth,
                     backdrop = backdrop,
+                    shellTiltModality = shellTiltModality,
                     showMineAvatar = darkShellShowMineAvatar(selectedDetailTransactionId != null, selectedAccount != null, annotationEditTransactionId != null, routeReplacementActive, remaining6.showLendingPositions, showEntrySheet, showSearch, showRecycleBin),
                     contentBottomClearance = contentBottomClearance,
                     onRequestedMonthChange = onLedgerRequestedMonthChange,
@@ -708,6 +723,7 @@ internal fun DarkLedgerShellMainContent(
     onCalendarRequestedDateChange: (LocalDate?) -> Unit = {},
     showEntrySheet: Boolean = false,
     appResumeNonce: Int = 0,
+    shellTiltModality: CardTiltModality = CardTiltModality(),
 ) {
     val activeLedgerId = readGateway?.ledgerId?.value.orEmpty()
     var showCreateAccount by rememberSaveable { mutableStateOf(false) }
@@ -812,6 +828,11 @@ internal fun DarkLedgerShellMainContent(
             imeBottom = imeBottom,
             contentBottomClearance = contentBottomClearance,
         )
+    val tabTiltModality =
+        shellTiltModality.copy(
+            createAccountOpen = shellTiltModality.createAccountOpen || showCreateAccount,
+            budgetSheetOpen = shellTiltModality.budgetSheetOpen || budgetTarget != null,
+        )
     Box(modifier = Modifier.fillMaxSize()) {
         QuietGlassPage(
             backdrop = backdrop,
@@ -822,7 +843,10 @@ internal fun DarkLedgerShellMainContent(
                             .fillMaxSize()
                             .windowInsetsPadding(WindowInsets.statusBars),
                 ) {
-                    CompositionLocalProvider(LocalDockClearance provides effectiveContentBottomClearance) {
+                    CompositionLocalProvider(
+                        LocalDockClearance provides effectiveContentBottomClearance,
+                        LocalCardTiltModality provides tabTiltModality,
+                    ) {
                         tabStateHolder.SaveableStateProvider(selectedTab.name) {
                             if (tabContent != null) {
                                 tabContent(selectedTab)

@@ -78,7 +78,44 @@ interface AppearancePreferences {
     fun setAccountCardFace(
         accountId: String,
         encoded: String?,
-    ) {}
+    ): Boolean = false
+
+    /**
+     * Batch B08: ledger- and account-scoped device-local card face. Card faces are local device
+     * appearance preferences and are never part of ledger backups. Default methods keep legacy
+     * fakes source-compatible and fail closed to "no scoped face".
+     */
+    fun accountCardFace(
+        ledgerId: String,
+        accountId: String,
+    ): String? = null
+
+    /**
+     * Persists a ledger-scoped face and reports whether the commit was verified by reading back the
+     * stored value. `false` means the previous stored value remains in force.
+     */
+    fun setAccountCardFace(
+        ledgerId: String,
+        accountId: String,
+        encoded: String?,
+    ): Boolean = false
+
+    /**
+     * Tri-state commit outcome for the ledger-scoped face. `ConfirmedSuccess` means the new value
+     * was read back from authoritative storage; `ConfirmedRolledBack` means the previous value was
+     * restored and read back from authoritative storage; `Uncertain` means neither state could be
+     * verified, so callers must retain both the old and the new private image asset.
+     */
+    fun commitAccountCardFace(
+        ledgerId: String,
+        accountId: String,
+        encoded: String?,
+    ): CardFaceCommitOutcome =
+        if (setAccountCardFace(ledgerId, accountId, encoded)) {
+            CardFaceCommitOutcome.ConfirmedSuccess
+        } else {
+            CardFaceCommitOutcome.ConfirmedRolledBack
+        }
 
     /**
      * Reduced-motion user preference (default off). Combined with the platform animation-scale
@@ -116,6 +153,60 @@ interface AppearancePreferences {
     fun setLedgerMountainAppearance(encoded: String?) {}
 }
 
+/** Result of a card-face preference write after authoritative read-back verification. */
+enum class CardFaceCommitOutcome {
+    ConfirmedSuccess,
+    ConfirmedRolledBack,
+    Uncertain,
+}
+
+/**
+ * Shared commit/rollback state machine for card-face preference helpers. [writeStored] writes the
+ * encoded value (or removes the key when null) and returns whether the storage operation reported
+ * success; [readStored] must read authoritative storage, never an in-memory cache.
+ */
+fun commitCardFacePreference(
+    encoded: String?,
+    readStored: () -> String?,
+    writeStored: (String?) -> Boolean,
+): CardFaceCommitOutcome {
+    val previous = runCatching { readStored() }.getOrElse { return CardFaceCommitOutcome.Uncertain }
+    val committed =
+        runCatching { writeStored(encoded) && readStored() == encoded }.getOrDefault(false)
+    if (committed) return CardFaceCommitOutcome.ConfirmedSuccess
+    val rolledBack =
+        runCatching { writeStored(previous) && readStored() == previous }.getOrDefault(false)
+    return if (rolledBack) CardFaceCommitOutcome.ConfirmedRolledBack else CardFaceCommitOutcome.Uncertain
+}
+
+/** Prefix for ledger-scoped card faces in the device-local appearance store. */
+const val CARD_FACE_SCOPED_KEY_PREFIX: String = "card_face_scoped_v2_"
+
+/** Prefix of the legacy unscoped card face keys (read-only compatibility path). */
+const val CARD_FACE_LEGACY_KEY_PREFIX: String = "account_card_face_"
+
+private const val FNV_OFFSET_BASIS_64: Long = -0x340d631b7bdddcdbL
+private const val FNV_PRIME_64: Long = 0x100000001b3L
+
+/** Stable 64-bit FNV-1a hex digest used to keep scoped preference keys short and collision safe. */
+internal fun stableCardFaceKeyHash(input: String): String {
+    var hash = FNV_OFFSET_BASIS_64
+    for (byte in input.encodeToByteArray()) {
+        hash = hash xor (byte.toLong() and 0xFFL)
+        hash *= FNV_PRIME_64
+    }
+    return hash.toULong().toString(16).padStart(16, '0')
+}
+
+/**
+ * Deterministic device-local preference key for one `(ledgerId, accountId)` pair. Hashing keeps the
+ * key fixed-length (53 chars) so it also fits `java.util.prefs.Preferences`' 80-char key limit.
+ */
+fun cardFaceScopedPreferenceKey(
+    ledgerId: String,
+    accountId: String,
+): String = CARD_FACE_SCOPED_KEY_PREFIX + stableCardFaceKeyHash(ledgerId) + "_" + stableCardFaceKeyHash(accountId)
+
 /**
  * The process-local default: no disk, no platform. The desktop root and every test keep it, so their
  * appearance stays "follow the system / no masking" without wiring anything.
@@ -140,6 +231,7 @@ class InMemoryAppearancePreferences(
     private var dashboardLayoutValue: String? by mutableStateOf(dashboardLayout)
     private val cardFaces = mutableStateMapOf<String, String>()
     private var mountainAppearanceEncoded: String? by mutableStateOf(null)
+    private val scopedCardFaces = mutableStateMapOf<String, String>()
 
     override fun appearance(): AppearanceMode = appearanceMode
 
@@ -194,12 +286,36 @@ class InMemoryAppearancePreferences(
     override fun setAccountCardFace(
         accountId: String,
         encoded: String?,
-    ) {
+    ): Boolean {
         if (encoded == null) {
             cardFaces.remove(accountId)
         } else {
             cardFaces[accountId] = encoded
         }
+        return cardFaces[accountId] == encoded
+    }
+
+    override fun accountCardFace(
+        ledgerId: String,
+        accountId: String,
+    ): String? {
+        if (ledgerId.isBlank() || accountId.isBlank()) return null
+        return scopedCardFaces[cardFaceScopedPreferenceKey(ledgerId, accountId)]
+    }
+
+    override fun setAccountCardFace(
+        ledgerId: String,
+        accountId: String,
+        encoded: String?,
+    ): Boolean {
+        if (ledgerId.isBlank() || accountId.isBlank()) return false
+        val key = cardFaceScopedPreferenceKey(ledgerId, accountId)
+        if (encoded == null) {
+            scopedCardFaces.remove(key)
+        } else {
+            scopedCardFaces[key] = encoded
+        }
+        return scopedCardFaces[key] == encoded
     }
 }
 

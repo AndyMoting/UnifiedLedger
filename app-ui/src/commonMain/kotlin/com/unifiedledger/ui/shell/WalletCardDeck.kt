@@ -6,7 +6,6 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -48,18 +48,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -158,6 +159,35 @@ internal fun WalletCardDeck(
     val mainId = main.account.accountId
     val cycleIds = layout.cycleAccountIds
     val customizeTarget = accounts.firstOrNull { it.account.accountId == customizeTargetId }
+    val tiltProvider = LocalCardTiltProvider.current
+    val imageStore = LocalAccountCardImageStore.current
+    val sensorTilt = remember { mutableStateOf(CardTilt.Neutral) }
+    val tiltSampler = remember(tiltProvider) { CardTiltSampler(tiltProvider) { next -> sensorTilt.value = next } }
+    val hostModality = LocalCardTiltModality.current
+    val modality =
+        hostModality.or(
+            CardTiltModality(
+                customizationOpen = customizeTarget != null,
+                allAccountsOpen = showAllAccounts,
+            ),
+        )
+    var primaryCardVisible by remember { mutableStateOf(false) }
+    val foreground = tiltProvider.foreground
+    DisposableEffect(tiltProvider) {
+        tiltSampler.attach()
+        onDispose { tiltSampler.close() }
+    }
+    DisposableEffect(tiltSampler, primaryCardVisible, modality.anyOpen, reducedMotion, foreground) {
+        tiltSampler.updateConditions(
+            cardTiltConditions(
+                visible = primaryCardVisible,
+                modality = modality,
+                foreground = foreground,
+                reducedMotion = reducedMotion,
+            ),
+        )
+        onDispose {}
+    }
     val focusRequester = remember { FocusRequester() }
     val feedbackGate = remember(policy) { WalletDeckSelectionFeedback(policy) }
     var gestureState by remember { mutableStateOf(WalletDeckGestureState()) }
@@ -351,11 +381,15 @@ internal fun WalletCardDeck(
                     masked = masked,
                     ledgerId = ledgerId,
                     ledgerGenerationKey = ledgerGenerationKey,
-                    storedEncoded = preferences.accountCardFace(mainId.value),
+                    scopedStoredEncoded = if (ledgerId.isNotBlank()) preferences.accountCardFace(ledgerId, mainId.value) else null,
+                    legacyStoredEncoded = preferences.accountCardFace(mainId.value),
                     headersExpanded = headersExpanded,
                     pressedByGesture =
                         gestureState.mode == WalletDeckGestureMode.PRESS && gestureState.startAccountId == mainId,
                     hovered = gestureState.hoverAccountId == mainId,
+                    sensorTilt = { sensorTilt.value },
+                    imageStore = imageStore,
+                    onVisibilityChanged = { visible -> primaryCardVisible = visible },
                     onToggleHeaders = { headersExpanded = !headersExpanded },
                     onOpenFlow = { onOpenAccountFlow(mainId) },
                     onCustomize = { customizeTargetId = mainId },
@@ -364,7 +398,14 @@ internal fun WalletCardDeck(
                     key(slot.item.account.accountId) {
                         WalletDeckInactiveHeader(
                             item = slot.item,
-                            storedEncoded = preferences.accountCardFace(slot.item.account.accountId.value),
+                            scopedStoredEncoded =
+                                if (ledgerId.isNotBlank()) {
+                                    preferences.accountCardFace(ledgerId, slot.item.account.accountId.value)
+                                } else {
+                                    null
+                                },
+                            legacyStoredEncoded = preferences.accountCardFace(slot.item.account.accountId.value),
+                            imageStore = imageStore,
                             pressedByGesture =
                                 gestureState.mode == WalletDeckGestureMode.PRESS &&
                                     gestureState.startAccountId == slot.item.account.accountId,
@@ -389,6 +430,7 @@ internal fun WalletCardDeck(
             AccountCardFaceDialog(
                 target = target,
                 preferences = preferences,
+                ledgerId = ledgerId,
                 onDismiss = { customizeTargetId = null },
             )
         }
@@ -469,20 +511,33 @@ private fun WalletDeckMainCard(
     masked: Boolean,
     ledgerId: String,
     ledgerGenerationKey: Int,
-    storedEncoded: String?,
+    scopedStoredEncoded: String?,
+    legacyStoredEncoded: String?,
     headersExpanded: Boolean,
     pressedByGesture: Boolean,
     hovered: Boolean,
+    sensorTilt: () -> CardTilt,
+    imageStore: AccountCardImageStore,
+    onVisibilityChanged: (Boolean) -> Unit = {},
     onToggleHeaders: () -> Unit,
     onOpenFlow: () -> Unit,
     onCustomize: () -> Unit,
 ) {
-    val face = resolveAccountCardFace(item.account.name, item.kind, storedEncoded)
-    val scrim = remember(face) { walletCardScrim(face) }
+    val windowInfo = LocalWindowInfo.current
+    val face =
+        resolveAccountCardFaceForScope(
+            accountName = item.account.name,
+            accountKind = item.kind,
+            scopedEncoded = scopedStoredEncoded,
+            legacyEncoded = legacyStoredEncoded,
+        ).face
+    val image = rememberCardFaceImage(face, imageStore)
+    val imageActive = image != null && face.imageAssetId != null
     val cardCornerRadius = DarkLedgerTheme.style.cardCornerRadius
     val cardShape = RoundedCornerShape(cardCornerRadius)
-    val ink = chooseCardInk(face.primaryArgb)
+    val ink = cardFaceInk(face, imageActive)
     val badgeInk = chooseCardBadgeInk(face)
+    val badgeGlyph = accountCardBadgeGlyph(face, item.account.name)
     val typeLabel = walletCardTypeLabel(item)
     val bodyTarget = walletDeckMainBodyTarget(item, masked)
     val activeHeaderTarget = walletDeckActiveHeaderTarget(item, headersExpanded)
@@ -490,6 +545,7 @@ private fun WalletDeckMainCard(
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val reducedMotion = LocalFeedbackPolicy.current.reducedMotionActive
+    val pointerTilt = remember { mutableStateOf(CardTilt.Neutral) }
     val elevationAnimationSpec: AnimationSpec<Dp> =
         if (reducedMotion) {
             snap()
@@ -509,7 +565,7 @@ private fun WalletDeckMainCard(
             spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
         }
     val effectivePressed = pressed || pressedByGesture
-    val elevation by
+    val elevation =
         animateDpAsState(
             targetValue =
                 if (effectivePressed) {
@@ -522,45 +578,58 @@ private fun WalletDeckMainCard(
             animationSpec = elevationAnimationSpec,
             label = "wallet-card-elevation",
         )
-    val pressScale by
+    val pressScale =
         animateFloatAsState(
             targetValue = if (effectivePressed) CARD_PRESS_SCALE else 1f,
             animationSpec = pressAnimationSpec,
             label = "wallet-card-press-scale",
         )
-    val hoverLift by
+    val hoverLift =
         animateFloatAsState(
             targetValue = if (hovered) 1f else 0f,
             animationSpec = hoverAnimationSpec,
             label = "wallet-card-hover-lift",
         )
-    val hoverScale = 1f + (CARD_HOVER_SCALE - 1f) * hoverLift
     Box(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .height(CARD_HEIGHT)
-                .graphicsLayer {
-                    shadowElevation = elevation.toPx()
+                .onGloballyPositioned { coordinates ->
+                    val viewport = windowInfo.containerSize
+                    onVisibilityChanged(
+                        cardBoundsVisibleInViewport(
+                            bounds = coordinates.boundsInWindow(),
+                            viewportWidthPx = viewport.width,
+                            viewportHeightPx = viewport.height,
+                        ),
+                    )
+                }.graphicsLayer {
+                    val lift = hoverLift.value
+                    val scale = pressScale.value * (1f + (CARD_HOVER_SCALE - 1f) * lift)
+                    shadowElevation = elevation.value.toPx()
                     shape = cardShape
                     clip = true
-                    scaleX = pressScale * hoverScale
-                    scaleY = pressScale * hoverScale
-                    translationY = -CARD_HOVER_LIFT_DP.dp.toPx() * hoverLift
+                    scaleX = scale
+                    scaleY = scale
+                    translationY = -CARD_HOVER_LIFT_DP.dp.toPx() * lift
                 }.clip(cardShape)
+                .cardFacePointerTilt(enabled = !reducedMotion) { next -> pointerTilt.value = next }
                 .background(Color(face.primaryArgb)),
     ) {
-        Canvas(modifier = Modifier.matchParentSize()) {
-            drawAccountCardBase(face)
-            drawAccountCardTexture(face.texture, ink)
-            drawRect(scrim)
-            drawAccountCardRimHighlight(cornerRadius = cardCornerRadius)
-        }
+        AccountCardBackdrop(
+            face = face,
+            image = image,
+            tilt = { effectiveCardTilt(sensorTilt(), pointerTilt.value, reducedMotion) },
+            modifier = Modifier.matchParentSize(),
+            cornerRadius = cardCornerRadius,
+        )
         ActiveCardContent(
             item = item,
             typeLabel = typeLabel,
             ink = ink,
             badgeInk = badgeInk,
+            badgeGlyph = badgeGlyph,
             masked = masked,
             ledgerId = ledgerId,
             ledgerGenerationKey = ledgerGenerationKey,
@@ -579,17 +648,27 @@ private fun WalletDeckMainCard(
 @Composable
 private fun WalletDeckInactiveHeader(
     item: WalletCardAccount,
-    storedEncoded: String?,
+    scopedStoredEncoded: String?,
+    legacyStoredEncoded: String?,
+    imageStore: AccountCardImageStore,
     pressedByGesture: Boolean,
     hovered: Boolean,
     onSelect: (AccountId) -> Unit,
 ) {
-    val face = resolveAccountCardFace(item.account.name, item.kind, storedEncoded)
-    val scrim = remember(face) { walletCardScrim(face) }
+    val face =
+        resolveAccountCardFaceForScope(
+            accountName = item.account.name,
+            accountKind = item.kind,
+            scopedEncoded = scopedStoredEncoded,
+            legacyEncoded = legacyStoredEncoded,
+        ).face
+    val image = rememberCardFaceImage(face, imageStore)
+    val imageActive = image != null && face.imageAssetId != null
     val cardCornerRadius = DarkLedgerTheme.style.cardCornerRadius
     val cardShape = RoundedCornerShape(cardCornerRadius)
-    val ink = chooseCardInk(face.primaryArgb)
+    val ink = cardFaceInk(face, imageActive)
     val badgeInk = chooseCardBadgeInk(face)
+    val badgeGlyph = accountCardBadgeGlyph(face, item.account.name)
     val typeLabel = walletCardTypeLabel(item)
     val target = walletDeckHeaderTarget(item)
     val interactionSource = remember { MutableInteractionSource() }
@@ -601,29 +680,30 @@ private fun WalletDeckInactiveHeader(
         } else {
             spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
         }
-    val pressScale by
+    val pressScale =
         animateFloatAsState(
             targetValue = if (pressed || pressedByGesture) CARD_PRESS_SCALE else 1f,
             animationSpec = animationSpec,
             label = "wallet-header-press-scale",
         )
-    val hoverLift by
+    val hoverLift =
         animateFloatAsState(
             targetValue = if (hovered) 1f else 0f,
             animationSpec = animationSpec,
             label = "wallet-header-hover-lift",
         )
-    val headerScale = pressScale * (1f + (CARD_HEADER_HOVER_SCALE - 1f) * hoverLift)
     Box(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .height(CARD_HEADER_PEEK)
                 .graphicsLayer {
-                    scaleX = headerScale
-                    scaleY = headerScale
-                    translationY = -CARD_HEADER_HOVER_LIFT_DP.dp.toPx() * hoverLift
-                    shadowElevation = CARD_HEADER_HOVER_LIFT_DP.dp.toPx() * hoverLift
+                    val lift = hoverLift.value
+                    val scale = pressScale.value * (1f + (CARD_HEADER_HOVER_SCALE - 1f) * lift)
+                    scaleX = scale
+                    scaleY = scale
+                    translationY = -CARD_HEADER_HOVER_LIFT_DP.dp.toPx() * lift
+                    shadowElevation = CARD_HEADER_HOVER_LIFT_DP.dp.toPx() * lift
                     shape = cardShape
                     clip = true
                 }.clip(cardShape)
@@ -636,17 +716,19 @@ private fun WalletDeckInactiveHeader(
                     onClick = { onSelect(item.account.accountId) },
                 ).semantics { contentDescription = target.contentDescription },
     ) {
-        Canvas(modifier = Modifier.matchParentSize()) {
-            drawAccountCardBase(face)
-            drawAccountCardTexture(face.texture, ink)
-            drawRect(scrim)
-            drawAccountCardRimHighlight(cornerRadius = cardCornerRadius)
-        }
+        AccountCardBackdrop(
+            face = face,
+            image = image,
+            tilt = { CardTilt.Neutral },
+            modifier = Modifier.matchParentSize(),
+            cornerRadius = cardCornerRadius,
+        )
         CardHeaderStrip(
             item = item,
             typeLabel = typeLabel,
             ink = ink,
             badgeInk = badgeInk,
+            badgeGlyph = badgeGlyph,
         )
     }
 }
@@ -750,6 +832,7 @@ private fun CardHeaderStrip(
     typeLabel: String,
     ink: Color,
     badgeInk: Color,
+    badgeGlyph: String,
 ) {
     Row(
         modifier =
@@ -760,7 +843,7 @@ private fun CardHeaderStrip(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         AccountCardBadge(
-            monogram = accountCardMonogram(item.account.name),
+            monogram = badgeGlyph,
             ink = badgeInk,
         )
         Spacer(Modifier.width(10.dp))
@@ -790,6 +873,7 @@ private fun ActiveCardContent(
     typeLabel: String,
     ink: Color,
     badgeInk: Color,
+    badgeGlyph: String,
     masked: Boolean,
     ledgerId: String,
     ledgerGenerationKey: Int,
@@ -829,7 +913,7 @@ private fun ActiveCardContent(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 AccountCardBadge(
-                    monogram = accountCardMonogram(item.account.name),
+                    monogram = badgeGlyph,
                     ink = badgeInk,
                 )
                 Spacer(Modifier.width(10.dp))
@@ -1027,25 +1111,34 @@ private fun walletFittedFontSize(
         .coerceAtLeast(WALLET_AMOUNT_MIN_FONT_SIZE_SP)
 }
 
-/** Protect white lettering over the gradient, including the sheen and crossing texture lines. */
+/**
+ * Protective scrim for the gradient-aware ink of [face]. Both endpoints and the midpoint are
+ * checked after the worst-case highlight (texture, material and sheen) so the chosen ink keeps
+ * WCAG AA contrast across the whole gradient. White ink gets a dark scrim; deep ink gets a light
+ * scrim only when a dark endpoint would otherwise drop below AA.
+ */
 internal fun walletCardScrim(face: AccountCardFace): Color {
-    if (chooseCardInk(face.primaryArgb) != Color.White) return Color.Transparent
-    val highlights =
-        Color.White.copy(
-            alpha =
-                if (face.texture == AccountCardTexture.NONE) {
-                    SCRIM_HIGHLIGHT_ALPHA_PLAIN
-                } else {
-                    SCRIM_HIGHLIGHT_ALPHA_TEXTURED
-                },
-        )
-    val start = highlights.compositeOver(Color(face.primaryArgb))
-    val end = highlights.compositeOver(Color(face.secondaryArgb))
-    for (step in 0..12) {
-        val shade = Color.Black.copy(alpha = step * 0.05f)
-        if (shade.compositeOver(start).luminance() <= 0.18f && shade.compositeOver(end).luminance() <= 0.18f) {
-            return shade
+    val ink = cardFaceInk(face, hasVisibleImage = false)
+    val highlightAlpha = maxOf(SCRIM_HIGHLIGHT_ALPHA_TEXTURED, maxCardSurfaceHighlightAlpha(face.material))
+    val litSamples =
+        cardFaceGradientSamples(face.primaryArgb, face.secondaryArgb).map { sample ->
+            highlightedCardArgb(sample, highlightAlpha)
+        }
+    val inkArgb = if (ink == Color.White) WHITE_ARGB else DEEP_INK_ARGB
+    val scrimOverlayArgb = if (ink == Color.White) 0xFF000000L else WHITE_ARGB
+    for (step in 0..20) {
+        val alpha = step * 0.05f
+        val protectedAll =
+            litSamples.all { lit ->
+                cardFaceContrastRatio(
+                    inkArgb,
+                    blendCardArgb(lit, scrimOverlayArgb, alpha),
+                ) >= CARD_TEXT_MIN_CONTRAST
+            }
+        if (protectedAll) {
+            if (step == 0) return Color.Transparent
+            return Color(scrimOverlayArgb).copy(alpha = alpha)
         }
     }
-    return Color.Black
+    return Color(scrimOverlayArgb)
 }

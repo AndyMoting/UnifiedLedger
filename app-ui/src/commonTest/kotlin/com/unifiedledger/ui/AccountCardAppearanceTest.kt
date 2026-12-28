@@ -5,19 +5,33 @@ import androidx.compose.ui.graphics.Color
 import com.unifiedledger.domain.AccountKind
 import com.unifiedledger.ui.shell.ACCOUNT_CARD_PRESETS
 import com.unifiedledger.ui.shell.AccountCardFace
+import com.unifiedledger.ui.shell.AccountCardFaceSource
 import com.unifiedledger.ui.shell.AccountCardTexture
 import com.unifiedledger.ui.shell.CREDIT_DARKEN_FRACTION
+import com.unifiedledger.ui.shell.CardFaceIcon
+import com.unifiedledger.ui.shell.CardMaterialKind
+import com.unifiedledger.ui.shell.MaterialSpec
+import com.unifiedledger.ui.shell.accountCardBadgeGlyph
 import com.unifiedledger.ui.shell.accountCardFaceFromPreset
 import com.unifiedledger.ui.shell.accountCardFaceWithTexture
+import com.unifiedledger.ui.shell.accountCardMonogram
 import com.unifiedledger.ui.shell.accountCardTextureLabel
+import com.unifiedledger.ui.shell.autoAccountCardFace
+import com.unifiedledger.ui.shell.cardFaceIconGlyph
+import com.unifiedledger.ui.shell.cardFaceIconLabel
+import com.unifiedledger.ui.shell.cardFaceInk
+import com.unifiedledger.ui.shell.cardMaterialLabel
 import com.unifiedledger.ui.shell.chooseCardInk
 import com.unifiedledger.ui.shell.darkAssetPermille
 import com.unifiedledger.ui.shell.darkenArgb
 import com.unifiedledger.ui.shell.decodeAccountCardFace
 import com.unifiedledger.ui.shell.encodeAccountCardFace
 import com.unifiedledger.ui.shell.isCreditAccount
+import com.unifiedledger.ui.shell.isV2AccountCardFace
+import com.unifiedledger.ui.shell.isValidCardFaceAssetId
 import com.unifiedledger.ui.shell.relativeLuminance
 import com.unifiedledger.ui.shell.resolveAccountCardFace
+import com.unifiedledger.ui.shell.resolveAccountCardFaceForScope
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -265,5 +279,275 @@ class AccountCardAppearanceTest {
         assertEquals(1000, darkAssetPermille(100L, 0L))
         assertEquals(500, darkAssetPermille(Long.MAX_VALUE, Long.MAX_VALUE))
         assertEquals(1000, darkAssetPermille(Long.MAX_VALUE, 0L))
+    }
+
+    @Test
+    fun versionedV2RoundTripsAllFieldsAndFailsClosedOnBadValues() {
+        val face =
+            AccountCardFace(
+                primaryArgb = 0xFF2E6F63L,
+                secondaryArgb = 0xFF1D4A42L,
+                texture = AccountCardTexture.GRID,
+                presetId = "cmb",
+                isCreditDarkened = true,
+                icon = CardFaceIcon.STAR,
+                imageAssetId = "cf_test_asset_01",
+                material = MaterialSpec(CardMaterialKind.HOLO, angleDegrees = 271, intensityPercent = 100, tintArgb = 0xFFFFCFE0L),
+            )
+        val encoded = encodeAccountCardFace(face)
+        assertTrue(encoded.startsWith("v2|"))
+        assertEquals(12, encoded.split("|").size)
+        assertTrue(isV2AccountCardFace(encoded))
+        assertEquals(face, decodeAccountCardFace(encoded))
+        assertEquals(face.copy(imageAssetId = null), decodeAccountCardFace(encoded, allowImageAsset = false))
+        for (kind in CardMaterialKind.entries) {
+            for (icon in CardFaceIcon.entries) {
+                val variant =
+                    face.copy(
+                        presetId = null,
+                        icon = icon,
+                        imageAssetId = if (icon == CardFaceIcon.AUTO) null else "cf_roundtrip_" + icon.ordinal.toString().padStart(2, '0'),
+                        material = MaterialSpec(kind, angleDegrees = icon.ordinal * 37 % 360, intensityPercent = icon.ordinal * 10, tintArgb = 0xFFDDE8FFL),
+                    )
+                assertEquals(variant, decodeAccountCardFace(encodeAccountCardFace(variant)))
+            }
+        }
+        val legacyRaw = "v1|ffc8161d|ff8e0e14|RINGS|cmb|0"
+        val legacy = assertNotNull(decodeAccountCardFace(legacyRaw))
+        assertEquals("cmb", legacy.presetId)
+        assertEquals(AccountCardTexture.RINGS, legacy.texture)
+        assertEquals(CardFaceIcon.AUTO, legacy.icon)
+        assertNull(legacy.imageAssetId)
+        assertEquals(MaterialSpec(), legacy.material)
+        val parts = encoded.split("|")
+
+        fun mutated(
+            index: Int,
+            value: String,
+        ): String = parts.toMutableList().also { it[index] = value }.joinToString("|")
+        val corrupt =
+            listOf(
+                mutated(0, "v3"),
+                encoded + "|extra",
+                mutated(6, "BOGUS"),
+                mutated(7, "../secret.png"),
+                mutated(7, "content://media/1"),
+                mutated(8, "GLASS"),
+                mutated(9, "360"),
+                mutated(10, "101"),
+                mutated(11, "00000000"),
+            )
+        for (raw in corrupt) {
+            assertNull(decodeAccountCardFace(raw), "corrupt v2 face '$raw' must fail closed")
+        }
+    }
+
+    @Test
+    fun scopeResolutionIsolatesLedgersAndNeverPropagatesLegacyImagesOrOverwritesRaw() {
+        val preferences = InMemoryAppearancePreferences()
+        val faceA =
+            AccountCardFace(
+                primaryArgb = 0xFFC8161DL,
+                secondaryArgb = 0xFF8E0E14L,
+                texture = AccountCardTexture.RINGS,
+                presetId = "cmb",
+                isCreditDarkened = false,
+                icon = CardFaceIcon.BANK,
+                imageAssetId = "cf_ledger_a_01",
+                material = MaterialSpec(CardMaterialKind.BRUSHED, 45, 80, 0xFFFFD7A3L),
+            )
+        val faceB =
+            faceA.copy(
+                primaryArgb = 0xFF003B8FL,
+                secondaryArgb = 0xFF00255CL,
+                presetId = "ccb",
+                imageAssetId = "cf_ledger_b_02",
+            )
+        val encodedA = encodeAccountCardFace(faceA)
+        val encodedB = encodeAccountCardFace(faceB)
+        assertTrue(preferences.setAccountCardFace("ledger-a", "same-account", encodedA))
+        assertTrue(preferences.setAccountCardFace("ledger-b", "same-account", encodedB))
+        assertNull(preferences.accountCardFace("same-account"))
+        val resolvedA =
+            resolveAccountCardFaceForScope(
+                accountName = "招商银行",
+                accountKind = AccountKind.ASSET,
+                scopedEncoded = preferences.accountCardFace("ledger-a", "same-account"),
+                legacyEncoded = preferences.accountCardFace("same-account"),
+                isImageAssetReadable = { id -> id == "cf_ledger_a_01" },
+            )
+        assertEquals(faceA, resolvedA.face)
+        assertEquals(AccountCardFaceSource.SCOPED, resolvedA.source)
+        val resolvedB =
+            resolveAccountCardFaceForScope(
+                accountName = "招商银行",
+                accountKind = AccountKind.ASSET,
+                scopedEncoded = preferences.accountCardFace("ledger-b", "same-account"),
+                legacyEncoded = preferences.accountCardFace("same-account"),
+                isImageAssetReadable = { id -> id == "cf_ledger_b_02" },
+            )
+        assertEquals(faceB, resolvedB.face)
+        val resolvedC =
+            resolveAccountCardFaceForScope(
+                accountName = "招商银行",
+                accountKind = AccountKind.ASSET,
+                scopedEncoded = preferences.accountCardFace("ledger-c", "same-account"),
+                legacyEncoded = preferences.accountCardFace("same-account"),
+                isImageAssetReadable = { true },
+            )
+        assertEquals(AccountCardFaceSource.AUTO, resolvedC.source)
+        assertEquals("cmb", resolvedC.face.presetId)
+        val legacyV1 = "v1|ffc8161d|ff8e0e14|RINGS|cmb|0"
+        assertTrue(preferences.setAccountCardFace("same-account", legacyV1))
+        val resolvedLegacy =
+            resolveAccountCardFaceForScope(
+                accountName = "任意账户",
+                accountKind = AccountKind.ASSET,
+                scopedEncoded = preferences.accountCardFace("ledger-c", "same-account"),
+                legacyEncoded = preferences.accountCardFace("same-account"),
+                isImageAssetReadable = { true },
+                legacyOwnershipProven = true,
+            )
+        assertEquals(AccountCardFaceSource.LEGACY, resolvedLegacy.source)
+        assertEquals("cmb", resolvedLegacy.face.presetId)
+        assertEquals(legacyV1, preferences.accountCardFace("same-account"))
+        assertTrue(preferences.setAccountCardFace("ledger-corrupt", "same-account", "v9|future"))
+        val corruptResolved =
+            resolveAccountCardFaceForScope(
+                accountName = "微信支付",
+                accountKind = AccountKind.ASSET,
+                scopedEncoded = preferences.accountCardFace("ledger-corrupt", "same-account"),
+                legacyEncoded = preferences.accountCardFace("same-account"),
+                isImageAssetReadable = { true },
+            )
+        assertEquals(AccountCardFaceSource.AUTO, corruptResolved.source)
+        assertTrue(corruptResolved.storedValueInvalid)
+        assertEquals("wechat", corruptResolved.face.presetId)
+        assertEquals("v9|future", preferences.accountCardFace("ledger-corrupt", "same-account"))
+        assertEquals(legacyV1, preferences.accountCardFace("same-account"))
+        assertTrue(preferences.setAccountCardFace("legacy-image-account", encodedA))
+        val legacyImage =
+            resolveAccountCardFaceForScope(
+                accountName = "任意账户",
+                accountKind = AccountKind.ASSET,
+                scopedEncoded = null,
+                legacyEncoded = preferences.accountCardFace("legacy-image-account"),
+                isImageAssetReadable = { true },
+                legacyOwnershipProven = true,
+            )
+        assertEquals(AccountCardFaceSource.LEGACY, legacyImage.source)
+        assertNull(legacyImage.face.imageAssetId)
+        assertTrue(legacyImage.imageDropped)
+        assertEquals(encodedA, preferences.accountCardFace("legacy-image-account"))
+        val missingImage =
+            resolveAccountCardFaceForScope(
+                accountName = "任意账户",
+                accountKind = AccountKind.ASSET,
+                scopedEncoded = encodedA,
+                legacyEncoded = null,
+                isImageAssetReadable = { false },
+            )
+        assertNull(missingImage.face.imageAssetId)
+        assertTrue(missingImage.imageDropped)
+        assertEquals(faceA.primaryArgb, missingImage.face.primaryArgb)
+        assertEquals("cmb", missingImage.face.presetId)
+    }
+
+    @Test
+    fun malformedLegacyValueFallsBackToAutoPresetWithoutBeingOverwritten() {
+        val preferences = InMemoryAppearancePreferences()
+        val bad = "v1|broken"
+        preferences.setAccountCardFace("acc", bad)
+        val resolved =
+            resolveAccountCardFaceForScope(
+                accountName = "招商银行",
+                accountKind = AccountKind.ASSET,
+                scopedEncoded = null,
+                legacyEncoded = preferences.accountCardFace("acc"),
+                legacyOwnershipProven = true,
+            )
+        assertEquals("cmb", resolved.face.presetId)
+        assertEquals(AccountCardFaceSource.AUTO, resolved.source)
+        assertTrue(resolved.storedValueInvalid)
+        assertEquals(bad, preferences.accountCardFace("acc"))
+    }
+
+    @Test
+    fun unverifiedLegacyPreferenceDoesNotLeakAcrossTwoLedgersSharingAnAccountId() {
+        val preferences = InMemoryAppearancePreferences()
+        val legacyCustomization =
+            encodeAccountCardFace(
+                AccountCardFace(
+                    primaryArgb = 0xFF003B8FL,
+                    secondaryArgb = 0xFF00255CL,
+                    texture = AccountCardTexture.GRID,
+                    presetId = "ccb",
+                    isCreditDarkened = false,
+                    icon = CardFaceIcon.STAR,
+                    material = MaterialSpec(CardMaterialKind.HOLO, 315, 100, 0xFFFFCFE0L),
+                ),
+            )
+        assertTrue(preferences.setAccountCardFace("shared-account", legacyCustomization))
+        assertNull(preferences.accountCardFace("ledger-a", "shared-account"))
+        assertNull(preferences.accountCardFace("ledger-b", "shared-account"))
+        for (ledgerId in listOf("ledger-a", "ledger-b")) {
+            val resolved =
+                resolveAccountCardFaceForScope(
+                    accountName = "招商银行",
+                    accountKind = AccountKind.ASSET,
+                    scopedEncoded = preferences.accountCardFace(ledgerId, "shared-account"),
+                    legacyEncoded = preferences.accountCardFace("shared-account"),
+                    isImageAssetReadable = { true },
+                    legacyOwnershipProven = false,
+                )
+            assertEquals(AccountCardFaceSource.AUTO, resolved.source, ledgerId)
+            assertTrue(resolved.legacyUnverified, ledgerId)
+            assertFalse(resolved.storedValueInvalid, ledgerId)
+            assertEquals(autoAccountCardFace("招商银行", AccountKind.ASSET), resolved.face, ledgerId)
+            assertEquals("cmb", resolved.face.presetId, ledgerId)
+        }
+        assertEquals(legacyCustomization, preferences.accountCardFace("shared-account"))
+    }
+
+    @Test
+    fun provenLegacyOwnershipStillAppliesUnscopedCustomizationReadOnly() {
+        val preferences = InMemoryAppearancePreferences()
+        val legacyCustomization = "v2|ff003b8f|ff00255c|GRID|ccb|0|STAR|-|HOLO|315|100|ffffcfe0"
+        assertTrue(preferences.setAccountCardFace("single-ledger-account", legacyCustomization))
+        val resolved =
+            resolveAccountCardFaceForScope(
+                accountName = "招商银行",
+                accountKind = AccountKind.ASSET,
+                scopedEncoded = null,
+                legacyEncoded = preferences.accountCardFace("single-ledger-account"),
+                legacyOwnershipProven = true,
+            )
+        assertEquals(AccountCardFaceSource.LEGACY, resolved.source)
+        assertFalse(resolved.legacyUnverified)
+        assertEquals("ccb", resolved.face.presetId)
+        assertEquals(CardFaceIcon.STAR, resolved.face.icon)
+        assertEquals(legacyCustomization, preferences.accountCardFace("single-ledger-account"))
+    }
+
+    @Test
+    fun iconsMaterialsInkAndAssetTokensAreCovered() {
+        assertEquals(listOf("金属", "拉丝", "磨砂", "镭射"), CardMaterialKind.entries.map(::cardMaterialLabel))
+        assertEquals(
+            listOf("自动", "银行", "卡片", "钱包", "金币", "趋势", "全球", "星标"),
+            CardFaceIcon.entries.map(::cardFaceIconLabel),
+        )
+        assertEquals("星", cardFaceIconGlyph(CardFaceIcon.STAR, "招商银行"))
+        assertEquals(accountCardMonogram("招商银行"), cardFaceIconGlyph(CardFaceIcon.AUTO, "招商银行"))
+        val light = AccountCardFace(0xFFF4F1EAL, 0xFFE4E0D6L, AccountCardTexture.NONE)
+        assertEquals(Color(0xFF101828L), cardFaceInk(light, hasVisibleImage = false))
+        assertEquals(Color.White, cardFaceInk(light, hasVisibleImage = true))
+        assertEquals("星", accountCardBadgeGlyph(light.copy(icon = CardFaceIcon.STAR), "任意账户"))
+        assertEquals(autoAccountCardFace("招商银行", AccountKind.ASSET), resolveAccountCardFace("招商银行", AccountKind.ASSET))
+        assertTrue(isValidCardFaceAssetId("cf_1234567890ab"))
+        assertFalse(isValidCardFaceAssetId("../etc/passwd"))
+        assertFalse(isValidCardFaceAssetId("content://media/1"))
+        assertFalse(isValidCardFaceAssetId("cf_123"))
+        assertFalse(isValidCardFaceAssetId("cf_1234567890.."))
+        assertFalse(isValidCardFaceAssetId("cf_" + "a".repeat(63)))
     }
 }
