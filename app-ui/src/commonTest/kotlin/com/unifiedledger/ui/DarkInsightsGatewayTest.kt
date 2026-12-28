@@ -44,6 +44,7 @@ import com.unifiedledger.ui.shell.DARK_INSIGHTS_TREND_FAILED_MESSAGE
 import com.unifiedledger.ui.shell.DarkBudgetEditorStateResult
 import com.unifiedledger.ui.shell.DarkBudgetReadState
 import com.unifiedledger.ui.shell.DarkBudgetWriteResult
+import com.unifiedledger.ui.shell.DarkInsightsGateway
 import com.unifiedledger.ui.shell.DarkInsightsReportResult
 import com.unifiedledger.ui.shell.DarkInsightsTrendResult
 import com.unifiedledger.ui.shell.DarkSuggestionInputsRead
