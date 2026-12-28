@@ -742,7 +742,7 @@ class DarkInsightsControllerTest {
                     ),
                 )
             var inputCalls = 0
-            gateway.suggestionInputsHandler = {
+            gateway.suggestionInputsHandler = { _, _ ->
                 inputCalls += 1
                 if (inputCalls == 1) {
                     firstStarted.complete(Unit)
@@ -850,7 +850,7 @@ class DarkInsightsControllerTest {
 
             gateway.currentGeneration = 5
             gateway.readGeneration = 5
-            gateway.suggestionInputsHandler = {
+            gateway.suggestionInputsHandler = { _, _ ->
                 gateway.currentGeneration = 6
                 DarkSuggestionInputsRead.Ready(usdInputs)
             }
@@ -865,7 +865,7 @@ class DarkInsightsControllerTest {
             assertFalse(controller.suggestionInputsLoading)
 
             gateway.readGeneration = 6
-            gateway.suggestionInputsHandler = { DarkSuggestionInputsRead.Ready(usdInputs) }
+            gateway.suggestionInputsHandler = { _, _ -> DarkSuggestionInputsRead.Ready(usdInputs) }
             controller.retrySuggestionInputs()
             assertEquals(2, controller.suggestionInputsReloadNonce)
             controller.loadSuggestionInputs(dataVersion = 0, reuseLoaded = true)
@@ -888,7 +888,7 @@ class DarkInsightsControllerTest {
                 )
             val inputs = DarkSuggestionInputs(recurringItems = listOf(SuggestionRecurringItem(recurringId = "rec-retry")))
             var calls = 0
-            gateway.suggestionInputsHandler = {
+            gateway.suggestionInputsHandler = { _, _ ->
                 calls += 1
                 if (calls == 1) {
                     DarkSuggestionInputsRead.Failed("本地建议数据读取失败，请稍后再试")
@@ -910,7 +910,7 @@ class DarkInsightsControllerTest {
             assertEquals(DarkSuggestionInputsRead.Ready(inputs), controller.suggestionInputsForScope(0))
             assertEquals(2, gateway.suggestionInputsRequests.size)
 
-            gateway.suggestionInputsHandler = { throw CancellationException("cancel suggestion inputs") }
+            gateway.suggestionInputsHandler = { _, _ -> throw CancellationException("cancel suggestion inputs") }
             controller.retrySuggestionInputs()
             assertFailsWith<CancellationException> { controller.loadSuggestionInputs(dataVersion = 0) }
             assertFalse(controller.suggestionInputsLoading)

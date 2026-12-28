@@ -554,7 +554,7 @@ class DarkInsightsSuggestionsTest {
                     ),
                 )
             var calls = 0
-            gateway.suggestionInputsHandler = {
+            gateway.suggestionInputsHandler = { _, _ ->
                 calls += 1
                 when (calls) {
                     1 -> DarkSuggestionInputsRead.Ready(DarkSuggestionInputs(recurringItems = listOf(SuggestionRecurringItem(recurringId = "rec-stale"))))
