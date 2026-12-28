@@ -867,7 +867,7 @@ class DarkInsightsControllerTest {
             gateway.readGeneration = 6
             gateway.suggestionInputsHandler = { _, _ -> DarkSuggestionInputsRead.Ready(usdInputs) }
             controller.retrySuggestionInputs()
-            assertEquals(2, controller.suggestionInputsReloadNonce)
+            assertEquals(1, controller.suggestionInputsReloadNonce)
             controller.loadSuggestionInputs(dataVersion = 0, reuseLoaded = true)
             assertEquals(DarkSuggestionInputsRead.Ready(usdInputs), controller.suggestionInputsForScope(0))
         }
