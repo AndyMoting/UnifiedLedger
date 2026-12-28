@@ -7,6 +7,7 @@ import com.unifiedledger.application.MonthlyActivity
 import com.unifiedledger.application.MonthlyActivityResult
 import com.unifiedledger.application.P806Period
 import com.unifiedledger.application.P806ReportView
+import com.unifiedledger.application.P806SnapshotFailure
 import com.unifiedledger.application.P806SnapshotResult
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.BudgetScope
