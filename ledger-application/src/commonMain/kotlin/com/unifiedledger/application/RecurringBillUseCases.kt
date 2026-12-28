@@ -454,29 +454,28 @@ class RefreshRecurringBillOccurrences(
 ) {
     fun execute(
         request: RefreshRecurringBillOccurrencesRequest,
-    ): RecurringBillOperationResult<List<RecurringBillOccurrenceRecord>> {
-        val planRecord =
-            store.loadPlan(request.ledgerId, request.planId)
-                ?: return RecurringBillOperationResult.Rejected(RecurringBillFailure.PLAN_NOT_FOUND)
-        val domainPlan = planRecord.toDomainPlan()
-        val existing = store.loadOccurrences(request.ledgerId, request.planId)
-        val existingByKey = existing.associateBy { it.key.value }
-        val generated =
-            generateRecurringBillOccurrences(
-                plan = domainPlan,
-                existingOccurrences = existing.map { it.toDomainOccurrence() },
-                windowStart = request.windowStart,
-                windowEnd = request.windowEnd,
-                today = request.today ?: recurringBillToday(clock),
-            )
-        val result =
-            when (generated) {
-                is RecurringBillResult.Failure ->
-                    return RecurringBillOperationResult.Rejected(RecurringBillFailure.INVALID_PLAN, generated.violation)
-                is RecurringBillResult.Success -> generated.value
-            }
-        val now = clock.now()
+    ): RecurringBillOperationResult<List<RecurringBillOccurrenceRecord>> =
         store.transaction {
+            val planRecord =
+                store.loadPlan(request.ledgerId, request.planId)
+                    ?: return@transaction RecurringBillOperationResult.Rejected(RecurringBillFailure.PLAN_NOT_FOUND)
+            val domainPlan = planRecord.toDomainPlan()
+            val existing = store.loadOccurrences(request.ledgerId, request.planId)
+            val generated =
+                generateRecurringBillOccurrences(
+                    plan = domainPlan,
+                    existingOccurrences = existing.map { it.toDomainOccurrence() },
+                    windowStart = request.windowStart,
+                    windowEnd = request.windowEnd,
+                    today = request.today ?: recurringBillToday(clock),
+                )
+            val result =
+                when (generated) {
+                    is RecurringBillResult.Failure ->
+                        return@transaction RecurringBillOperationResult.Rejected(RecurringBillFailure.INVALID_PLAN, generated.violation)
+                    is RecurringBillResult.Success -> generated.value
+                }
+            val now = clock.now()
             for (occurrence in result.newOccurrences) {
                 store.insertOccurrence(
                     RecurringBillOccurrenceRecord(
@@ -494,20 +493,29 @@ class RefreshRecurringBillOccurrences(
                 )
             }
             for (updated in result.updatedExistingOccurrences) {
-                val previous = existingByKey[updated.key.value] ?: continue
-                store.updateOccurrenceStage(
-                    ledgerId = updated.ledgerId,
-                    planId = updated.planId,
-                    occurrenceKey = updated.key,
-                    stage = updated.stage,
-                    autoPostEligible = updated.autoPostEligible,
-                    isOverdueNoBackfill = updated.isOverdueNoBackfill,
-                    updatedAt = now,
+                check(
+                    store.updateOccurrenceSchedule(
+                        ledgerId = updated.ledgerId,
+                        planId = updated.planId,
+                        occurrenceKey = updated.key,
+                        scheduledDate = updated.scheduledDate,
+                        stage = updated.stage,
+                        autoPostEligible = updated.autoPostEligible,
+                        isOverdueNoBackfill = updated.isOverdueNoBackfill,
+                        updatedAt = now,
+                    ),
+                ) { "Recurring bill occurrence missing during reschedule refresh" }
+            }
+            for (superseded in result.supersededExistingOccurrences) {
+                store.insertOccurrenceSupersession(
+                    ledgerId = superseded.ledgerId,
+                    planId = superseded.planId,
+                    occurrenceKey = superseded.key,
+                    supersededAt = now,
                 )
             }
+            RecurringBillOperationResult.Success(store.loadOccurrences(request.ledgerId, request.planId))
         }
-        return RecurringBillOperationResult.Success(store.loadOccurrences(request.ledgerId, request.planId))
-    }
 }
 
 class LinkRecurringBillOccurrence(
@@ -715,52 +723,14 @@ class UnlinkRecurringBillOccurrence(
                 store.loadOccurrenceByKeyValue(request.ledgerId, link.planId, link.occurrenceKey)
                     ?: return@transaction RecurringBillOperationResult.Rejected(RecurringBillFailure.OCCURRENCE_NOT_FOUND)
             val now = clock.now()
-            if (!store.revokeLink(request.ledgerId, link.linkId, now)) {
-                return@transaction RecurringBillOperationResult.Rejected(RecurringBillFailure.LINK_NOT_FOUND)
-            }
-            val claim = store.loadClaim(request.ledgerId, link.planId, occurrence.key)
-            if (claim != null &&
-                claim.state == RecurringBillOccurrenceClaimState.COMMITTED &&
-                claim.resultingTransactionId == link.transactionId
-            ) {
-                store.deleteRecurringBillOccurrenceClaim(request.ledgerId, claim.claimId)
-            }
-            val plan = store.loadPlan(request.ledgerId, link.planId)?.current
-            val today = recurringBillToday(clock)
-            val overdue = occurrence.scheduledDate < today
-            val dueToday = occurrence.scheduledDate == today
-            val stage =
-                when {
-                    overdue -> RecurringBillOccurrenceStage.OVERDUE_PENDING_REVIEW
-                    dueToday && plan?.handlingMode == RecurringBillHandlingMode.DRAFT ->
-                        RecurringBillOccurrenceStage.DRAFT_READY
-                    dueToday -> RecurringBillOccurrenceStage.DUE_REMINDER
-                    else -> RecurringBillOccurrenceStage.UPCOMING
-                }
-            // Unlinking returns the occurrence to manual review; clear auto-post eligibility
-            // until a fresh refresh re-derives it from the current plan.
-            val autoPostEligible = false
-            check(
-                store.updateOccurrenceStage(
-                    ledgerId = occurrence.ledgerId,
-                    planId = occurrence.planId,
-                    occurrenceKey = occurrence.key,
-                    stage = stage,
-                    autoPostEligible = autoPostEligible,
-                    isOverdueNoBackfill = overdue,
-                    updatedAt = now,
-                ),
-            ) { "Recurring bill occurrence missing during unlink" }
-            val updatedOccurrence =
-                occurrence.copy(
-                    stage = stage,
-                    autoPostEligible = autoPostEligible,
-                    isOverdueNoBackfill = overdue,
-                    updatedAt = now,
-                )
-            val revoked = link.copy(state = RecurringBillOccurrenceLinkState.REVOKED, revokedAt = now)
             RecurringBillOperationResult.Success(
-                RecurringBillOccurrenceLinkOutcome(occurrence = updatedOccurrence, link = revoked),
+                releaseRecurringBillOccurrenceLink(
+                    store = store,
+                    link = link,
+                    occurrence = occurrence,
+                    releasedAt = now,
+                    today = recurringBillToday(clock),
+                ),
             )
         }
 
@@ -772,6 +742,76 @@ class UnlinkRecurringBillOccurrence(
         val active = store.loadActiveLinkForOccurrence(request.ledgerId, planId, key) ?: return null
         return store.loadLink(request.ledgerId, active.linkId)
     }
+}
+
+/**
+ * Shared release semantics for explicit unlink and import-session undo: revoke the ACTIVE link
+ * (history row is never deleted), delete the corresponding COMMITTED occurrence claim, and return
+ * the occurrence to manual review for the current date and plan handling mode with
+ * autoPostEligible = false and isOverdueNoBackfill = overdue. The released link's accepted match
+ * candidate (and any ACCEPTED candidate bound to the same occurrence + transaction) is demoted to
+ * STALE with transaction_id cleared, so the retained audit row neither blocks reimport/relink nor
+ * keeps the occurrence protected as manual-conflict review.
+ */
+fun releaseRecurringBillOccurrenceLink(
+    store: RecurringBillPersistencePort,
+    link: RecurringBillOccurrenceLinkRecord,
+    occurrence: RecurringBillOccurrenceRecord,
+    releasedAt: Instant,
+    today: RecurringBillDate,
+): RecurringBillOccurrenceLinkOutcome {
+    check(link.state == RecurringBillOccurrenceLinkState.ACTIVE) {
+        "Recurring bill link is not active during release"
+    }
+    check(store.revokeLink(link.ledgerId, link.linkId, releasedAt)) {
+        "Recurring bill link missing during release"
+    }
+    val claim = store.loadClaim(link.ledgerId, link.planId, occurrence.key)
+    if (claim != null &&
+        claim.state == RecurringBillOccurrenceClaimState.COMMITTED &&
+        claim.resultingTransactionId == link.transactionId
+    ) {
+        store.deleteRecurringBillOccurrenceClaim(link.ledgerId, claim.claimId)
+    }
+    store.releaseRecurringBillMatchCandidates(
+        ledgerId = link.ledgerId,
+        planId = link.planId,
+        occurrenceKey = occurrence.key,
+        transactionId = link.transactionId,
+        matchCandidateId = link.matchCandidateId,
+        decidedAt = releasedAt,
+    )
+    val plan = store.loadPlan(link.ledgerId, link.planId)?.current
+    val overdue = occurrence.scheduledDate < today
+    val dueToday = occurrence.scheduledDate == today
+    val stage =
+        when {
+            overdue -> RecurringBillOccurrenceStage.OVERDUE_PENDING_REVIEW
+            dueToday && plan?.handlingMode == RecurringBillHandlingMode.DRAFT -> RecurringBillOccurrenceStage.DRAFT_READY
+            dueToday -> RecurringBillOccurrenceStage.DUE_REMINDER
+            else -> RecurringBillOccurrenceStage.UPCOMING
+        }
+    val autoPostEligible = false
+    check(
+        store.updateOccurrenceStage(
+            ledgerId = occurrence.ledgerId,
+            planId = occurrence.planId,
+            occurrenceKey = occurrence.key,
+            stage = stage,
+            autoPostEligible = autoPostEligible,
+            isOverdueNoBackfill = overdue,
+            updatedAt = releasedAt,
+        ),
+    ) { "Recurring bill occurrence missing during release" }
+    val updatedOccurrence =
+        occurrence.copy(
+            stage = stage,
+            autoPostEligible = autoPostEligible,
+            isOverdueNoBackfill = overdue,
+            updatedAt = releasedAt,
+        )
+    val revoked = link.copy(state = RecurringBillOccurrenceLinkState.REVOKED, revokedAt = releasedAt)
+    return RecurringBillOccurrenceLinkOutcome(occurrence = updatedOccurrence, link = revoked)
 }
 
 class CreateRecurringBillDraft(

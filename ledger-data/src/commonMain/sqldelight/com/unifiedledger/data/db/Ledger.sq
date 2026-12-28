@@ -16360,6 +16360,21 @@ CREATE UNIQUE INDEX recurring_bill_auto_post_attempt_unresolved_unique
   ON recurring_bill_auto_post_attempt(ledger_id, plan_id, occurrence_key)
   WHERE state IN ('PENDING_DISPATCH', 'UNKNOWN_COMMIT');
 
+-- B14 F02 (v48, 47.sqm): a marker row makes an unprocessed recurring occurrence permanently
+-- ineffective/read-only history without deleting its occurrence row. Every active-occurrence read
+-- path excludes marked keys with NOT EXISTS; link/claim/candidate/draft/reminder/attempt/forecast
+-- reads do too. History queries by exact link id keep resolving revoked rows.
+CREATE TABLE recurring_bill_occurrence_supersession (
+  ledger_id TEXT NOT NULL,
+  plan_id TEXT NOT NULL,
+  occurrence_key TEXT NOT NULL,
+  superseded_at TEXT NOT NULL,
+  PRIMARY KEY (ledger_id, plan_id, occurrence_key),
+  FOREIGN KEY (ledger_id, plan_id, occurrence_key)
+    REFERENCES recurring_bill_occurrence(ledger_id, plan_id, occurrence_key)
+    DEFERRABLE INITIALLY DEFERRED
+);
+
 -- B14 (T19): recurring bills persistence queries. All tables are additive on schema v45. The
 -- occurrence claim is inserted with ON CONFLICT DO NOTHING so concurrent manual/import/auto-post
 -- confirmations race on exactly one row: only the caller observing lastStatementChangedRowCount()
@@ -16413,35 +16428,237 @@ INSERT INTO recurring_bill_occurrence(
 );
 
 selectRecurringBillOccurrence:
-SELECT ledger_id, plan_id, occurrence_key, scheduled_date, plan_revision, stage,
-  auto_post_eligible, is_overdue_no_backfill, created_at, updated_at
-FROM recurring_bill_occurrence
-WHERE ledger_id = :ledger_id AND plan_id = :plan_id AND occurrence_key = :occurrence_key;
+SELECT occurrence.ledger_id, occurrence.plan_id, occurrence.occurrence_key,
+  occurrence.scheduled_date, occurrence.plan_revision, occurrence.stage,
+  occurrence.auto_post_eligible, occurrence.is_overdue_no_backfill, occurrence.created_at,
+  occurrence.updated_at, revision.cadence AS pinned_cadence,
+  CASE WHEN
+    EXISTS (
+      SELECT 1 FROM recurring_bill_occurrence_claim AS claim_row
+      WHERE claim_row.ledger_id = occurrence.ledger_id
+        AND claim_row.plan_id = occurrence.plan_id
+        AND claim_row.occurrence_key = occurrence.occurrence_key
+    ) OR EXISTS (
+      SELECT 1 FROM recurring_bill_occurrence_link AS link_row
+      WHERE link_row.ledger_id = occurrence.ledger_id
+        AND link_row.plan_id = occurrence.plan_id
+        AND link_row.occurrence_key = occurrence.occurrence_key
+        AND link_row.link_state = 'ACTIVE'
+    ) OR EXISTS (
+      SELECT 1 FROM recurring_bill_auto_post_attempt AS attempt_row
+      WHERE attempt_row.ledger_id = occurrence.ledger_id
+        AND attempt_row.plan_id = occurrence.plan_id
+        AND attempt_row.occurrence_key = occurrence.occurrence_key
+    ) OR EXISTS (
+      SELECT 1 FROM recurring_bill_draft AS draft_row
+      WHERE draft_row.ledger_id = occurrence.ledger_id
+        AND draft_row.plan_id = occurrence.plan_id
+        AND draft_row.occurrence_key = occurrence.occurrence_key
+        AND draft_row.draft_state = 'OPEN'
+    ) OR EXISTS (
+      SELECT 1 FROM recurring_bill_match_candidate AS candidate_row
+      WHERE candidate_row.ledger_id = occurrence.ledger_id
+        AND candidate_row.plan_id = occurrence.plan_id
+        AND candidate_row.occurrence_key = occurrence.occurrence_key
+        AND candidate_row.state IN ('PENDING', 'ACCEPTED')
+    )
+  THEN 1 ELSE 0 END AS protection_flag
+FROM recurring_bill_occurrence AS occurrence
+LEFT JOIN recurring_bill_plan_revision AS revision
+  ON revision.ledger_id = occurrence.ledger_id
+ AND revision.plan_id = occurrence.plan_id
+ AND revision.revision = occurrence.plan_revision
+WHERE occurrence.ledger_id = :ledger_id AND occurrence.plan_id = :plan_id
+  AND occurrence.occurrence_key = :occurrence_key
+  AND NOT EXISTS (
+    SELECT 1 FROM recurring_bill_occurrence_supersession AS supersession
+    WHERE supersession.ledger_id = occurrence.ledger_id
+      AND supersession.plan_id = occurrence.plan_id
+      AND supersession.occurrence_key = occurrence.occurrence_key
+  );
 
 selectRecurringBillOccurrencesForPlan:
-SELECT ledger_id, plan_id, occurrence_key, scheduled_date, plan_revision, stage,
-  auto_post_eligible, is_overdue_no_backfill, created_at, updated_at
-FROM recurring_bill_occurrence
-WHERE ledger_id = :ledger_id AND plan_id = :plan_id
-ORDER BY scheduled_date, occurrence_key;
+SELECT occurrence.ledger_id, occurrence.plan_id, occurrence.occurrence_key,
+  occurrence.scheduled_date, occurrence.plan_revision, occurrence.stage,
+  occurrence.auto_post_eligible, occurrence.is_overdue_no_backfill, occurrence.created_at,
+  occurrence.updated_at, revision.cadence AS pinned_cadence,
+  CASE WHEN
+    EXISTS (
+      SELECT 1 FROM recurring_bill_occurrence_claim AS claim_row
+      WHERE claim_row.ledger_id = occurrence.ledger_id
+        AND claim_row.plan_id = occurrence.plan_id
+        AND claim_row.occurrence_key = occurrence.occurrence_key
+    ) OR EXISTS (
+      SELECT 1 FROM recurring_bill_occurrence_link AS link_row
+      WHERE link_row.ledger_id = occurrence.ledger_id
+        AND link_row.plan_id = occurrence.plan_id
+        AND link_row.occurrence_key = occurrence.occurrence_key
+        AND link_row.link_state = 'ACTIVE'
+    ) OR EXISTS (
+      SELECT 1 FROM recurring_bill_auto_post_attempt AS attempt_row
+      WHERE attempt_row.ledger_id = occurrence.ledger_id
+        AND attempt_row.plan_id = occurrence.plan_id
+        AND attempt_row.occurrence_key = occurrence.occurrence_key
+    ) OR EXISTS (
+      SELECT 1 FROM recurring_bill_draft AS draft_row
+      WHERE draft_row.ledger_id = occurrence.ledger_id
+        AND draft_row.plan_id = occurrence.plan_id
+        AND draft_row.occurrence_key = occurrence.occurrence_key
+        AND draft_row.draft_state = 'OPEN'
+    ) OR EXISTS (
+      SELECT 1 FROM recurring_bill_match_candidate AS candidate_row
+      WHERE candidate_row.ledger_id = occurrence.ledger_id
+        AND candidate_row.plan_id = occurrence.plan_id
+        AND candidate_row.occurrence_key = occurrence.occurrence_key
+        AND candidate_row.state IN ('PENDING', 'ACCEPTED')
+    )
+  THEN 1 ELSE 0 END AS protection_flag
+FROM recurring_bill_occurrence AS occurrence
+LEFT JOIN recurring_bill_plan_revision AS revision
+  ON revision.ledger_id = occurrence.ledger_id
+ AND revision.plan_id = occurrence.plan_id
+ AND revision.revision = occurrence.plan_revision
+WHERE occurrence.ledger_id = :ledger_id AND occurrence.plan_id = :plan_id
+  AND NOT EXISTS (
+    SELECT 1 FROM recurring_bill_occurrence_supersession AS supersession
+    WHERE supersession.ledger_id = occurrence.ledger_id
+      AND supersession.plan_id = occurrence.plan_id
+      AND supersession.occurrence_key = occurrence.occurrence_key
+  )
+ORDER BY occurrence.scheduled_date, occurrence.occurrence_key;
 
 selectRecurringBillOccurrencesForLedger:
-SELECT ledger_id, plan_id, occurrence_key, scheduled_date, plan_revision, stage,
-  auto_post_eligible, is_overdue_no_backfill, created_at, updated_at
-FROM recurring_bill_occurrence
-WHERE ledger_id = :ledger_id
-ORDER BY plan_id, scheduled_date, occurrence_key;
+SELECT occurrence.ledger_id, occurrence.plan_id, occurrence.occurrence_key,
+  occurrence.scheduled_date, occurrence.plan_revision, occurrence.stage,
+  occurrence.auto_post_eligible, occurrence.is_overdue_no_backfill, occurrence.created_at,
+  occurrence.updated_at, revision.cadence AS pinned_cadence,
+  CASE WHEN
+    EXISTS (
+      SELECT 1 FROM recurring_bill_occurrence_claim AS claim_row
+      WHERE claim_row.ledger_id = occurrence.ledger_id
+        AND claim_row.plan_id = occurrence.plan_id
+        AND claim_row.occurrence_key = occurrence.occurrence_key
+    ) OR EXISTS (
+      SELECT 1 FROM recurring_bill_occurrence_link AS link_row
+      WHERE link_row.ledger_id = occurrence.ledger_id
+        AND link_row.plan_id = occurrence.plan_id
+        AND link_row.occurrence_key = occurrence.occurrence_key
+        AND link_row.link_state = 'ACTIVE'
+    ) OR EXISTS (
+      SELECT 1 FROM recurring_bill_auto_post_attempt AS attempt_row
+      WHERE attempt_row.ledger_id = occurrence.ledger_id
+        AND attempt_row.plan_id = occurrence.plan_id
+        AND attempt_row.occurrence_key = occurrence.occurrence_key
+    ) OR EXISTS (
+      SELECT 1 FROM recurring_bill_draft AS draft_row
+      WHERE draft_row.ledger_id = occurrence.ledger_id
+        AND draft_row.plan_id = occurrence.plan_id
+        AND draft_row.occurrence_key = occurrence.occurrence_key
+        AND draft_row.draft_state = 'OPEN'
+    ) OR EXISTS (
+      SELECT 1 FROM recurring_bill_match_candidate AS candidate_row
+      WHERE candidate_row.ledger_id = occurrence.ledger_id
+        AND candidate_row.plan_id = occurrence.plan_id
+        AND candidate_row.occurrence_key = occurrence.occurrence_key
+        AND candidate_row.state IN ('PENDING', 'ACCEPTED')
+    )
+  THEN 1 ELSE 0 END AS protection_flag
+FROM recurring_bill_occurrence AS occurrence
+LEFT JOIN recurring_bill_plan_revision AS revision
+  ON revision.ledger_id = occurrence.ledger_id
+ AND revision.plan_id = occurrence.plan_id
+ AND revision.revision = occurrence.plan_revision
+WHERE occurrence.ledger_id = :ledger_id
+  AND NOT EXISTS (
+    SELECT 1 FROM recurring_bill_occurrence_supersession AS supersession
+    WHERE supersession.ledger_id = occurrence.ledger_id
+      AND supersession.plan_id = occurrence.plan_id
+      AND supersession.occurrence_key = occurrence.occurrence_key
+  )
+ORDER BY occurrence.plan_id, occurrence.scheduled_date, occurrence.occurrence_key;
 
 updateRecurringBillOccurrenceStage:
 UPDATE recurring_bill_occurrence
 SET stage = :stage, auto_post_eligible = :auto_post_eligible,
   is_overdue_no_backfill = :is_overdue_no_backfill, updated_at = :updated_at
-WHERE ledger_id = :ledger_id AND plan_id = :plan_id AND occurrence_key = :occurrence_key;
+WHERE ledger_id = :ledger_id AND plan_id = :plan_id AND occurrence_key = :occurrence_key
+  AND NOT EXISTS (
+    SELECT 1 FROM recurring_bill_occurrence_supersession AS supersession
+    WHERE supersession.ledger_id = recurring_bill_occurrence.ledger_id
+      AND supersession.plan_id = recurring_bill_occurrence.plan_id
+      AND supersession.occurrence_key = recurring_bill_occurrence.occurrence_key
+  );
+
+updateRecurringBillOccurrenceSchedule:
+UPDATE recurring_bill_occurrence
+SET scheduled_date = :scheduled_date, stage = :stage, auto_post_eligible = :auto_post_eligible,
+  is_overdue_no_backfill = :is_overdue_no_backfill, updated_at = :updated_at
+WHERE ledger_id = :ledger_id AND plan_id = :plan_id AND occurrence_key = :occurrence_key
+  AND NOT EXISTS (
+    SELECT 1 FROM recurring_bill_occurrence_supersession AS supersession
+    WHERE supersession.ledger_id = recurring_bill_occurrence.ledger_id
+      AND supersession.plan_id = recurring_bill_occurrence.plan_id
+      AND supersession.occurrence_key = recurring_bill_occurrence.occurrence_key
+  );
 
 linkRecurringBillOccurrenceStage:
 UPDATE recurring_bill_occurrence
 SET stage = 'LINKED_CONFIRMED', auto_post_eligible = 0, updated_at = :updated_at
+WHERE ledger_id = :ledger_id AND plan_id = :plan_id AND occurrence_key = :occurrence_key
+  AND NOT EXISTS (
+    SELECT 1 FROM recurring_bill_occurrence_supersession AS supersession
+    WHERE supersession.ledger_id = recurring_bill_occurrence.ledger_id
+      AND supersession.plan_id = recurring_bill_occurrence.plan_id
+      AND supersession.occurrence_key = recurring_bill_occurrence.occurrence_key
+  );
+
+insertRecurringBillOccurrenceSupersession:
+INSERT INTO recurring_bill_occurrence_supersession(
+  ledger_id, plan_id, occurrence_key, superseded_at
+) VALUES (
+  :ledger_id, :plan_id, :occurrence_key, :superseded_at
+)
+ON CONFLICT (ledger_id, plan_id, occurrence_key) DO NOTHING;
+
+-- B14 F02 reactivation: a previously superseded period regenerated after an effective-range or
+-- cadence round-trip reuses its existing occurrence row (same v2 key) instead of hitting the
+-- primary key. The marker goes first, then the row is restored in place; created_at and the
+-- occurrence_key (plus every history reference to it) stay untouched.
+deleteRecurringBillOccurrenceSupersession:
+DELETE FROM recurring_bill_occurrence_supersession
 WHERE ledger_id = :ledger_id AND plan_id = :plan_id AND occurrence_key = :occurrence_key;
+
+restoreRecurringBillOccurrence:
+UPDATE recurring_bill_occurrence
+SET scheduled_date = :scheduled_date,
+  plan_revision = :plan_revision,
+  stage = :stage,
+  auto_post_eligible = :auto_post_eligible,
+  is_overdue_no_backfill = :is_overdue_no_backfill,
+  updated_at = :updated_at
+WHERE ledger_id = :ledger_id AND plan_id = :plan_id AND occurrence_key = :occurrence_key;
+
+selectRecurringBillOccurrenceSuperseded:
+SELECT count(*) FROM recurring_bill_occurrence_supersession
+WHERE ledger_id = :ledger_id AND plan_id = :plan_id AND occurrence_key = :occurrence_key;
+
+selectRecurringBillImportMatchPlans:
+SELECT plan.ledger_id, plan.plan_id, plan.current_revision, revision.cadence,
+  revision.anchor_date, revision.amount_kind, revision.fixed_amount_minor,
+  revision.currency_code, revision.currency_precision, revision.handling_mode,
+  revision.auto_post_authorized, revision.paused, revision.effective_from,
+  revision.effective_until, revision.payment_account_id, revision.category_id,
+  category.kind AS category_kind
+FROM recurring_bill_plan AS plan
+JOIN recurring_bill_plan_revision AS revision
+  ON revision.ledger_id = plan.ledger_id
+ AND revision.plan_id = plan.plan_id
+ AND revision.revision = plan.current_revision
+LEFT JOIN catalog_category AS category
+  ON category.ledger_id = revision.ledger_id
+ AND category.category_id = revision.category_id
+WHERE plan.ledger_id = :ledger_id
+ORDER BY plan.plan_id;
 
 claimRecurringBillOccurrence:
 INSERT INTO recurring_bill_occurrence_claim(
@@ -16457,19 +16674,37 @@ selectRecurringBillOccurrenceClaim:
 SELECT ledger_id, plan_id, occurrence_key, claim_id, claimant_kind, request_id,
   claim_state, resulting_transaction_id, claimed_at, updated_at
 FROM recurring_bill_occurrence_claim
-WHERE ledger_id = :ledger_id AND plan_id = :plan_id AND occurrence_key = :occurrence_key;
+WHERE ledger_id = :ledger_id AND plan_id = :plan_id AND occurrence_key = :occurrence_key
+  AND NOT EXISTS (
+    SELECT 1 FROM recurring_bill_occurrence_supersession AS supersession
+    WHERE supersession.ledger_id = recurring_bill_occurrence_claim.ledger_id
+      AND supersession.plan_id = recurring_bill_occurrence_claim.plan_id
+      AND supersession.occurrence_key = recurring_bill_occurrence_claim.occurrence_key
+  );
 
 selectRecurringBillOccurrenceClaimById:
 SELECT ledger_id, plan_id, occurrence_key, claim_id, claimant_kind, request_id,
   claim_state, resulting_transaction_id, claimed_at, updated_at
 FROM recurring_bill_occurrence_claim
-WHERE ledger_id = :ledger_id AND claim_id = :claim_id;
+WHERE ledger_id = :ledger_id AND claim_id = :claim_id
+  AND NOT EXISTS (
+    SELECT 1 FROM recurring_bill_occurrence_supersession AS supersession
+    WHERE supersession.ledger_id = recurring_bill_occurrence_claim.ledger_id
+      AND supersession.plan_id = recurring_bill_occurrence_claim.plan_id
+      AND supersession.occurrence_key = recurring_bill_occurrence_claim.occurrence_key
+  );
 
 selectRecurringBillOccurrenceClaimByRequest:
 SELECT ledger_id, plan_id, occurrence_key, claim_id, claimant_kind, request_id,
   claim_state, resulting_transaction_id, claimed_at, updated_at
 FROM recurring_bill_occurrence_claim
-WHERE ledger_id = :ledger_id AND claimant_kind = :claimant_kind AND request_id = :request_id;
+WHERE ledger_id = :ledger_id AND claimant_kind = :claimant_kind AND request_id = :request_id
+  AND NOT EXISTS (
+    SELECT 1 FROM recurring_bill_occurrence_supersession AS supersession
+    WHERE supersession.ledger_id = recurring_bill_occurrence_claim.ledger_id
+      AND supersession.plan_id = recurring_bill_occurrence_claim.plan_id
+      AND supersession.occurrence_key = recurring_bill_occurrence_claim.occurrence_key
+  );
 
 settleRecurringBillOccurrenceClaim:
 UPDATE recurring_bill_occurrence_claim
@@ -16482,7 +16717,13 @@ WHERE ledger_id = :ledger_id AND claim_id = :claim_id;
 
 countRecurringBillUnresolvedClaimsForPlan:
 SELECT count(*) FROM recurring_bill_occurrence_claim
-WHERE ledger_id = :ledger_id AND plan_id = :plan_id AND claim_state = 'CLAIMED';
+WHERE ledger_id = :ledger_id AND plan_id = :plan_id AND claim_state = 'CLAIMED'
+  AND NOT EXISTS (
+    SELECT 1 FROM recurring_bill_occurrence_supersession AS supersession
+    WHERE supersession.ledger_id = recurring_bill_occurrence_claim.ledger_id
+      AND supersession.plan_id = recurring_bill_occurrence_claim.plan_id
+      AND supersession.occurrence_key = recurring_bill_occurrence_claim.occurrence_key
+  );
 
 insertRecurringBillOccurrenceLink:
 INSERT INTO recurring_bill_occurrence_link(
@@ -16498,13 +16739,25 @@ SELECT ledger_id, link_id, plan_id, occurrence_key, transaction_id, link_state,
   link_source, match_candidate_id, linked_at, revoked_at
 FROM recurring_bill_occurrence_link
 WHERE ledger_id = :ledger_id AND plan_id = :plan_id AND occurrence_key = :occurrence_key
-  AND link_state = 'ACTIVE';
+  AND link_state = 'ACTIVE'
+  AND NOT EXISTS (
+    SELECT 1 FROM recurring_bill_occurrence_supersession AS supersession
+    WHERE supersession.ledger_id = recurring_bill_occurrence_link.ledger_id
+      AND supersession.plan_id = recurring_bill_occurrence_link.plan_id
+      AND supersession.occurrence_key = recurring_bill_occurrence_link.occurrence_key
+  );
 
 selectRecurringBillTransactionActiveLink:
 SELECT ledger_id, link_id, plan_id, occurrence_key, transaction_id, link_state,
   link_source, match_candidate_id, linked_at, revoked_at
 FROM recurring_bill_occurrence_link
-WHERE ledger_id = :ledger_id AND transaction_id = :transaction_id AND link_state = 'ACTIVE';
+WHERE ledger_id = :ledger_id AND transaction_id = :transaction_id AND link_state = 'ACTIVE'
+  AND NOT EXISTS (
+    SELECT 1 FROM recurring_bill_occurrence_supersession AS supersession
+    WHERE supersession.ledger_id = recurring_bill_occurrence_link.ledger_id
+      AND supersession.plan_id = recurring_bill_occurrence_link.plan_id
+      AND supersession.occurrence_key = recurring_bill_occurrence_link.occurrence_key
+  );
 
 selectRecurringBillOccurrenceLinks:
 SELECT ledger_id, link_id, plan_id, occurrence_key, transaction_id, link_state,
@@ -16537,13 +16790,25 @@ selectRecurringBillMatchCandidate:
 SELECT ledger_id, candidate_id, plan_id, occurrence_key, transaction_id, import_candidate_id,
   evidence_kind, state, evidence_ref, created_at, decided_at
 FROM recurring_bill_match_candidate
-WHERE ledger_id = :ledger_id AND candidate_id = :candidate_id;
+WHERE ledger_id = :ledger_id AND candidate_id = :candidate_id
+  AND NOT EXISTS (
+    SELECT 1 FROM recurring_bill_occurrence_supersession AS supersession
+    WHERE supersession.ledger_id = recurring_bill_match_candidate.ledger_id
+      AND supersession.plan_id = recurring_bill_match_candidate.plan_id
+      AND supersession.occurrence_key = recurring_bill_match_candidate.occurrence_key
+  );
 
 selectRecurringBillMatchCandidatesForOccurrence:
 SELECT ledger_id, candidate_id, plan_id, occurrence_key, transaction_id, import_candidate_id,
   evidence_kind, state, evidence_ref, created_at, decided_at
 FROM recurring_bill_match_candidate
 WHERE ledger_id = :ledger_id AND plan_id = :plan_id AND occurrence_key = :occurrence_key
+  AND NOT EXISTS (
+    SELECT 1 FROM recurring_bill_occurrence_supersession AS supersession
+    WHERE supersession.ledger_id = recurring_bill_match_candidate.ledger_id
+      AND supersession.plan_id = recurring_bill_match_candidate.plan_id
+      AND supersession.occurrence_key = recurring_bill_match_candidate.occurrence_key
+  )
 ORDER BY created_at, candidate_id;
 
 selectRecurringBillAcceptedMatchCandidateForImport:
@@ -16551,6 +16816,12 @@ SELECT ledger_id, candidate_id, plan_id, occurrence_key, transaction_id, import_
   evidence_kind, state, evidence_ref, created_at, decided_at
 FROM recurring_bill_match_candidate
 WHERE ledger_id = :ledger_id AND import_candidate_id = :import_candidate_id AND state = 'ACCEPTED'
+  AND NOT EXISTS (
+    SELECT 1 FROM recurring_bill_occurrence_supersession AS supersession
+    WHERE supersession.ledger_id = recurring_bill_match_candidate.ledger_id
+      AND supersession.plan_id = recurring_bill_match_candidate.plan_id
+      AND supersession.occurrence_key = recurring_bill_match_candidate.occurrence_key
+  )
 LIMIT 1;
 
 updateRecurringBillMatchCandidateState:
@@ -16563,6 +16834,28 @@ UPDATE recurring_bill_match_candidate
 SET transaction_id = :transaction_id
 WHERE ledger_id = :ledger_id AND candidate_id = :candidate_id;
 
+-- B14 F01/F02 stale-candidate cleanup: undo/unlink revokes a link (or voids an import member)
+-- while the match candidate audit row stays. The row is demoted to STALE, stamped with the
+-- decision time and detached from the voided/revoked transaction so it neither blocks reimport
+-- and relink nor counts as unresolved manual-conflict review.
+staleRecurringBillMatchCandidate:
+UPDATE recurring_bill_match_candidate
+SET state = 'STALE', decided_at = :decided_at, transaction_id = NULL
+WHERE ledger_id = :ledger_id AND candidate_id = :candidate_id
+  AND state IN ('PENDING', 'ACCEPTED');
+
+staleRecurringBillAcceptedMatchCandidatesForOccurrenceTransaction:
+UPDATE recurring_bill_match_candidate
+SET state = 'STALE', decided_at = :decided_at, transaction_id = NULL
+WHERE ledger_id = :ledger_id AND plan_id = :plan_id AND occurrence_key = :occurrence_key
+  AND transaction_id = :transaction_id AND state = 'ACCEPTED';
+
+staleRecurringBillMatchCandidatesForTransaction:
+UPDATE recurring_bill_match_candidate
+SET state = 'STALE', decided_at = :decided_at, transaction_id = NULL
+WHERE ledger_id = :ledger_id AND transaction_id = :transaction_id
+  AND state IN ('PENDING', 'ACCEPTED');
+
 rejectRecurringBillMatchCandidatesForOccurrence:
 UPDATE recurring_bill_match_candidate
 SET state = 'REJECTED', decided_at = :decided_at
@@ -16571,7 +16864,13 @@ WHERE ledger_id = :ledger_id AND plan_id = :plan_id AND occurrence_key = :occurr
 
 countRecurringBillPendingMatchCandidatesForPlan:
 SELECT count(*) FROM recurring_bill_match_candidate
-WHERE ledger_id = :ledger_id AND plan_id = :plan_id AND state = 'PENDING';
+WHERE ledger_id = :ledger_id AND plan_id = :plan_id AND state = 'PENDING'
+  AND NOT EXISTS (
+    SELECT 1 FROM recurring_bill_occurrence_supersession AS supersession
+    WHERE supersession.ledger_id = recurring_bill_match_candidate.ledger_id
+      AND supersession.plan_id = recurring_bill_match_candidate.plan_id
+      AND supersession.occurrence_key = recurring_bill_match_candidate.occurrence_key
+  );
 
 insertRecurringBillReminder:
 INSERT INTO recurring_bill_reminder(
@@ -16584,6 +16883,12 @@ selectRecurringBillRemindersForOccurrence:
 SELECT ledger_id, reminder_id, plan_id, occurrence_key, reminded_at, acknowledged_at, created_at
 FROM recurring_bill_reminder
 WHERE ledger_id = :ledger_id AND plan_id = :plan_id AND occurrence_key = :occurrence_key
+  AND NOT EXISTS (
+    SELECT 1 FROM recurring_bill_occurrence_supersession AS supersession
+    WHERE supersession.ledger_id = recurring_bill_reminder.ledger_id
+      AND supersession.plan_id = recurring_bill_reminder.plan_id
+      AND supersession.occurrence_key = recurring_bill_reminder.occurrence_key
+  )
 ORDER BY reminded_at, reminder_id;
 
 insertRecurringBillDraft:
@@ -16602,7 +16907,13 @@ SELECT ledger_id, draft_id, plan_id, occurrence_key, request_id, amount_minor, c
   currency_precision, category_id, payment_account_id, occurred_at, note, draft_state,
   created_at, updated_at
 FROM recurring_bill_draft
-WHERE ledger_id = :ledger_id AND draft_id = :draft_id;
+WHERE ledger_id = :ledger_id AND draft_id = :draft_id
+  AND NOT EXISTS (
+    SELECT 1 FROM recurring_bill_occurrence_supersession AS supersession
+    WHERE supersession.ledger_id = recurring_bill_draft.ledger_id
+      AND supersession.plan_id = recurring_bill_draft.plan_id
+      AND supersession.occurrence_key = recurring_bill_draft.occurrence_key
+  );
 
 selectRecurringBillOpenDraftForOccurrence:
 SELECT ledger_id, draft_id, plan_id, occurrence_key, request_id, amount_minor, currency_code,
@@ -16610,7 +16921,13 @@ SELECT ledger_id, draft_id, plan_id, occurrence_key, request_id, amount_minor, c
   created_at, updated_at
 FROM recurring_bill_draft
 WHERE ledger_id = :ledger_id AND plan_id = :plan_id AND occurrence_key = :occurrence_key
-  AND draft_state = 'OPEN';
+  AND draft_state = 'OPEN'
+  AND NOT EXISTS (
+    SELECT 1 FROM recurring_bill_occurrence_supersession AS supersession
+    WHERE supersession.ledger_id = recurring_bill_draft.ledger_id
+      AND supersession.plan_id = recurring_bill_draft.plan_id
+      AND supersession.occurrence_key = recurring_bill_draft.occurrence_key
+  );
 
 updateRecurringBillDraftState:
 UPDATE recurring_bill_draft
@@ -16631,13 +16948,25 @@ selectRecurringBillAutoPostAttemptByOccurrence:
 SELECT ledger_id, attempt_id, plan_id, occurrence_key, request_id, plan_revision, state,
   transaction_id, created_at, updated_at
 FROM recurring_bill_auto_post_attempt
-WHERE ledger_id = :ledger_id AND plan_id = :plan_id AND occurrence_key = :occurrence_key;
+WHERE ledger_id = :ledger_id AND plan_id = :plan_id AND occurrence_key = :occurrence_key
+  AND NOT EXISTS (
+    SELECT 1 FROM recurring_bill_occurrence_supersession AS supersession
+    WHERE supersession.ledger_id = recurring_bill_auto_post_attempt.ledger_id
+      AND supersession.plan_id = recurring_bill_auto_post_attempt.plan_id
+      AND supersession.occurrence_key = recurring_bill_auto_post_attempt.occurrence_key
+  );
 
 selectRecurringBillAutoPostAttemptByRequest:
 SELECT ledger_id, attempt_id, plan_id, occurrence_key, request_id, plan_revision, state,
   transaction_id, created_at, updated_at
 FROM recurring_bill_auto_post_attempt
-WHERE ledger_id = :ledger_id AND request_id = :request_id;
+WHERE ledger_id = :ledger_id AND request_id = :request_id
+  AND NOT EXISTS (
+    SELECT 1 FROM recurring_bill_occurrence_supersession AS supersession
+    WHERE supersession.ledger_id = recurring_bill_auto_post_attempt.ledger_id
+      AND supersession.plan_id = recurring_bill_auto_post_attempt.plan_id
+      AND supersession.occurrence_key = recurring_bill_auto_post_attempt.occurrence_key
+  );
 
 updateRecurringBillAutoPostAttempt:
 UPDATE recurring_bill_auto_post_attempt
@@ -16726,6 +17055,12 @@ LEFT JOIN recurring_bill_occurrence_link AS link
  AND link.occurrence_key = occurrence.occurrence_key
  AND link.link_state = 'ACTIVE'
 WHERE occurrence.ledger_id = :ledger_id
+  AND NOT EXISTS (
+    SELECT 1 FROM recurring_bill_occurrence_supersession AS supersession
+    WHERE supersession.ledger_id = occurrence.ledger_id
+      AND supersession.plan_id = occurrence.plan_id
+      AND supersession.occurrence_key = occurrence.occurrence_key
+  )
 ORDER BY occurrence.scheduled_date, occurrence.plan_id, occurrence.occurrence_key;
 
 -- Active formal links only: a revoked link is history and never turns an occurrence into an
@@ -16735,6 +17070,12 @@ SELECT occurrence_key, transaction_id
 FROM recurring_bill_occurrence_link
 WHERE ledger_id = :ledger_id
   AND link_state = 'ACTIVE'
+  AND NOT EXISTS (
+    SELECT 1 FROM recurring_bill_occurrence_supersession AS supersession
+    WHERE supersession.ledger_id = recurring_bill_occurrence_link.ledger_id
+      AND supersession.plan_id = recurring_bill_occurrence_link.plan_id
+      AND supersession.occurrence_key = recurring_bill_occurrence_link.occurrence_key
+  )
 ORDER BY occurrence_key, transaction_id;
 
 -- The snapshot calculation instant read inside the same transaction as the three reads above

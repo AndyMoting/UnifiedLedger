@@ -129,6 +129,45 @@ class P806CashflowForecastSnapshotReadTest {
     }
 
     @Test
+    fun supersededOccurrenceIsExcludedFromSnapshotOccurrencesAndForecastOpenReads() {
+        withDatabase { driver, database ->
+            seedFixture(driver)
+            exec(
+                driver,
+                "INSERT INTO recurring_bill_occurrence_supersession(ledger_id, plan_id, occurrence_key, superseded_at) " +
+                    "VALUES ('${ledgerId.value}', 'plan-fixed', 'occ-fixed', '2026-11-18T00:00:00Z')",
+            )
+            val adapter = SqlDelightLedgerCurrentStateReadAdapter(database)
+            val snapshot =
+                assertIs<P806SnapshotResult.Success<P806CashflowForecastSnapshot>>(
+                    adapter.readCashflowForecastSnapshot(
+                        P806CashflowForecastRequest(
+                            ledgerId = ledgerId,
+                            currencyCode = cny,
+                            selectedAccountIds = emptySet(),
+                            asOfDate = kotlinx.datetime.LocalDate(2026, 11, 18),
+                            horizon = ForecastHorizon.DAYS_30,
+                            expectedCatalogVersion = 7L,
+                        ),
+                    ),
+                ).snapshot
+            assertTrue(
+                snapshot.occurrences.none { it.occurrenceKey == "occ-fixed" },
+                "a superseded occurrence must not appear as an active forecast occurrence",
+            )
+            val query = P806CashflowForecastQuery(adapter, ledgerId, authority(), fixedClock(asOf))
+            val ready =
+                assertIs<P806SnapshotResult.Success<P806CashflowForecastView>>(
+                    query.query(cny, ForecastHorizon.DAYS_30),
+                ).snapshot.results.single()
+            assertTrue(
+                ready.excludedItems.none { it.occurrenceKey == "occ-fixed" },
+                "a superseded occurrence must not be listed as an open forecast item",
+            )
+        }
+    }
+
+    @Test
     fun a15PostSettlementExcludesOldExpectationWithZeroDoubleDeduction() {
         withDatabase { driver, database ->
             seedFixture(driver)

@@ -1,0 +1,14 @@
+-- B14 F02 (v48, 47.sqm): a marker row makes an unprocessed recurring occurrence permanently
+-- ineffective/read-only history without deleting its occurrence row. Every active-occurrence read
+-- path excludes marked keys with NOT EXISTS; link/claim/candidate/draft/reminder/attempt/forecast
+-- reads do too. History queries by exact link id keep resolving revoked rows.
+CREATE TABLE recurring_bill_occurrence_supersession (
+  ledger_id TEXT NOT NULL,
+  plan_id TEXT NOT NULL,
+  occurrence_key TEXT NOT NULL,
+  superseded_at TEXT NOT NULL,
+  PRIMARY KEY (ledger_id, plan_id, occurrence_key),
+  FOREIGN KEY (ledger_id, plan_id, occurrence_key)
+    REFERENCES recurring_bill_occurrence(ledger_id, plan_id, occurrence_key)
+    DEFERRABLE INITIALLY DEFERRED
+);

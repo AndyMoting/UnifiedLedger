@@ -1074,4 +1074,11 @@ class P503ImportReviewPresentationTest {
         assertTrue(validation.errors(draft, refundFace, cny).missingOriginalTransaction)
         assertFalse(validation.errors(draft.copy(originalTransactionId = TransactionId("tx-1")), refundFace, cny).hasErrors)
     }
+
+    @Test
+    fun recurringBillOccurrenceClaimConflictMapsToConciseChineseWithoutInternalToken() {
+        val text = importBatchOutcomeReasonText("RECURRING_BILL_OCCURRENCE_CLAIM_CONFLICT")
+        assertEquals("周期账单冲突或待复核，未入账", text)
+        assertFalse(text.contains("RECURRING_BILL"))
+    }
 }

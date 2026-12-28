@@ -41,7 +41,7 @@ class P707BudgetConfigMigrationV32ToV33Test {
 
     @Test
     fun versionThirtyThreeIsCurrent() {
-        assertEquals(47L, LedgerDatabase.Schema.version)
+        assertEquals(48L, LedgerDatabase.Schema.version)
     }
 
     @Test
@@ -193,6 +193,7 @@ class P707BudgetConfigMigrationV32ToV33Test {
             driver.execute(null, "PRAGMA foreign_keys = OFF", 0)
             // B12/B13/B14/B16 owners were added after this simulated historical surface.
             listOf(
+                "recurring_bill_occurrence_supersession",
                 "recurring_bill_occurrence_link",
                 "recurring_bill_auto_post_attempt",
                 "recurring_bill_draft",

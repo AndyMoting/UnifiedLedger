@@ -233,43 +233,152 @@ data class RecurringBillPlan private constructor(
 }
 
 /**
- * Deterministic identity of one occurrence. The key is derived only from `(ledgerId, planId,
- * scheduledDate)`: revising future plan terms (amount, handling mode, revision, start date)
- * never changes the identity of an already existing or processed occurrence, and the same
- * schedule date always maps to the same key.
+ * Stable logical period identity of a v2 occurrence key. The token is canonical for its cadence:
+ * MONTHLY = YYYY-MM, QUARTERLY = YYYY-Qn, YEARLY = YYYY, and WEEKLY = W followed by the Monday
+ * (ISO YYYY-MM-DD) of the Monday-based 7-day bucket derived from the epoch day.
+ */
+data class RecurringBillPeriodIdentity(
+    val cadence: RecurringBillCadence,
+    val token: String,
+)
+
+/**
+ * Deterministic identity of one occurrence.
+ *
+ * Legacy v1 keys (created before schema v48) were derived only from (ledgerId, planId,
+ * scheduledDate) and keep their exact stored text and scheduledDate meaning: the original key
+ * date. New v2 keys encode a stable logical period identity plus the creation scheduled date:
+ * v2|len:ledger|len:plan|CADENCE|len:periodToken|periodToken|initialDate. Rescheduling an
+ * unprocessed occurrence updates the occurrence's scheduledDate while its key value stays
+ * identical, so the same logical period can never yield a second actionable occurrence.
  */
 data class RecurringBillOccurrenceKey(
     val ledgerId: LedgerId,
     val planId: RecurringBillPlanId,
     val scheduledDate: RecurringBillDate,
+    val period: RecurringBillPeriodIdentity? = null,
 ) {
-    /**
-     * Collision-free canonical encoding of the identity triple, suitable for persistence.
-     * Ledger and plan ids are length-prefixed so delimiters inside an id cannot collide with
-     * another triple; the date is ISO `YYYY-MM-DD`.
-     */
+    /** True when this key is the backward-compatible v1 (ledger, plan, date) encoding. */
+    val isLegacyV1: Boolean get() = period == null
+
+    /** Collision-free canonical persistence encoding of this key. */
     val value: String
         get() =
-            buildString {
-                append("v1|")
-                append(ledgerId.value.length)
-                append(':')
-                append(ledgerId.value)
-                append('|')
-                append(planId.value.length)
-                append(':')
-                append(planId.value)
-                append('|')
-                append(scheduledDate.toIsoString())
+            when (val identity = period) {
+                null ->
+                    buildString {
+                        append("v1|")
+                        append(ledgerId.value.length)
+                        append(':')
+                        append(ledgerId.value)
+                        append('|')
+                        append(planId.value.length)
+                        append(':')
+                        append(planId.value)
+                        append('|')
+                        append(scheduledDate.toIsoString())
+                    }
+                else ->
+                    buildString {
+                        append("v2|")
+                        append(ledgerId.value.length)
+                        append(':')
+                        append(ledgerId.value)
+                        append('|')
+                        append(planId.value.length)
+                        append(':')
+                        append(planId.value)
+                        append('|')
+                        append(identity.cadence.name)
+                        append('|')
+                        append(identity.token.length)
+                        append(':')
+                        append(identity.token)
+                        append('|')
+                        append(scheduledDate.toIsoString())
+                    }
             }
 
     override fun toString(): String = value
+
+    companion object {
+        /**
+         * Builds a v2 key whose persisted identity is the logical period of scheduledDate under
+         * cadence; scheduledDate is recorded as the creation date only. Never rebuild a key from an
+         * occurrence's current scheduled_date.
+         */
+        fun forPeriod(
+            ledgerId: LedgerId,
+            planId: RecurringBillPlanId,
+            cadence: RecurringBillCadence,
+            scheduledDate: RecurringBillDate,
+        ): RecurringBillOccurrenceKey =
+            RecurringBillOccurrenceKey(
+                ledgerId = ledgerId,
+                planId = planId,
+                scheduledDate = scheduledDate,
+                period = RecurringBillPeriodIdentity(cadence, recurringBillPeriodToken(cadence, scheduledDate)),
+            )
+
+        /**
+         * Parses persisted key text. Legacy v1 keys are read only in their exact canonical
+         * v1|len:ledger|len:plan|YYYY-MM-DD form; v2 keys require canonical length prefixes, a
+         * known cadence, a canonical period token consistent with the creation date, and a valid
+         * trailing date. Malformed or unknown key text returns null (fail closed).
+         */
+        fun parse(value: String): RecurringBillOccurrenceKey? {
+            if (value.startsWith("v1|")) return parseV1(value)
+            if (value.startsWith("v2|")) return parseV2(value)
+            return null
+        }
+
+        private fun parseV1(value: String): RecurringBillOccurrenceKey? {
+            var cursor = 3
+            val ledger = parseLengthPrefixed(value, cursor, '|') ?: return null
+            cursor = ledger.second
+            val plan = parseLengthPrefixed(value, cursor, '|') ?: return null
+            cursor = plan.second
+            if (ledger.first.isEmpty() || plan.first.isEmpty()) return null
+            val date = parseRecurringBillIsoDate(value.substring(cursor)) ?: return null
+            return RecurringBillOccurrenceKey(
+                ledgerId = LedgerId(ledger.first),
+                planId = RecurringBillPlanId(plan.first),
+                scheduledDate = date,
+            )
+        }
+
+        private fun parseV2(value: String): RecurringBillOccurrenceKey? {
+            var cursor = 3
+            val ledger = parseLengthPrefixed(value, cursor, '|') ?: return null
+            cursor = ledger.second
+            val plan = parseLengthPrefixed(value, cursor, '|') ?: return null
+            cursor = plan.second
+            if (ledger.first.isEmpty() || plan.first.isEmpty()) return null
+            val cadenceEnd = value.indexOf('|', cursor)
+            if (cadenceEnd <= cursor) return null
+            val cadenceName = value.substring(cursor, cadenceEnd)
+            val cadence = RecurringBillCadence.entries.firstOrNull { it.name == cadenceName } ?: return null
+            cursor = cadenceEnd + 1
+            val token = parseLengthPrefixed(value, cursor, '|') ?: return null
+            cursor = token.second
+            if (token.first.isEmpty()) return null
+            val date = parseRecurringBillIsoDate(value.substring(cursor)) ?: return null
+            if (recurringBillPeriodToken(cadence, date) != token.first) return null
+            return RecurringBillOccurrenceKey(
+                ledgerId = LedgerId(ledger.first),
+                planId = RecurringBillPlanId(plan.first),
+                scheduledDate = date,
+                period = RecurringBillPeriodIdentity(cadence, token.first),
+            )
+        }
+    }
 }
 
 /**
- * Immutable occurrence. `planRevision` records the plan revision that originally generated the
- * occurrence; live `stage`, `autoPostEligible` and `isOverdueNoBackfill` are re-derived from the
- * current plan on every wake for the unprocessed stages only.
+ * Immutable occurrence. planRevision records the plan revision that originally generated the
+ * occurrence; live stage, autoPostEligible and isOverdueNoBackfill are re-derived from the current
+ * plan on every wake for the unprocessed stages only. A v2 key's own scheduledDate is the creation
+ * date; the occurrence's mutable scheduledDate may differ after a reschedule.
  */
 data class RecurringBillOccurrence(
     val key: RecurringBillOccurrenceKey,
@@ -280,27 +389,44 @@ data class RecurringBillOccurrence(
     val stage: RecurringBillOccurrenceStage,
     val autoPostEligible: Boolean,
     val isOverdueNoBackfill: Boolean,
+    /**
+     * Pinned plan-revision cadence for legacy v1 rows, supplied by the store from
+     * recurring_bill_plan_revision; v2 keys encode cadence themselves. Null keeps direct domain
+     * construction backward compatible by falling back to the current plan cadence.
+     */
+    val pinnedCadence: RecurringBillCadence? = null,
+    /**
+     * Store-computed protection from trusted rows (any claim, an ACTIVE link, any auto-post
+     * attempt, an OPEN draft, or a PENDING/ACCEPTED match candidate). Terminal stages are always
+     * protected by pure domain logic regardless of this flag.
+     */
+    val isProtected: Boolean = false,
 ) {
     init {
         require(planRevision >= 1) { "planRevision must be at least 1" }
         require(key.ledgerId == ledgerId) { "occurrence key ledgerId must match occurrence ledgerId" }
         require(key.planId == planId) { "occurrence key planId must match occurrence planId" }
-        require(key.scheduledDate == scheduledDate) { "occurrence key scheduledDate must match occurrence scheduledDate" }
     }
 }
 
 /**
  * Result of a generation wake.
  *
- * - [newOccurrences] are strictly newly created keys absent from the supplied existing set.
- * - [existingOccurrences] are the supplied same-ledger/same-plan occurrences in their current
- *   state (after live reclassification of unprocessed stages) in the supplied order.
- * - [updatedExistingOccurrences] is the subset of existing occurrences whose live
- *   `stage`/`autoPostEligible`/`isOverdueNoBackfill` changed on this wake; their key, date and
- *   `planRevision` are preserved. Callers must persist these updated rows.
- * - [untouchedExistingOccurrences] is the subset returned verbatim: processed/terminal/frozen
- *   stages and unprocessed occurrences whose classification already matched.
- * - [occurrences] is the merged, deterministically ordered view of existing plus new
+ * - newOccurrences are strictly newly created v2 keys whose logical period had no active
+ *   occurrence and whose date was not already occupied by a protected occurrence.
+ * - existingOccurrences are the supplied same-ledger/same-plan active occurrences (superseded
+ *   rows excluded) in the supplied order, after rescheduling/reclassification. Processed/protected
+ *   rows stay verbatim; unprocessed unprotected rows keep their key and planRevision even when
+ *   their scheduledDate moves to the current anchor date.
+ * - updatedExistingOccurrences is the subset of existingOccurrences whose scheduled date, stage,
+ *   autoPostEligible or isOverdueNoBackfill changed on this wake; callers must persist these rows
+ *   while keeping their key text unchanged.
+ * - untouchedExistingOccurrences is the subset returned verbatim.
+ * - supersededExistingOccurrences are unprotected rows a duplicate-convergence or a period that
+ *   no longer maps under the current plan or effective range permanently retired. Callers persist
+ *   each one as a supersession marker row; the occurrence row itself is never deleted or rewritten.
+ *   Superseded rows are excluded from existingOccurrences and occurrences.
+ * - occurrences is the merged, deterministically ordered view of active existing plus new
  *   occurrences with exactly one entry per occurrence key.
  */
 data class RecurringBillGenerationResult(
@@ -308,8 +434,9 @@ data class RecurringBillGenerationResult(
     val existingOccurrences: List<RecurringBillOccurrence>,
     val updatedExistingOccurrences: List<RecurringBillOccurrence>,
     val untouchedExistingOccurrences: List<RecurringBillOccurrence>,
+    val supersededExistingOccurrences: List<RecurringBillOccurrence> = emptyList(),
 ) {
-    /** Existing occurrences (current state) plus new candidates, sorted by date then key. */
+    /** Active existing occurrences plus new candidates, sorted by date then key. */
     val occurrences: List<RecurringBillOccurrence> =
         (existingOccurrences + newOccurrences)
             .sortedWith(
@@ -367,57 +494,42 @@ const val RECURRING_BILL_MAX_GENERATION_WINDOW_DAYS: Int = 3_660
 const val RECURRING_BILL_MAX_GENERATED_OCCURRENCES: Int = 1_000
 
 /**
- * Pure, deterministic recurring bill occurrence generator.
+ * Pure, deterministic recurring bill occurrence generator with stable logical period identity.
  *
- * Contract:
- * - The generation [windowStart]..[windowEnd] (inclusive) is strictly bounded: an inverted
- *   window fails with [RecurringBillViolation.InvertedGenerationWindow], and a window wider
- *   than [RECURRING_BILL_MAX_GENERATION_WINDOW_DAYS] fails with
- *   [RecurringBillViolation.GenerationWindowTooLarge] before any occurrence work happens.
- *   With the supported cadences a valid window emits at most about 524 candidates, and
- *   [RECURRING_BILL_MAX_GENERATED_OCCURRENCES] guards the loop as a final fail-closed bound.
- * - Occurrences are only considered inside the inclusive intersection of the requested window
- *   and the plan revision effective range `[effectiveFrom, effectiveUntil]`.
- * - Short-month anchor fallback preserves the original anchor day: Jan 31 -> Feb 28 (non-leap)
- *   or Feb 29 (leap) -> Mar 31 -> Apr 30 -> May 31; a yearly Feb 29 anchor yields Feb 28 in
- *   non-leap years and returns to Feb 29 in leap years.
- * - Existing occurrences belonging to the plan's `(ledgerId, planId)` are deduplicated by
- *   `(ledgerId, planId, occurrenceKey)`; duplicate keys fail closed with
- *   [RecurringBillViolation.DuplicateExistingOccurrenceKey]. Existing occurrences for other
- *   ledgers or plans are ignored.
- * - Existing unprocessed occurrences (`UPCOMING`, `DUE_REMINDER`, `OVERDUE_PENDING_REVIEW`)
- *   are reclassified on every wake against the current [plan] and [today] (stage,
- *   `autoPostEligible`, `isOverdueNoBackfill`), so a due-today eligible occurrence flips to
- *   `OVERDUE_PENDING_REVIEW` / `autoPostEligible = false` / `isOverdueNoBackfill = true` on
- *   the next day, and pausing, withdrawing authorization, changing handling mode or revising
- *   to `ESTIMATED` clears `autoPostEligible` immediately. Reclassification preserves the
- *   occurrence key, `ledgerId`, `planId`, `scheduledDate` and original `planRevision`; only
- *   changed occurrences appear in
- *   [RecurringBillGenerationResult.updatedExistingOccurrences]. Processed/terminal/frozen
- *   existing occurrences (`DRAFT_READY`, `LINKED_CONFIRMED`, `SKIPPED`,
- *   `UNKNOWN_COMMIT_FROZEN`) are returned verbatim and never reclassified.
- * - `planRevision` is provenance: it records the plan revision that originally generated an
- *   occurrence. Live stage and `autoPostEligible` are always derived from the current [plan],
- *   never from the stored `planRevision` or stale flags on the existing row.
- * - A paused plan generates no new occurrences, but existing unprocessed occurrences are still
- *   reclassified so stale `autoPostEligible` flags are cleared. Resuming should be represented
- *   by a new plan revision whose `effectiveFrom` is at or after the resume date, so dates
- *   skipped while paused fall outside the effective range and are never backfilled.
- * - New occurrences (and reclassified existing occurrences) are staged from [today]:
- *   `scheduledDate < today` yields [RecurringBillOccurrenceStage.OVERDUE_PENDING_REVIEW] with
- *   `autoPostEligible = false` and `isOverdueNoBackfill = true`; `scheduledDate == today` yields
- *   `DRAFT_READY` under `DRAFT` handling or `DUE_REMINDER` otherwise; future dates yield
- *   `UPCOMING`.
- * - `autoPostEligible` is true ONLY when
- *   `handlingMode == AUTO_POST_AUTHORIZED && autoPostAuthorized && amountKind == FIXED &&
- *   !paused && scheduledDate == today` and its stage is `DUE_REMINDER` (the due-today
- *   `UPCOMING`/`DUE_REMINDER` gate never applies to overdue or future occurrences). Even then
- *   this flag is only a domain eligibility gate: actual posting STILL requires a later
- *   cross-entry atomic database occurrence claim in a non-pure layer.
- * - Occurrence keys are derived from `(ledgerId, planId, scheduledDate)` only; a later plan
- *   revision with a higher revision number, new amount or new start date preserves every
- *   existing occurrence key, reclassifies only unprocessed stages live, and gives newly
- *   generated occurrences the new revision.
+ * Contracts added by F02 (schema v48) on top of the B14 anchor/overdue/auto-post rules:
+ * - Active existing occurrences are grouped by logical period: a v2 key contributes its own
+ *   (cadence, periodToken); a legacy v1 key contributes its pinned-revision cadence
+ *   (RecurringBillOccurrence.pinnedCadence, supplied by the store) and the period token of its
+ *   original key date. Direct-domain callers that omit a pinned cadence fall back to the current
+ *   plan cadence. The key is never rebuilt from the mutable occurrence scheduledDate.
+ * - Protected rows (terminal stages DRAFT_READY, LINKED_CONFIRMED, SKIPPED,
+ *   UNKNOWN_COMMIT_FROZEN, or the store-computed RecurringBillOccurrence.isProtected flag for
+ *   claims/links/attempts/open drafts/pending-or-accepted candidates) are never rescheduled or
+ *   superseded: their key, date and revision stay unchanged. Terminal stages are also never
+ *   reclassified. A protected row that is still unprocessed (UPCOMING, DUE_REMINDER,
+ *   OVERDUE_PENDING_REVIEW) IS reclassified for today: its stage, autoPostEligible and
+ *   isOverdueNoBackfill are refreshed (so a paused or de-authorized plan clears a persisted
+ *   autoPostEligible), while its key, scheduledDate, planRevision and history links stay intact.
+ * - An unprotected occurrence whose period still maps under the current plan (same cadence and an
+ *   anchor date inside the current effective range; the generation window does NOT limit this) is
+ *   updated in place: key and planRevision are preserved, scheduledDate becomes the current
+ *   plan's anchor date for that period (short-month clamping; a weekly anchor uses the plan anchor
+ *   weekday inside the Monday-based bucket), and stage/eligibility/overdue are reclassified for
+ *   today. A period that no longer maps (cadence changed or anchor outside the effective range)
+ *   is marked superseded instead of deleted. A paused plan generates nothing and supersedes
+ *   nothing; its unprocessed unprotected rows are only reclassified.
+ * - Legacy duplicates for one logical period converge: protected rows are kept and unprotected
+ *   duplicates superseded; otherwise exactly one canonical unprotected row is kept (preferring the
+ *   row already on the expected current date, then deterministic key/date order), updated, and the
+ *   rest superseded.
+ * - New occurrences are generated only for anchor dates in window intersect effective range, only
+ *   with v2 keys, and only when their logical period has no active occurrence and their scheduled
+ *   date is not occupied by a protected occurrence. Existing active occurrences outside the
+ *   generation window stay active (changing the window alone never supersedes them). Plan edits,
+ *   cadence changes, effectiveFrom moves and resume never backfill skipped dates.
+ * - planRevision stays provenance of the revision that generated the row; new rows carry the
+ *   current plan revision. autoPostEligible keeps the existing B14 gate (fixed amount, authorized,
+ *   not paused, due today); it is always false for overdue, future or protected rows.
  */
 fun generateRecurringBillOccurrences(
     plan: RecurringBillPlan,
@@ -435,8 +547,6 @@ fun generateRecurringBillOccurrences(
     }
 
     val relevantExisting = mutableListOf<RecurringBillOccurrence>()
-    val updatedExisting = mutableListOf<RecurringBillOccurrence>()
-    val untouchedExisting = mutableListOf<RecurringBillOccurrence>()
     val existingIdentities = mutableSetOf<RecurringBillOccurrenceIdentity>()
     for (occurrence in existingOccurrences) {
         if (occurrence.ledgerId != plan.ledgerId || occurrence.planId != plan.planId) continue
@@ -449,29 +559,90 @@ fun generateRecurringBillOccurrences(
         if (!existingIdentities.add(identity)) {
             return RecurringBillResult.Failure(RecurringBillViolation.DuplicateExistingOccurrenceKey)
         }
-        val current = recurringBillReclassifiedExisting(plan, occurrence, today)
-        relevantExisting.add(current)
-        if (current != occurrence) {
-            updatedExisting.add(current)
-        } else {
-            untouchedExisting.add(current)
-        }
+        relevantExisting.add(occurrence)
     }
-    val existingResult = relevantExisting.toList()
-    val updatedResult = updatedExisting.toList()
-    val untouchedResult = untouchedExisting.toList()
 
     if (plan.paused) {
+        val existingResult = mutableListOf<RecurringBillOccurrence>()
+        val updatedExisting = mutableListOf<RecurringBillOccurrence>()
+        val untouchedExisting = mutableListOf<RecurringBillOccurrence>()
+        for (occurrence in relevantExisting) {
+            val current = recurringBillReclassifiedExisting(plan, occurrence, today)
+            existingResult.add(current)
+            if (current != occurrence) updatedExisting.add(current) else untouchedExisting.add(current)
+        }
         return RecurringBillResult.Success(
             RecurringBillGenerationResult(
                 newOccurrences = emptyList(),
-                existingOccurrences = existingResult,
-                updatedExistingOccurrences = updatedResult,
-                untouchedExistingOccurrences = untouchedResult,
+                existingOccurrences = existingResult.toList(),
+                updatedExistingOccurrences = updatedExisting.toList(),
+                untouchedExistingOccurrences = untouchedExisting.toList(),
             ),
         )
     }
 
+    val supersededIndices = mutableListOf<Int>()
+    val outcomes = arrayOfNulls<RecurringBillOccurrence>(relevantExisting.size)
+    val entriesByPeriod = LinkedHashMap<RecurringBillLogicalPeriod, MutableList<Int>>()
+    relevantExisting.forEachIndexed { index, occurrence ->
+        val period = recurringBillLogicalPeriod(plan, occurrence)
+        entriesByPeriod.getOrPut(period) { mutableListOf() }.add(index)
+    }
+    val occupiedPeriods = mutableSetOf<RecurringBillLogicalPeriod>()
+    val protectedDates = relevantExisting.filter { recurringBillIsProtected(it) }.map { it.scheduledDate }.toSet()
+
+    for ((period, indices) in entriesByPeriod) {
+        val protectedIndices = indices.filter { recurringBillIsProtected(relevantExisting[it]) }
+        val unprotectedIndices = indices.filterNot { recurringBillIsProtected(relevantExisting[it]) }
+        if (protectedIndices.isNotEmpty()) {
+            // Protected rows keep their key, date and plan revision, but an unprocessed protected
+            // row still loses stale auto-post eligibility (and follows the live stage) when the
+            // plan is paused/de-authorized or the day rolls over. Terminal rows stay verbatim.
+            protectedIndices.forEach {
+                outcomes[it] = recurringBillReclassifiedExisting(plan, relevantExisting[it], today)
+            }
+            supersededIndices.addAll(unprotectedIndices)
+            occupiedPeriods.add(period)
+            continue
+        }
+        val mappedAnchorDate =
+            recurringBillCurrentOccurrenceDate(
+                plan = plan,
+                occurrenceKey = relevantExisting[indices.first()].key,
+                pinnedCadence = relevantExisting[indices.first()].pinnedCadence,
+            )
+        if (mappedAnchorDate == null) {
+            supersededIndices.addAll(unprotectedIndices)
+            continue
+        }
+        val anchorDate = mappedAnchorDate
+        val ordered =
+            unprotectedIndices.sortedWith(
+                compareBy(
+                    { relevantExisting[it].scheduledDate != anchorDate },
+                    { relevantExisting[it].key.value },
+                    { relevantExisting[it].scheduledDate },
+                ),
+            )
+        val canonicalIndex = ordered.first()
+        ordered.drop(1).forEach { supersededIndices.add(it) }
+        outcomes[canonicalIndex] =
+            recurringBillRescheduledExisting(plan, relevantExisting[canonicalIndex], anchorDate, today)
+        occupiedPeriods.add(period)
+    }
+
+    val existingResult = mutableListOf<RecurringBillOccurrence>()
+    val updatedExisting = mutableListOf<RecurringBillOccurrence>()
+    val untouchedExisting = mutableListOf<RecurringBillOccurrence>()
+    for (index in relevantExisting.indices) {
+        val outcome = outcomes[index] ?: continue
+        val previous = relevantExisting[index]
+        existingResult.add(outcome)
+        if (outcome != previous) updatedExisting.add(outcome) else untouchedExisting.add(outcome)
+    }
+    val supersededResult = supersededIndices.sorted().map { relevantExisting[it] }
+
+    val newOccurrences = mutableListOf<RecurringBillOccurrence>()
     val lower = if (plan.effectiveFrom > windowStart) plan.effectiveFrom else windowStart
     val effectiveUntil = plan.effectiveUntil
     val upper =
@@ -480,45 +651,267 @@ fun generateRecurringBillOccurrences(
             effectiveUntil < windowEnd -> effectiveUntil
             else -> windowEnd
         }
-    if (lower > upper) {
-        return RecurringBillResult.Success(
-            RecurringBillGenerationResult(
-                newOccurrences = emptyList(),
-                existingOccurrences = existingResult,
-                updatedExistingOccurrences = updatedResult,
-                untouchedExistingOccurrences = untouchedResult,
-            ),
-        )
-    }
-
-    val newOccurrences = mutableListOf<RecurringBillOccurrence>()
-    for (scheduledDate in recurringBillAnchorDates(plan.cadence, plan.anchorDate, lower, upper)) {
-        val key =
-            RecurringBillOccurrenceKey(
-                ledgerId = plan.ledgerId,
-                planId = plan.planId,
-                scheduledDate = scheduledDate,
-            )
-        val identity =
-            RecurringBillOccurrenceIdentity(
-                ledgerId = plan.ledgerId.value,
-                planId = plan.planId.value,
-                occurrenceKey = key.value,
-            )
-        if (identity in existingIdentities) continue
-        newOccurrences.add(recurringBillProposedOccurrence(plan, key, scheduledDate, today))
-        if (newOccurrences.size > RECURRING_BILL_MAX_GENERATED_OCCURRENCES) {
-            return RecurringBillResult.Failure(RecurringBillViolation.TooManyOccurrencesRequested)
+    if (lower <= upper) {
+        for (anchorDate in recurringBillAnchorDates(plan.cadence, plan.anchorDate, lower, upper)) {
+            val period = RecurringBillLogicalPeriod(plan.cadence, recurringBillPeriodToken(plan.cadence, anchorDate))
+            if (period in occupiedPeriods) continue
+            if (anchorDate in protectedDates) continue
+            val key = RecurringBillOccurrenceKey.forPeriod(plan.ledgerId, plan.planId, plan.cadence, anchorDate)
+            val identity =
+                RecurringBillOccurrenceIdentity(
+                    ledgerId = plan.ledgerId.value,
+                    planId = plan.planId.value,
+                    occurrenceKey = key.value,
+                )
+            if (identity in existingIdentities) continue
+            newOccurrences.add(recurringBillProposedOccurrence(plan, key, anchorDate, today))
+            if (newOccurrences.size > RECURRING_BILL_MAX_GENERATED_OCCURRENCES) {
+                return RecurringBillResult.Failure(RecurringBillViolation.TooManyOccurrencesRequested)
+            }
         }
     }
     return RecurringBillResult.Success(
         RecurringBillGenerationResult(
             newOccurrences = newOccurrences.toList(),
-            existingOccurrences = existingResult,
-            updatedExistingOccurrences = updatedResult,
-            untouchedExistingOccurrences = untouchedResult,
+            existingOccurrences = existingResult.toList(),
+            updatedExistingOccurrences = updatedExisting.toList(),
+            untouchedExistingOccurrences = untouchedExisting.toList(),
+            supersededExistingOccurrences = supersededResult,
         ),
     )
+}
+
+/** Stable logical period identity (cadence + canonical period token) of one occurrence. */
+data class RecurringBillLogicalPeriod(
+    val cadence: RecurringBillCadence,
+    val token: String,
+)
+
+/**
+ * Logical period of [occurrenceKey]: a v2 key names its own cadence and period token; a legacy v1
+ * key falls back to [fallbackCadence] and tokenizes its original key date. Shared by the generator
+ * and import matching so both classify legacy rows identically.
+ */
+fun recurringBillLogicalPeriodFor(
+    occurrenceKey: RecurringBillOccurrenceKey,
+    fallbackCadence: RecurringBillCadence,
+): RecurringBillLogicalPeriod {
+    val period = occurrenceKey.period
+    if (period != null) return RecurringBillLogicalPeriod(period.cadence, period.token)
+    return RecurringBillLogicalPeriod(fallbackCadence, recurringBillPeriodToken(fallbackCadence, occurrenceKey.scheduledDate))
+}
+
+/**
+ * Canonical current-plan date of [occurrenceKey]'s logical period, or null when the key belongs to
+ * another ledger/plan, its cadence differs from [cadence], the period no longer maps under the
+ * current anchor, or the mapped date lies outside [effectiveFrom]..[effectiveUntil]. Shared by the
+ * generator and import matching: a stale row left behind by an unrefreshed plan edit does not map
+ * to its current scheduled date and must not be matched or claimed.
+ */
+fun recurringBillCurrentOccurrenceDate(
+    ledgerId: LedgerId,
+    planId: RecurringBillPlanId,
+    cadence: RecurringBillCadence,
+    anchorDate: RecurringBillDate,
+    effectiveFrom: RecurringBillDate,
+    effectiveUntil: RecurringBillDate?,
+    occurrenceKey: RecurringBillOccurrenceKey,
+    pinnedCadence: RecurringBillCadence? = null,
+): RecurringBillDate? {
+    if (occurrenceKey.ledgerId != ledgerId || occurrenceKey.planId != planId) return null
+    val period = recurringBillLogicalPeriodFor(occurrenceKey, pinnedCadence ?: cadence)
+    if (period.cadence != cadence) return null
+    val mapped = recurringBillMappedAnchorDate(cadence, anchorDate, period) ?: return null
+    if (mapped < effectiveFrom) return null
+    if (effectiveUntil != null && mapped > effectiveUntil) return null
+    return mapped
+}
+
+/** Plan overload of [recurringBillCurrentOccurrenceDate]. */
+fun recurringBillCurrentOccurrenceDate(
+    plan: RecurringBillPlan,
+    occurrenceKey: RecurringBillOccurrenceKey,
+    pinnedCadence: RecurringBillCadence? = null,
+): RecurringBillDate? =
+    recurringBillCurrentOccurrenceDate(
+        ledgerId = plan.ledgerId,
+        planId = plan.planId,
+        cadence = plan.cadence,
+        anchorDate = plan.anchorDate,
+        effectiveFrom = plan.effectiveFrom,
+        effectiveUntil = plan.effectiveUntil,
+        occurrenceKey = occurrenceKey,
+        pinnedCadence = pinnedCadence,
+    )
+
+private fun recurringBillLogicalPeriod(
+    plan: RecurringBillPlan,
+    occurrence: RecurringBillOccurrence,
+): RecurringBillLogicalPeriod = recurringBillLogicalPeriodFor(occurrence.key, occurrence.pinnedCadence ?: plan.cadence)
+
+private fun recurringBillIsProtected(occurrence: RecurringBillOccurrence): Boolean =
+    occurrence.isProtected ||
+        occurrence.stage == RecurringBillOccurrenceStage.DRAFT_READY ||
+        occurrence.stage == RecurringBillOccurrenceStage.LINKED_CONFIRMED ||
+        occurrence.stage == RecurringBillOccurrenceStage.SKIPPED ||
+        occurrence.stage == RecurringBillOccurrenceStage.UNKNOWN_COMMIT_FROZEN
+
+private fun recurringBillRescheduledExisting(
+    plan: RecurringBillPlan,
+    occurrence: RecurringBillOccurrence,
+    anchorDate: RecurringBillDate,
+    today: RecurringBillDate,
+): RecurringBillOccurrence {
+    val classification = recurringBillClassification(plan, anchorDate, today)
+    if (
+        occurrence.scheduledDate == anchorDate &&
+        occurrence.stage == classification.stage &&
+        occurrence.autoPostEligible == classification.autoPostEligible &&
+        occurrence.isOverdueNoBackfill == classification.isOverdueNoBackfill
+    ) {
+        return occurrence
+    }
+    return occurrence.copy(
+        scheduledDate = anchorDate,
+        stage = classification.stage,
+        autoPostEligible = classification.autoPostEligible,
+        isOverdueNoBackfill = classification.isOverdueNoBackfill,
+    )
+}
+
+private fun recurringBillMappedAnchorDate(
+    cadence: RecurringBillCadence,
+    anchorDate: RecurringBillDate,
+    period: RecurringBillLogicalPeriod,
+): RecurringBillDate? {
+    if (period.cadence != cadence) return null
+    return when (period.cadence) {
+        RecurringBillCadence.MONTHLY -> {
+            val monthIndex = recurringBillParseMonthToken(period.token) ?: return null
+            recurringBillAnchoredMonthDate(anchorDate, monthIndex)
+        }
+        RecurringBillCadence.QUARTERLY -> {
+            val (year, quarter) = recurringBillParseQuarterToken(period.token) ?: return null
+            val offset = (anchorDate.month - 1) % 3
+            val monthIndex = year * 12 + (quarter - 1) * 3 + offset
+            recurringBillAnchoredMonthDate(anchorDate, monthIndex)
+        }
+        RecurringBillCadence.YEARLY -> {
+            val year = recurringBillParseYearToken(period.token) ?: return null
+            recurringBillAnchoredMonthDate(anchorDate, year * 12 + (anchorDate.month - 1))
+        }
+        RecurringBillCadence.WEEKLY -> {
+            val monday = recurringBillParseWeekToken(period.token) ?: return null
+            recurringBillDateFromEpochOrNull(monday.toEpochDay() + recurringBillWeekdayMondayZero(anchorDate))
+        }
+    }
+}
+
+/**
+ * Canonical period token for date under cadence. Weekly tokens are W followed by the ISO date of
+ * the Monday starting the Monday-based 7-day bucket that contains date, computed from the epoch day.
+ */
+fun recurringBillPeriodToken(
+    cadence: RecurringBillCadence,
+    date: RecurringBillDate,
+): String =
+    when (cadence) {
+        RecurringBillCadence.MONTHLY ->
+            date.year.toString().padStart(4, '0') + "-" + date.month.toString().padStart(2, '0')
+        RecurringBillCadence.QUARTERLY ->
+            date.year.toString().padStart(4, '0') + "-Q" + (((date.month - 1) / 3) + 1)
+        RecurringBillCadence.YEARLY -> date.year.toString().padStart(4, '0')
+        RecurringBillCadence.WEEKLY -> "W" + recurringBillWeekMonday(date).toIsoString()
+    }
+
+private fun recurringBillWeekdayMondayZero(date: RecurringBillDate): Int = recurringBillFloorMod(date.toEpochDay() + 3L, 7L).toInt()
+
+private fun recurringBillWeekMonday(date: RecurringBillDate): RecurringBillDate {
+    val epoch = date.toEpochDay()
+    val weekday = recurringBillWeekdayMondayZero(date)
+    return RecurringBillDate.fromEpochDay(epoch - weekday)
+}
+
+private fun recurringBillDateFromEpochOrNull(epochDay: Long): RecurringBillDate? =
+    try {
+        RecurringBillDate.fromEpochDay(epochDay)
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+
+private fun recurringBillParseMonthToken(token: String): Int? {
+    if (token.length != 7 || token[4] != '-') return null
+    val year = parseDigits(token, 0, 4) ?: return null
+    val month = parseDigits(token, 5, 2) ?: return null
+    if (year !in 1..9999 || year.toString().padStart(4, '0') != token.substring(0, 4)) return null
+    if (month !in 1..12) return null
+    return year * 12 + (month - 1)
+}
+
+private fun recurringBillParseQuarterToken(token: String): Pair<Int, Int>? {
+    if (token.length != 7 || token[4] != '-' || token[5] != 'Q') return null
+    val year = parseDigits(token, 0, 4) ?: return null
+    if (token[6] !in '1'..'4') return null
+    val quarter = token[6] - '0'
+    if (year !in 1..9999 || year.toString().padStart(4, '0') != token.substring(0, 4)) return null
+    return year to quarter
+}
+
+private fun recurringBillParseYearToken(token: String): Int? {
+    if (token.length != 4) return null
+    val year = parseDigits(token, 0, 4) ?: return null
+    if (year !in 1..9999 || year.toString().padStart(4, '0') != token) return null
+    return year
+}
+
+private fun recurringBillParseWeekToken(token: String): RecurringBillDate? {
+    if (token.length != 11 || token[0] != 'W') return null
+    val date = parseRecurringBillIsoDate(token.substring(1)) ?: return null
+    if (recurringBillWeekdayMondayZero(date) != 0) return null
+    return date
+}
+
+private fun parseLengthPrefixed(
+    value: String,
+    start: Int,
+    terminator: Char,
+): Pair<String, Int>? {
+    val colon = value.indexOf(':', start)
+    if (colon <= start) return null
+    val lengthText = value.substring(start, colon)
+    if (lengthText.length > 9 || lengthText.any { it !in '0'..'9' }) return null
+    val length = lengthText.toInt()
+    if (lengthText != length.toString()) return null
+    val contentStart = colon + 1
+    val contentEnd = contentStart + length
+    if (contentEnd >= value.length || value[contentEnd] != terminator) return null
+    return value.substring(contentStart, contentEnd) to (contentEnd + 1)
+}
+
+private fun parseRecurringBillIsoDate(text: String): RecurringBillDate? {
+    if (text.length != 10 || text[4] != '-' || text[7] != '-') return null
+    val year = parseDigits(text, 0, 4) ?: return null
+    val month = parseDigits(text, 5, 2) ?: return null
+    val day = parseDigits(text, 8, 2) ?: return null
+    return try {
+        RecurringBillDate(year, month, day)
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+}
+
+private fun parseDigits(
+    text: String,
+    start: Int,
+    count: Int,
+): Int? {
+    var value = 0
+    for (index in start until start + count) {
+        val ch = text[index]
+        if (ch !in '0'..'9') return null
+        value = value * 10 + (ch - '0')
+    }
+    return value
 }
 
 private data class RecurringBillOccurrenceIdentity(

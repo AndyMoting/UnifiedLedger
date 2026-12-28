@@ -540,6 +540,243 @@ class RecurringBillOccurrenceClaimRaceTest {
             )
         }
     }
+
+    @Test
+    fun pendingCandidateBlocksAuthorizedAutoPostStartWithZeroResidue() {
+        RecurringHarness.inMemory(TEST_FACTORY).use { harness ->
+            val plan = harness.createPlan()
+            requireSuccess(
+                harness.operations.setAutoPostAuthorization(
+                    LEDGER_ID,
+                    plan.planId,
+                    expectedRevision = 1,
+                    authorized = true,
+                ),
+            )
+            val due = harness.refresh(plan.planId, expectedAutoPostEligible = true).single()
+            harness.store.insertMatchCandidate(
+                RecurringBillMatchCandidateRecord(
+                    ledgerId = LEDGER_ID,
+                    candidateId = "candidate-blocks-autopost",
+                    planId = plan.planId,
+                    occurrenceKey = due.key.value,
+                    transactionId = null,
+                    importCandidateId = null,
+                    evidenceKind = RecurringBillEvidenceKind.AMOUNT_ONLY,
+                    state = RecurringBillMatchCandidateState.PENDING,
+                    evidenceRef = null,
+                    createdAt = NOW,
+                    decidedAt = null,
+                ),
+            )
+            assertEquals(
+                RecurringBillAutoPostResult.Rejected(RecurringBillFailure.MANUAL_CONFLICT_REVIEW_NOT_READY),
+                harness.operations.executeAutoPost(LEDGER_ID, plan.planId, due.key),
+            )
+            assertEquals(0L, queryCount(harness.driver, "SELECT count(*) FROM recurring_bill_auto_post_attempt"))
+            assertEquals(0L, queryCount(harness.driver, "SELECT count(*) FROM ledger_transaction"))
+            assertEquals(0L, queryCount(harness.driver, "SELECT count(*) FROM manual_expense_request"))
+            assertEquals(
+                1L,
+                queryCount(harness.driver, "SELECT count(*) FROM recurring_bill_match_candidate WHERE state = 'PENDING'"),
+            )
+        }
+    }
+
+    @Test
+    fun existingUnresolvedClaimBlocksAutoPostStartWithZeroResidue() {
+        RecurringHarness.inMemory(TEST_FACTORY).use { harness ->
+            val plan = harness.createPlan()
+            requireSuccess(
+                harness.operations.setAutoPostAuthorization(
+                    LEDGER_ID,
+                    plan.planId,
+                    expectedRevision = 1,
+                    authorized = true,
+                ),
+            )
+            val due = harness.refresh(plan.planId, expectedAutoPostEligible = true).single()
+            assertIs<RecurringBillOccurrenceClaimOutcome.Claimed>(
+                harness.store.claimRecurringBillOccurrence(
+                    ledgerId = LEDGER_ID,
+                    planId = plan.planId,
+                    occurrenceKey = due.key,
+                    claimantKind = RecurringBillOccurrenceClaimantKind.MANUAL,
+                    requestId = "existing-claim-request",
+                    claimId = "existing-claim",
+                    claimedAt = NOW,
+                    autoPostGuard = null,
+                ),
+            )
+            assertIs<RecurringBillAutoPostResult.ClaimConflict>(
+                harness.operations.executeAutoPost(LEDGER_ID, plan.planId, due.key),
+            )
+            assertEquals(0L, queryCount(harness.driver, "SELECT count(*) FROM recurring_bill_auto_post_attempt"))
+            assertEquals(0L, queryCount(harness.driver, "SELECT count(*) FROM ledger_transaction"))
+            assertEquals(0L, queryCount(harness.driver, "SELECT count(*) FROM manual_expense_request"))
+            assertEquals(
+                1L,
+                queryCount(harness.driver, "SELECT count(*) FROM recurring_bill_occurrence_claim WHERE claim_id = 'existing-claim'"),
+            )
+        }
+    }
+
+    @Test
+    fun protectedClaimedRowLosesPersistedAutoPostEligibilityOnAuthorizationWithdrawal() {
+        RecurringHarness.inMemory(TEST_FACTORY).use { harness ->
+            val plan = harness.createPlan()
+            requireSuccess(
+                harness.operations.setAutoPostAuthorization(
+                    LEDGER_ID,
+                    plan.planId,
+                    expectedRevision = 1,
+                    authorized = true,
+                ),
+            )
+            val due = harness.refresh(plan.planId, expectedAutoPostEligible = true).single()
+            assertIs<RecurringBillOccurrenceClaimOutcome.Claimed>(
+                harness.store.claimRecurringBillOccurrence(
+                    ledgerId = LEDGER_ID,
+                    planId = plan.planId,
+                    occurrenceKey = due.key,
+                    claimantKind = RecurringBillOccurrenceClaimantKind.MANUAL,
+                    requestId = "protected-claim-request",
+                    claimId = "protected-claim",
+                    claimedAt = NOW,
+                    autoPostGuard = null,
+                ),
+            )
+            assertTrue(harness.store.loadOccurrence(LEDGER_ID, plan.planId, due.key)?.autoPostEligible == true)
+            requireSuccess(
+                harness.operations.setAutoPostAuthorization(
+                    LEDGER_ID,
+                    plan.planId,
+                    expectedRevision = 2,
+                    authorized = false,
+                ),
+            )
+            val refreshed = harness.refresh(plan.planId).single()
+            assertEquals(due.key, refreshed.key)
+            assertEquals(TODAY_DATE, refreshed.scheduledDate)
+            assertEquals(2, refreshed.planRevision)
+            assertEquals(false, refreshed.autoPostEligible)
+            val persisted = harness.store.loadOccurrence(LEDGER_ID, plan.planId, due.key)
+            assertEquals(false, persisted?.autoPostEligible, "a protected claimed row must not keep stale autoPostEligible")
+            assertEquals(
+                1L,
+                queryCount(harness.driver, "SELECT count(*) FROM recurring_bill_occurrence_claim WHERE claim_id = 'protected-claim'"),
+            )
+            assertEquals(
+                RecurringBillAutoPostResult.Rejected(RecurringBillFailure.AUTO_POST_NOT_ELIGIBLE),
+                harness.operations.executeAutoPost(LEDGER_ID, plan.planId, due.key),
+            )
+            assertEquals(0L, queryCount(harness.driver, "SELECT count(*) FROM recurring_bill_auto_post_attempt"))
+            assertEquals(0L, queryCount(harness.driver, "SELECT count(*) FROM ledger_transaction"))
+        }
+    }
+
+    @Test
+    fun protectedPendingCandidateRowLosesPersistedAutoPostEligibilityOnPause() {
+        RecurringHarness.inMemory(TEST_FACTORY).use { harness ->
+            val plan = harness.createPlan()
+            requireSuccess(
+                harness.operations.setAutoPostAuthorization(
+                    LEDGER_ID,
+                    plan.planId,
+                    expectedRevision = 1,
+                    authorized = true,
+                ),
+            )
+            val due = harness.refresh(plan.planId, expectedAutoPostEligible = true).single()
+            harness.store.insertMatchCandidate(
+                RecurringBillMatchCandidateRecord(
+                    ledgerId = LEDGER_ID,
+                    candidateId = "candidate-protected-pause",
+                    planId = plan.planId,
+                    occurrenceKey = due.key.value,
+                    transactionId = null,
+                    importCandidateId = null,
+                    evidenceKind = RecurringBillEvidenceKind.AMOUNT_ONLY,
+                    state = RecurringBillMatchCandidateState.PENDING,
+                    evidenceRef = null,
+                    createdAt = NOW,
+                    decidedAt = null,
+                ),
+            )
+            assertTrue(harness.store.loadOccurrence(LEDGER_ID, plan.planId, due.key)?.autoPostEligible == true)
+            val paused =
+                requireSuccess(
+                    harness.operations.updatePlan(
+                        harness.planInput(planId = plan.planId, paused = true),
+                        expectedRevision = 2,
+                    ),
+                )
+            assertEquals(3, paused.currentRevision)
+            assertTrue(paused.current.paused)
+            val refreshed = harness.refresh(plan.planId).single()
+            assertEquals(due.key, refreshed.key)
+            assertEquals(TODAY_DATE, refreshed.scheduledDate)
+            assertEquals(2, refreshed.planRevision)
+            assertEquals(false, refreshed.autoPostEligible)
+            assertEquals(
+                false,
+                harness.store.loadOccurrence(LEDGER_ID, plan.planId, due.key)?.autoPostEligible,
+                "a protected pending-candidate row must not keep stale autoPostEligible after pause",
+            )
+            assertEquals(
+                1L,
+                queryCount(
+                    harness.driver,
+                    "SELECT count(*) FROM recurring_bill_match_candidate WHERE candidate_id = 'candidate-protected-pause' " +
+                        "AND state = 'PENDING'",
+                ),
+            )
+            assertEquals(
+                RecurringBillAutoPostResult.Rejected(RecurringBillFailure.AUTO_POST_NOT_ELIGIBLE),
+                harness.operations.executeAutoPost(LEDGER_ID, plan.planId, due.key),
+            )
+            assertEquals(0L, queryCount(harness.driver, "SELECT count(*) FROM recurring_bill_auto_post_attempt"))
+            assertEquals(0L, queryCount(harness.driver, "SELECT count(*) FROM ledger_transaction"))
+        }
+    }
+
+    @Test
+    fun unknownFrozenOccurrenceNeverStartsAutoPostWithZeroResidue() {
+        RecurringHarness.inMemory(TEST_FACTORY).use { harness ->
+            val plan = harness.createPlan()
+            requireSuccess(
+                harness.operations.setAutoPostAuthorization(
+                    LEDGER_ID,
+                    plan.planId,
+                    expectedRevision = 1,
+                    authorized = true,
+                ),
+            )
+            val due = harness.refresh(plan.planId, expectedAutoPostEligible = true).single()
+            check(
+                harness.store.updateOccurrenceStage(
+                    ledgerId = LEDGER_ID,
+                    planId = plan.planId,
+                    occurrenceKey = due.key,
+                    stage = RecurringBillOccurrenceStage.UNKNOWN_COMMIT_FROZEN,
+                    autoPostEligible = false,
+                    isOverdueNoBackfill = false,
+                    updatedAt = NOW,
+                ),
+            )
+            assertEquals(
+                RecurringBillAutoPostResult.Rejected(RecurringBillFailure.AUTO_POST_NOT_ELIGIBLE),
+                harness.operations.executeAutoPost(LEDGER_ID, plan.planId, due.key),
+            )
+            assertEquals(0L, queryCount(harness.driver, "SELECT count(*) FROM recurring_bill_auto_post_attempt"))
+            assertEquals(0L, queryCount(harness.driver, "SELECT count(*) FROM ledger_transaction"))
+            assertEquals(0L, queryCount(harness.driver, "SELECT count(*) FROM manual_expense_request"))
+            assertEquals(
+                RecurringBillOccurrenceStage.UNKNOWN_COMMIT_FROZEN,
+                harness.store.loadOccurrence(LEDGER_ID, plan.planId, due.key)?.stage,
+            )
+        }
+    }
 }
 
 private fun manualSnapshot(): ManualExpenseRequestSnapshot =
@@ -674,6 +911,7 @@ private class RecurringHarness(
         amountKind: RecurringBillAmountKind = RecurringBillAmountKind.FIXED,
         handlingMode: RecurringBillHandlingMode = RecurringBillHandlingMode.REMIND_ONLY,
         autoPostAuthorized: Boolean = false,
+        paused: Boolean = false,
     ): RecurringBillPlanInput =
         RecurringBillPlanInput(
             ledgerId = LEDGER_ID,
@@ -691,6 +929,7 @@ private class RecurringHarness(
             currency = RECURRING_CNY,
             handlingMode = handlingMode,
             autoPostAuthorized = autoPostAuthorized,
+            paused = paused,
             effectiveFrom = anchorDate,
             paymentAccountId = AccountId("account-pay"),
             categoryId = CategoryId("category-food"),

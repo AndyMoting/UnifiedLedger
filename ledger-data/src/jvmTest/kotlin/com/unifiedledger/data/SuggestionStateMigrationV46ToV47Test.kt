@@ -27,7 +27,7 @@ class SuggestionStateMigrationV46ToV47Test : MigrationTestSupport() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY, migrationSqliteProperties())
         try {
             LedgerDatabase.Schema.create(driver)
-            assertEquals(47L, LedgerDatabase.Schema.version)
+            assertEquals(48L, LedgerDatabase.Schema.version)
             assertEquals(
                 listOf("ledger_id", "dedupe_key", "dismissed", "snoozed_until_epoch_ms"),
                 tableColumnNames(driver, "suggestion_dismissal"),

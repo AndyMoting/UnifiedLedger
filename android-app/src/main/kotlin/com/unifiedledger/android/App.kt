@@ -893,11 +893,13 @@ internal class AndroidRestoreUseCases(
  * extends it to include 45, the immediately preceding version whose `45.sqm` additive edge a v45
  * backup must pass.
  * The set remains a spec-recognised EXPLICIT set, never
- * automatically derived.
+ * automatically derived. The B14 v48 recurring-bill-supersession slice
+ * extends it to include 47, the immediately preceding version whose 47.sqm edge a v47
+ * backup must pass.
  * The B16 v47 local-suggestion-state slice extends it to include 46, the immediately preceding
  * version whose `46.sqm` additive edge a v46 backup must pass.
  */
-internal val RESTORE_SUPPORTED_SOURCE_VERSIONS: Set<Long> = setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L, 41L, 42L, 43L, 44L, 45L, 46L)
+internal val RESTORE_SUPPORTED_SOURCE_VERSIONS: Set<Long> = setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L, 41L, 42L, 43L, 44L, 45L, 46L, 47L)
 
 /**
  * The product's fixed single-ledger identity. F-8: ONE constant, used both by [buildLedgerGraph]

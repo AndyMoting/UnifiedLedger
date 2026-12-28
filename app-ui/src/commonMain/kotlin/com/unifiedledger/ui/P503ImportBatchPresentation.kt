@@ -169,6 +169,7 @@ internal fun importBatchOutcomeReasonText(code: String): String =
         IMPORT_BATCH_DISPATCH_UNAVAILABLE -> "入账通道暂时不可用，未入账"
         IMPORT_BATCH_CONFIRM_UNWIRED -> "当前版本暂不支持该类型入账"
         "IMPORT_EVIDENCE_ALREADY_RECONCILED" -> "这笔已经核对入账过，不重复入账"
+        "RECURRING_BILL_OCCURRENCE_CLAIM_CONFLICT" -> "周期账单冲突或待复核，未入账"
         "SPINE_IDENTITY_COLLISION" -> "明细来源发生冲突，未入账"
         "SPINE_REQUEST_IDENTITY_CONFLICT" -> "请求与已保存记录冲突，未入账"
         "SPINE_CANDIDATE_NOT_PENDING" -> "该明细状态已变化，无法入账"

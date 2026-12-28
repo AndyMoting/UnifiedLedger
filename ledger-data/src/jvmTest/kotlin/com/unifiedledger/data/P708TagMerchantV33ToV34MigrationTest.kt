@@ -77,6 +77,7 @@ class P708TagMerchantV33ToV34MigrationTest {
     /** B14 recurring-bill owners added after v34, absent from the simulated v33 surface; child-before-parent. */
     private val postV34RecurringBillTables =
         listOf(
+            "recurring_bill_occurrence_supersession",
             "recurring_bill_occurrence_link",
             "recurring_bill_auto_post_attempt",
             "recurring_bill_draft",
@@ -113,7 +114,7 @@ class P708TagMerchantV33ToV34MigrationTest {
 
     @Test
     fun versionThirtyEightIsCurrent() {
-        assertEquals(47L, LedgerDatabase.Schema.version)
+        assertEquals(48L, LedgerDatabase.Schema.version)
     }
 
     @Test

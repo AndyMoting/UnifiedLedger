@@ -47,7 +47,7 @@ class P708ManualCreateAnnotationV34ToV35MigrationTest {
 
     @Test
     fun versionThirtyEightIsCurrent() {
-        assertEquals(47L, LedgerDatabase.Schema.version)
+        assertEquals(48L, LedgerDatabase.Schema.version)
     }
 
     @Test
@@ -268,6 +268,7 @@ class P708ManualCreateAnnotationV34ToV35MigrationTest {
             driver.execute(null, "PRAGMA foreign_keys = OFF", 0)
             // B12/B13/B14/B16 owners were added after this simulated historical surface.
             listOf(
+                "recurring_bill_occurrence_supersession",
                 "recurring_bill_occurrence_link",
                 "recurring_bill_auto_post_attempt",
                 "recurring_bill_draft",

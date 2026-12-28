@@ -27,11 +27,13 @@ import com.unifiedledger.application.recurringBillDateFromIso
 import com.unifiedledger.data.db.LedgerDatabase
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.CategoryId
+import com.unifiedledger.domain.CategoryKind
 import com.unifiedledger.domain.CurrencyUnit
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.domain.Money
 import com.unifiedledger.domain.RecurringBillAmountKind
 import com.unifiedledger.domain.RecurringBillCadence
+import com.unifiedledger.domain.RecurringBillDate
 import com.unifiedledger.domain.RecurringBillHandlingMode
 import com.unifiedledger.domain.RecurringBillOccurrenceKey
 import com.unifiedledger.domain.RecurringBillOccurrenceStage
@@ -229,20 +231,25 @@ class SqlDelightRecurringBillStore(
                 ledger_id = ledgerId.value,
                 plan_id = planId.value,
                 occurrence_key = occurrenceKeyValue,
-            ) { ledger_id, plan_id, occurrence_key, scheduled_date, plan_revision, stage, auto_post_eligible, is_overdue_no_backfill, created_at, updated_at ->
-                occurrenceRecord(
-                    ledger_id,
-                    plan_id,
-                    occurrence_key,
-                    scheduled_date,
-                    plan_revision,
-                    stage,
-                    auto_post_eligible,
-                    is_overdue_no_backfill,
-                    created_at,
-                    updated_at,
+            ) { ledger_id, plan_id, occurrence_key, scheduled_date, plan_revision, stage, auto_post_eligible, is_overdue_no_backfill, created_at, updated_at, pinned_cadence, protection_flag ->
+                MappedOccurrence(
+                    occurrenceRecord(
+                        ledger_id,
+                        plan_id,
+                        occurrence_key,
+                        scheduled_date,
+                        plan_revision,
+                        stage,
+                        auto_post_eligible,
+                        is_overdue_no_backfill,
+                        created_at,
+                        updated_at,
+                        pinned_cadence,
+                        protection_flag,
+                    ),
                 )
             }.executeAsOneOrNull()
+            ?.record
 
     override fun loadOccurrences(
         ledgerId: LedgerId,
@@ -252,20 +259,25 @@ class SqlDelightRecurringBillStore(
             .selectRecurringBillOccurrencesForPlan(
                 ledger_id = ledgerId.value,
                 plan_id = planId.value,
-            ) { ledger_id, plan_id, occurrence_key, scheduled_date, plan_revision, stage, auto_post_eligible, is_overdue_no_backfill, created_at, updated_at ->
-                occurrenceRecord(
-                    ledger_id,
-                    plan_id,
-                    occurrence_key,
-                    scheduled_date,
-                    plan_revision,
-                    stage,
-                    auto_post_eligible,
-                    is_overdue_no_backfill,
-                    created_at,
-                    updated_at,
+            ) { ledger_id, plan_id, occurrence_key, scheduled_date, plan_revision, stage, auto_post_eligible, is_overdue_no_backfill, created_at, updated_at, pinned_cadence, protection_flag ->
+                MappedOccurrence(
+                    occurrenceRecord(
+                        ledger_id,
+                        plan_id,
+                        occurrence_key,
+                        scheduled_date,
+                        plan_revision,
+                        stage,
+                        auto_post_eligible,
+                        is_overdue_no_backfill,
+                        created_at,
+                        updated_at,
+                        pinned_cadence,
+                        protection_flag,
+                    ),
                 )
             }.executeAsList()
+            .mapNotNull { it.record }
 
     override fun loadOccurrencesForLedger(ledgerId: LedgerId): List<RecurringBillOccurrenceRecord> =
         database.ledgerQueries
@@ -280,21 +292,40 @@ class SqlDelightRecurringBillStore(
                 is_overdue_no_backfill,
                 created_at,
                 updated_at,
+                pinned_cadence,
+                protection_flag,
                 ->
-                occurrenceRecord(
-                    ledger_id,
-                    plan_id,
-                    occurrence_key,
-                    scheduled_date,
-                    plan_revision,
-                    stage,
-                    auto_post_eligible,
-                    is_overdue_no_backfill,
-                    created_at,
-                    updated_at,
+                MappedOccurrence(
+                    occurrenceRecord(
+                        ledger_id,
+                        plan_id,
+                        occurrence_key,
+                        scheduled_date,
+                        plan_revision,
+                        stage,
+                        auto_post_eligible,
+                        is_overdue_no_backfill,
+                        created_at,
+                        updated_at,
+                        pinned_cadence,
+                        protection_flag,
+                    ),
                 )
             }.executeAsList()
+            .mapNotNull { it.record }
 
+    private data class MappedOccurrence(
+        val record: RecurringBillOccurrenceRecord?,
+    )
+
+    /**
+     * Maps a persisted occurrence row. The key is always the PERSISTED key text parsed by
+     * RecurringBillOccurrenceKey.parse, never rebuilt from scheduled_date. A malformed key or a
+     * key whose ledger/plan disagree with the row fails closed (returns null -> not actionable).
+     * pinnedCadence comes from the pinned plan revision row joined in SQL; protection_flag is
+     * computed in SQL from claims, ACTIVE links, attempts, OPEN drafts and PENDING/ACCEPTED
+     * match candidates.
+     */
     private fun occurrenceRecord(
         ledger_id: String,
         plan_id: String,
@@ -306,14 +337,23 @@ class SqlDelightRecurringBillStore(
         isOverdueNoBackfill: Long,
         createdAt: String,
         updatedAt: String,
-    ): RecurringBillOccurrenceRecord {
+        pinnedCadence: String?,
+        protectionFlag: Long,
+    ): RecurringBillOccurrenceRecord? {
+        val key = RecurringBillOccurrenceKey.parse(occurrenceKey) ?: return null
+        if (key.ledgerId.value != ledger_id || key.planId.value != plan_id) return null
         val ledgerId = LedgerId(ledger_id)
         val planId = RecurringBillPlanId(plan_id)
-        val date = recurringBillDateFromIso(scheduledDate)
+        val date =
+            try {
+                recurringBillDateFromIso(scheduledDate)
+            } catch (_: IllegalArgumentException) {
+                return null
+            }
         return RecurringBillOccurrenceRecord(
             ledgerId = ledgerId,
             planId = planId,
-            key = RecurringBillOccurrenceKey(ledgerId, planId, date),
+            key = key,
             scheduledDate = date,
             planRevision = planRevision.toInt(),
             stage = RecurringBillOccurrenceStage.valueOf(stage),
@@ -321,10 +361,85 @@ class SqlDelightRecurringBillStore(
             isOverdueNoBackfill = isOverdueNoBackfill == 1L,
             createdAt = Instant.parse(createdAt),
             updatedAt = Instant.parse(updatedAt),
+            pinnedCadence = pinnedCadence?.let { RecurringBillCadence.valueOf(it) },
+            isProtected = protectionFlag == 1L,
         )
     }
 
+    internal fun loadImportMatchPlans(ledgerId: LedgerId): List<com.unifiedledger.application.RecurringBillImportMatchPlan> =
+        database.ledgerQueries
+            .selectRecurringBillImportMatchPlans(ledger_id = ledgerId.value) {
+                ledger_id,
+                plan_id,
+                current_revision,
+                cadence,
+                anchor_date,
+                amount_kind,
+                fixed_amount_minor,
+                currency_code,
+                currency_precision,
+                handling_mode,
+                auto_post_authorized,
+                paused,
+                effective_from,
+                effective_until,
+                payment_account_id,
+                category_id,
+                category_kind,
+                ->
+                val currency = CurrencyUnit(currency_code, currency_precision.toInt())
+                com.unifiedledger.application.RecurringBillImportMatchPlan(
+                    ledgerId = LedgerId(ledger_id),
+                    planId = RecurringBillPlanId(plan_id),
+                    currentRevision = current_revision.toInt(),
+                    cadence = RecurringBillCadence.valueOf(cadence),
+                    anchorDate = recurringBillDateFromIso(anchor_date),
+                    amountKind = RecurringBillAmountKind.valueOf(amount_kind),
+                    fixedAmountMinor = fixed_amount_minor,
+                    currency = currency,
+                    handlingMode = RecurringBillHandlingMode.valueOf(handling_mode),
+                    autoPostAuthorized = auto_post_authorized == 1L,
+                    paused = paused == 1L,
+                    effectiveFrom = recurringBillDateFromIso(effective_from),
+                    effectiveUntil = effective_until?.let(::recurringBillDateFromIso),
+                    paymentAccountId = AccountId(payment_account_id),
+                    categoryKind = category_kind?.let { CategoryKind.valueOf(it) },
+                )
+            }.executeAsList()
+
     override fun insertOccurrence(occurrence: RecurringBillOccurrenceRecord) {
+        val superseded =
+            database.ledgerQueries
+                .selectRecurringBillOccurrenceSuperseded(
+                    ledger_id = occurrence.ledgerId.value,
+                    plan_id = occurrence.planId.value,
+                    occurrence_key = occurrence.key.value,
+                ).executeAsOne() != 0L
+        if (superseded) {
+            // F02 reactivation: the same logical period came back after an effective-range or
+            // cadence round-trip. Reuse the persisted superseded row in place (same key and
+            // created_at; every history reference stays valid) instead of inserting a duplicate key.
+            database.ledgerQueries.deleteRecurringBillOccurrenceSupersession(
+                ledger_id = occurrence.ledgerId.value,
+                plan_id = occurrence.planId.value,
+                occurrence_key = occurrence.key.value,
+            )
+            database.ledgerQueries.restoreRecurringBillOccurrence(
+                scheduled_date = occurrence.scheduledDate.toIsoString(),
+                plan_revision = occurrence.planRevision.toLong(),
+                stage = occurrence.stage.name,
+                auto_post_eligible = if (occurrence.autoPostEligible) 1L else 0L,
+                is_overdue_no_backfill = if (occurrence.isOverdueNoBackfill) 1L else 0L,
+                updated_at = occurrence.updatedAt.toString(),
+                ledger_id = occurrence.ledgerId.value,
+                plan_id = occurrence.planId.value,
+                occurrence_key = occurrence.key.value,
+            )
+            check(database.ledgerQueries.lastStatementChangedRowCount().executeAsOne() == 1L) {
+                "Recurring bill superseded occurrence missing during reactivation"
+            }
+            return
+        }
         database.ledgerQueries.insertRecurringBillOccurrence(
             ledger_id = occurrence.ledgerId.value,
             plan_id = occurrence.planId.value,
@@ -359,6 +474,56 @@ class SqlDelightRecurringBillStore(
         )
         return database.ledgerQueries.lastStatementChangedRowCount().executeAsOne() == 1L
     }
+
+    override fun updateOccurrenceSchedule(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+        occurrenceKey: RecurringBillOccurrenceKey,
+        scheduledDate: RecurringBillDate,
+        stage: RecurringBillOccurrenceStage,
+        autoPostEligible: Boolean,
+        isOverdueNoBackfill: Boolean,
+        updatedAt: Instant,
+    ): Boolean {
+        database.ledgerQueries.updateRecurringBillOccurrenceSchedule(
+            scheduled_date = scheduledDate.toIsoString(),
+            stage = stage.name,
+            auto_post_eligible = if (autoPostEligible) 1L else 0L,
+            is_overdue_no_backfill = if (isOverdueNoBackfill) 1L else 0L,
+            updated_at = updatedAt.toString(),
+            ledger_id = ledgerId.value,
+            plan_id = planId.value,
+            occurrence_key = occurrenceKey.value,
+        )
+        return database.ledgerQueries.lastStatementChangedRowCount().executeAsOne() == 1L
+    }
+
+    override fun insertOccurrenceSupersession(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+        occurrenceKey: RecurringBillOccurrenceKey,
+        supersededAt: Instant,
+    ): Boolean {
+        database.ledgerQueries.insertRecurringBillOccurrenceSupersession(
+            ledger_id = ledgerId.value,
+            plan_id = planId.value,
+            occurrence_key = occurrenceKey.value,
+            superseded_at = supersededAt.toString(),
+        )
+        return database.ledgerQueries.lastStatementChangedRowCount().executeAsOne() == 1L
+    }
+
+    override fun isOccurrenceSuperseded(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+        occurrenceKey: RecurringBillOccurrenceKey,
+    ): Boolean =
+        database.ledgerQueries
+            .selectRecurringBillOccurrenceSuperseded(
+                ledger_id = ledgerId.value,
+                plan_id = planId.value,
+                occurrence_key = occurrenceKey.value,
+            ).executeAsOne() != 0L
 
     override fun loadClaim(
         ledgerId: LedgerId,
@@ -1004,6 +1169,60 @@ class SqlDelightRecurringBillStore(
             occurrence_key = occurrenceKey.value,
         )
         return database.ledgerQueries.lastStatementChangedRowCount().executeAsOne() >= 1L
+    }
+
+    override fun releaseRecurringBillMatchCandidates(
+        ledgerId: LedgerId,
+        planId: RecurringBillPlanId,
+        occurrenceKey: RecurringBillOccurrenceKey,
+        transactionId: TransactionId,
+        matchCandidateId: String?,
+        decidedAt: Instant,
+    ): Boolean {
+        var changed = 0L
+        if (matchCandidateId != null) {
+            database.ledgerQueries.staleRecurringBillMatchCandidate(
+                decided_at = decidedAt.toString(),
+                ledger_id = ledgerId.value,
+                candidate_id = matchCandidateId,
+            )
+            changed += database.ledgerQueries.lastStatementChangedRowCount().executeAsOne()
+        }
+        database.ledgerQueries.staleRecurringBillAcceptedMatchCandidatesForOccurrenceTransaction(
+            decided_at = decidedAt.toString(),
+            ledger_id = ledgerId.value,
+            plan_id = planId.value,
+            occurrence_key = occurrenceKey.value,
+            transaction_id = transactionId.value,
+        )
+        changed += database.ledgerQueries.lastStatementChangedRowCount().executeAsOne()
+        return changed > 0L
+    }
+
+    override fun staleRecurringBillMatchCandidatesForTransaction(
+        ledgerId: LedgerId,
+        transactionId: TransactionId,
+        decidedAt: Instant,
+    ): Boolean {
+        database.ledgerQueries.staleRecurringBillMatchCandidatesForTransaction(
+            decided_at = decidedAt.toString(),
+            ledger_id = ledgerId.value,
+            transaction_id = transactionId.value,
+        )
+        return database.ledgerQueries.lastStatementChangedRowCount().executeAsOne() > 0L
+    }
+
+    override fun updateMatchCandidateTransaction(
+        ledgerId: LedgerId,
+        candidateId: String,
+        transactionId: TransactionId,
+    ): Boolean {
+        database.ledgerQueries.updateRecurringBillMatchCandidateTransaction(
+            transaction_id = transactionId.value,
+            ledger_id = ledgerId.value,
+            candidate_id = candidateId,
+        )
+        return database.ledgerQueries.lastStatementChangedRowCount().executeAsOne() == 1L
     }
 
     override fun loadOpenDraft(
