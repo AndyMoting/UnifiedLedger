@@ -56,10 +56,11 @@ class CommitOnceInvocationTracker(
         identity: ManualExpenseRequestIdentity,
         requestSnapshot: ManualExpenseRequestSnapshot,
         createdAt: kotlin.time.Instant,
+        occurrenceClaim: RecurringBillOccurrenceClaimRef?,
         createFormalTransaction: () -> DomainResult<ConfirmedManualExpenseCommit>,
     ): ConfirmedManualExpenseResult {
         commitOnceInvoked = true
-        return delegate.commitOnce(identity, requestSnapshot, createdAt, createFormalTransaction)
+        return delegate.commitOnce(identity, requestSnapshot, createdAt, occurrenceClaim, createFormalTransaction)
     }
 }
 
@@ -68,10 +69,13 @@ class ExecuteManualExpenseSubmission(
     private val tracker: CommitOnceInvocationTracker,
     private val resolver: ResolveManualExpenseCommitStatus,
 ) {
-    fun submit(input: ManualExpenseSaveInput): ManualExpenseSubmissionResult {
+    fun submit(
+        input: ManualExpenseSaveInput,
+        occurrenceClaim: RecurringBillOccurrenceClaimRef? = null,
+    ): ManualExpenseSubmissionResult {
         tracker.reset()
         return try {
-            ManualExpenseSubmissionResult.Application(executeSave.execute(input))
+            ManualExpenseSubmissionResult.Application(executeSave.execute(input, occurrenceClaim))
         } catch (failure: Exception) {
             if (!tracker.commitOnceInvoked) {
                 ManualExpenseSubmissionResult.InfrastructureFailure

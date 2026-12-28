@@ -13,11 +13,11 @@ import kotlin.test.assertTrue
 
 class B13OriginalAmountMigrationV44ToV45Test : MigrationTestSupport() {
     @Test
-    fun freshSchemaIsVersion45WithBothOriginalAmountTables() {
+    fun freshSchemaIsVersion46WithBothOriginalAmountTables() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         try {
             LedgerDatabase.Schema.create(driver)
-            assertEquals(45L, LedgerDatabase.Schema.version)
+            assertEquals(46L, LedgerDatabase.Schema.version)
             assertEquals(
                 listOf(
                     "ledger_id",
@@ -81,8 +81,8 @@ class B13OriginalAmountMigrationV44ToV45Test : MigrationTestSupport() {
                 assertEquals(0L, queryCount(driver, "SELECT count(*) FROM transaction_annotation_original_amount"))
                 assertEquals(0L, queryCount(driver, "SELECT count(*) FROM manual_create_request_original_amount"))
             }
-            val fresh = schemaMetadata(urlOf(freshPath))
-            val migrated = schemaMetadata(urlOf(migratedPath))
+            val fresh = schemaMetadata(urlOf(freshPath)).projectToV45()
+            val migrated = schemaMetadata(urlOf(migratedPath)).projectToV45()
             assertEquals(fresh, migrated, "fresh and migrated v45 must have identical schema metadata")
             assertTrue(migrated.objects.any { it.startsWith("table|transaction_annotation_original_amount|") })
             assertTrue(migrated.objects.any { it.startsWith("table|manual_create_request_original_amount|") })
@@ -204,6 +204,45 @@ class B13OriginalAmountMigrationV44ToV45Test : MigrationTestSupport() {
                 "observed_transaction_version_id, merchant_id, request_id, created_at) VALUES (" +
                 "'ledger-b13', 'tx-b13', 1, 'v-b13', NULL, 'req-annot-b13', '2026-03-05T03:00:00Z')",
             0,
+        )
+    }
+
+    /**
+     * Projects the CURRENT fresh schema back to the v45 surface this test verifies. Both the fresh
+     * database and the migrated copy are created at [LedgerDatabase.Schema.version] (v46 once B14
+     * lands); the post-v45 B14 recurring-bill owners (the nine tables and nine indexes from
+     * 45.sqm) are removed before the object-for-object v45 comparison.
+     */
+    private fun SchemaMetadata.projectToV45(): SchemaMetadata {
+        val postV45TableNames =
+            setOf(
+                "recurring_bill_plan",
+                "recurring_bill_plan_revision",
+                "recurring_bill_occurrence",
+                "recurring_bill_occurrence_claim",
+                "recurring_bill_match_candidate",
+                "recurring_bill_occurrence_link",
+                "recurring_bill_reminder",
+                "recurring_bill_draft",
+                "recurring_bill_auto_post_attempt",
+            )
+        val postV45ObjectNames =
+            postV45TableNames +
+                setOf(
+                    "recurring_bill_plan_revision_effective_idx",
+                    "recurring_bill_occurrence_due_idx",
+                    "recurring_bill_occurrence_plan_idx",
+                    "recurring_bill_match_candidate_accepted_unique",
+                    "recurring_bill_occurrence_link_active_occurrence_unique",
+                    "recurring_bill_occurrence_link_active_transaction_unique",
+                    "recurring_bill_reminder_occurrence_idx",
+                    "recurring_bill_draft_open_unique",
+                    "recurring_bill_auto_post_attempt_unresolved_unique",
+                )
+        return copy(
+            objects = objects.filterNot { row -> row.split('|').getOrNull(1) in postV45ObjectNames },
+            foreignKeys = foreignKeys.filterNot { row -> row.substringBefore('|') in postV45TableNames },
+            indexes = indexes.filterNot { row -> row.substringBefore('|') in postV45TableNames },
         )
     }
 

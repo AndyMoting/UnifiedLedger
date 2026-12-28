@@ -221,7 +221,7 @@ class ManualLendingChainTest {
         val execute =
             ExecuteManualLendingSave(
                 ExecuteConfirmedManualLending(
-                    commitPort = { _, _, _, _ -> error("no commit") },
+                    commitPort = { _, _, _, _, _ -> error("no commit") },
                     idSource = { error("no ids") },
                     createFormalTransaction = { _, _ -> error("no factory") },
                 ),
@@ -243,7 +243,7 @@ class ManualLendingChainTest {
 
     @Test
     fun postHandoffFailureWithoutRecordStaysUnknown() {
-        val tracker = CommitOnceInvocationTrackerLending { _, _, _, _ -> error("handoff before persistence") }
+        val tracker = CommitOnceInvocationTrackerLending { _, _, _, _, _ -> error("handoff before persistence") }
         val submission =
             ExecuteManualLendingSubmission(
                 ExecuteManualLendingSave(ExecuteConfirmedManualLending(tracker, { error("no ids") }, { _, _ -> error("no factory") })),

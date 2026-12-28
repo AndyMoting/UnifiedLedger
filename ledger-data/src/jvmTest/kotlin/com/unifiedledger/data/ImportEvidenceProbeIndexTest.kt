@@ -103,6 +103,19 @@ class ImportEvidenceProbeIndexTest {
         // or the fixture aborts on an already-present table.
         driver.execute(null, "DROP TABLE IF EXISTS transaction_annotation_original_amount", 0)
         driver.execute(null, "DROP TABLE IF EXISTS manual_create_request_original_amount", 0)
+        // ... and the B14 recurring-bill owners (45.sqm): the fixture is built from the CURRENT
+        // schema, so every child table must go before the v46 edge recreates it.
+        listOf(
+            "recurring_bill_occurrence_link",
+            "recurring_bill_auto_post_attempt",
+            "recurring_bill_draft",
+            "recurring_bill_reminder",
+            "recurring_bill_match_candidate",
+            "recurring_bill_occurrence_claim",
+            "recurring_bill_occurrence",
+            "recurring_bill_plan_revision",
+            "recurring_bill_plan",
+        ).forEach { table -> driver.execute(null, "DROP TABLE IF EXISTS $table", 0) }
     }
 
     /**

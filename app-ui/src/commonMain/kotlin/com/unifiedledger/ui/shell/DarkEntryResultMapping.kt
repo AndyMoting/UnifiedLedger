@@ -97,6 +97,8 @@ internal fun mapConfirmedExpense(result: ConfirmedManualExpenseResult): DarkEntr
             DarkEntrySubmitResult.Rejected("这笔账之前已经提交过，请到账本里确认")
         is ConfirmedManualExpenseResult.Rejected ->
             DarkEntrySubmitResult.Rejected(domainViolationMessage(result.violation))
+        is ConfirmedManualExpenseResult.OccurrenceClaimConflict ->
+            DarkEntrySubmitResult.Rejected("这一期周期账单已被其他记录占用或关联")
     }
 
 internal fun mapConfirmedIncome(result: ConfirmedManualIncomeResult): DarkEntrySubmitResult =
@@ -108,6 +110,8 @@ internal fun mapConfirmedIncome(result: ConfirmedManualIncomeResult): DarkEntryS
             DarkEntrySubmitResult.Rejected("这笔账之前已经提交过，请到账本里确认")
         is ConfirmedManualIncomeResult.Rejected ->
             DarkEntrySubmitResult.Rejected(domainViolationMessage(result.violation))
+        is ConfirmedManualIncomeResult.OccurrenceClaimConflict ->
+            DarkEntrySubmitResult.Rejected("这一期周期账单已被其他记录占用或关联")
     }
 
 internal fun mapConfirmedTransfer(result: ConfirmedManualTransferResult): DarkEntrySubmitResult =
@@ -119,4 +123,6 @@ internal fun mapConfirmedTransfer(result: ConfirmedManualTransferResult): DarkEn
             DarkEntrySubmitResult.Rejected("这笔账之前已经提交过，请到账本里确认")
         is ConfirmedManualTransferResult.Rejected ->
             DarkEntrySubmitResult.Rejected(domainViolationMessage(result.violation))
+        is ConfirmedManualTransferResult.OccurrenceClaimConflict ->
+            DarkEntrySubmitResult.Rejected("这一期周期账单已被其他记录占用或关联")
     }

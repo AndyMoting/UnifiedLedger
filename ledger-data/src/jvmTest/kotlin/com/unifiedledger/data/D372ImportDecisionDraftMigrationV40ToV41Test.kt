@@ -63,7 +63,7 @@ class D372ImportDecisionDraftMigrationV40ToV41Test : MigrationTestSupport() {
         try {
             LedgerDatabase.Schema.create(driver)
 
-            assertEquals(45L, LedgerDatabase.Schema.version)
+            assertEquals(46L, LedgerDatabase.Schema.version)
             assertEquals(
                 1L,
                 queryCount(

@@ -315,6 +315,7 @@ private class ReturningCommitPort(
         identity: ManualExpenseRequestIdentity,
         requestSnapshot: ManualExpenseRequestSnapshot,
         createdAt: kotlin.time.Instant,
+        occurrenceClaim: com.unifiedledger.application.RecurringBillOccurrenceClaimRef?,
         createFormalTransaction: () -> DomainResult<ConfirmedManualExpenseCommit>,
     ): ConfirmedManualExpenseResult = result
 }
@@ -324,6 +325,7 @@ private class ThrowingCommitPort : ConfirmedManualExpenseCommitPort {
         identity: ManualExpenseRequestIdentity,
         requestSnapshot: ManualExpenseRequestSnapshot,
         createdAt: kotlin.time.Instant,
+        occurrenceClaim: com.unifiedledger.application.RecurringBillOccurrenceClaimRef?,
         createFormalTransaction: () -> DomainResult<ConfirmedManualExpenseCommit>,
     ): ConfirmedManualExpenseResult = throw IllegalStateException("database unavailable")
 }
@@ -342,6 +344,7 @@ private class RecordingCommitPort : ConfirmedManualExpenseCommitPort {
         identity: ManualExpenseRequestIdentity,
         requestSnapshot: ManualExpenseRequestSnapshot,
         createdAt: kotlin.time.Instant,
+        occurrenceClaim: com.unifiedledger.application.RecurringBillOccurrenceClaimRef?,
         createFormalTransaction: () -> DomainResult<ConfirmedManualExpenseCommit>,
     ): ConfirmedManualExpenseResult {
         invocationCount += 1

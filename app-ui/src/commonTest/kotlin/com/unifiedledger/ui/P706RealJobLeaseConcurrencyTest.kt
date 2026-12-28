@@ -801,6 +801,7 @@ private class InMemoryExpenseCommitPort : ConfirmedManualExpenseCommitPort {
         identity: ManualExpenseRequestIdentity,
         requestSnapshot: ManualExpenseRequestSnapshot,
         createdAt: Instant,
+        occurrenceClaim: com.unifiedledger.application.RecurringBillOccurrenceClaimRef?,
         createFormalTransaction: () -> DomainResult<ConfirmedManualExpenseCommit>,
     ): ConfirmedManualExpenseResult {
         commitOnceInvocations += 1

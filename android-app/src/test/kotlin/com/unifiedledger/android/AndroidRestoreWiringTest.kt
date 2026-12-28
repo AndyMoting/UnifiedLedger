@@ -200,7 +200,9 @@ class AndroidRestoreWiringTest {
         // conditionally admitted per D-221 until its A04 round-trip-equivalence leg is proven,
         // exactly like v1/v32/v33; the 08.D round-trip test delivers that leg's evidence).
         assertTrue(34L in wiring.supportedSourceVersions, "v34 must stay restorable after the v35 bump")
-        assertEquals(setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L, 41L, 42L, 43L, 44L), wiring.supportedSourceVersions)
+        assertEquals(46L, currentSupportedSchemaVersion())
+        assertEquals(setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L, 41L, 42L, 43L, 44L, 45L), wiring.supportedSourceVersions)
+        assertTrue(45L in wiring.supportedSourceVersions, "v45 must stay restorable after the v46 bump")
         assertTrue(44L in wiring.supportedSourceVersions, "v44 must stay restorable after the v45 bump")
         assertTrue(43L in wiring.supportedSourceVersions, "v43 must stay restorable after the v44 bump")
         assertTrue(42L in wiring.supportedSourceVersions, "v42 must stay restorable after the v43 bump")
@@ -535,7 +537,7 @@ class AndroidRestoreWiringTest {
             }
         val resolver = ResolveManualExpenseCommitStatus(readPort)
         val commitPort =
-            ConfirmedManualExpenseCommitPort { _, _, _, _ ->
+            ConfirmedManualExpenseCommitPort { _, _, _, _, _ ->
                 ConfirmedManualExpenseResult.Rejected(DomainViolation.InvalidOrdinaryExpense)
             }
         val tracker = com.unifiedledger.application.CommitOnceInvocationTracker(commitPort)

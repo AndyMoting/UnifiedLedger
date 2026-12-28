@@ -107,8 +107,8 @@ class P803ManualRefundEntryFoldTest {
      */
     private fun p803EntrySubmission(refund: SubmitManualRefundReceipt): ExecuteManualEntrySubmission {
         val readPort = P803EmptyReadPort
-        val failingExpenseCommit: ConfirmedManualExpenseCommitPort = { _, _, _, _ -> error("expense delegate must not run for a refund") }
-        val failingIncomeCommit: ConfirmedManualIncomeCommitPort = { _, _, _, _ -> error("income delegate must not run for a refund") }
+        val failingExpenseCommit: ConfirmedManualExpenseCommitPort = { _, _, _, _, _ -> error("expense delegate must not run for a refund") }
+        val failingIncomeCommit: ConfirmedManualIncomeCommitPort = { _, _, _, _, _ -> error("income delegate must not run for a refund") }
         val expenseTracker = CommitOnceInvocationTracker(failingExpenseCommit)
         val incomeTracker = CommitOnceInvocationTrackerIncome(failingIncomeCommit)
         return ExecuteManualEntrySubmission(
@@ -195,6 +195,7 @@ private class P803FixedRefundCommitPort(
     override fun commitOnce(
         request: ManualRefundReceiptRequest,
         requestFingerprint: String,
+        occurrenceClaim: com.unifiedledger.application.RecurringBillOccurrenceClaimRef?,
         mintIds: () -> ManualRefundReceiptIds,
     ): ManualRefundReceiptCommitResult {
         invocationCount += 1

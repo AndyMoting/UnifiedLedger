@@ -50,10 +50,11 @@ class CommitOnceInvocationTrackerLending(
         identity: ManualLendingRequestIdentity,
         requestSnapshot: ManualLendingRequestSnapshot,
         createdAt: kotlin.time.Instant,
+        occurrenceClaim: RecurringBillOccurrenceClaimRef?,
         createFormalTransaction: () -> DomainResult<ConfirmedManualLendingCommit>,
     ): ConfirmedManualLendingResult {
         commitOnceInvoked = true
-        return delegate.commitOnce(identity, requestSnapshot, createdAt, createFormalTransaction)
+        return delegate.commitOnce(identity, requestSnapshot, createdAt, occurrenceClaim, createFormalTransaction)
     }
 }
 

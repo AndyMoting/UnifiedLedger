@@ -72,6 +72,7 @@ import com.unifiedledger.application.QueryWidgetMonthlySnapshot
 import com.unifiedledger.application.QueryYearActiveDays
 import com.unifiedledger.application.QuickEntryOneTapCoordinator
 import com.unifiedledger.application.QuickEntryTemplatePort
+import com.unifiedledger.application.RecurringBillOperations
 import com.unifiedledger.application.ReplaceConfirmedImportRoute
 import com.unifiedledger.application.ReplaceImportCandidateRoute
 import com.unifiedledger.application.ResolveImportRouteReplacementCommitStatus
@@ -416,6 +417,8 @@ class P503LedgerFacade(
     val quickEntryTemplates: QuickEntryTemplatePort? = null,
     val quickEntryOneTap: QuickEntryOneTapCoordinator? = null,
     val quickEntryTemplateIdSource: (() -> String)? = null,
+    /** B14 (T19): recurring bill plan/occurrence operations, wired by both product roots. */
+    val recurringBills: RecurringBillOperations? = null,
 ) {
     private val session = catalogSession
     private val fallbackOptionsProvider = baseOptionsProvider

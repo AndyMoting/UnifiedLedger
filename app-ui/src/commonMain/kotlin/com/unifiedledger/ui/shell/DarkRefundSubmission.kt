@@ -58,6 +58,8 @@ internal fun mapRefundResult(
         -> DarkEntrySubmitResult.Success
         is ManualRefundReceiptSubmissionResult.Rejected ->
             DarkEntrySubmitResult.Rejected(refundRejectionText(refund.code))
+        is ManualRefundReceiptSubmissionResult.OccurrenceClaimConflict ->
+            DarkEntrySubmitResult.Rejected("这一期周期账单已被其他记录占用或关联")
         ManualRefundReceiptSubmissionResult.InfrastructureFailure ->
             DarkEntrySubmitResult.Rejected("退款保存失败，请稍后重试")
         ManualRefundReceiptSubmissionResult.UnknownCommit ->

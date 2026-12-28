@@ -25,6 +25,7 @@
 1	com.unifiedledger.data.P801WidenedReconciliationTest
 1	com.unifiedledger.data.P806CoverageTest
 1	com.unifiedledger.data.P806FontscaleSeedWriterTest
+1	com.unifiedledger.data.RecurringBillMigrationV45ToV46Test
 1	com.unifiedledger.data.Rg02RawJsonEndToEndTest
 1	com.unifiedledger.data.Rg03SchemaV5Test
 1	com.unifiedledger.data.Rg04FullStateOracleTest
@@ -56,6 +57,7 @@
 2	com.unifiedledger.data.P708TagMerchantV33ToV34MigrationTest
 2	com.unifiedledger.data.P801FontscaleSeedWriterTest
 2	com.unifiedledger.data.P803ManualRefundReceiptVectorsTest
+2	com.unifiedledger.data.RecurringBillOccurrenceClaimRaceTest
 2	com.unifiedledger.data.Rg04SchemaV7Test
 2	com.unifiedledger.data.Rg06RuntimeReplayTest
 2	com.unifiedledger.data.Rg07ExpectedReplayTest

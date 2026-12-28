@@ -49,10 +49,11 @@ class CommitOnceInvocationTrackerIncome(
         identity: ManualIncomeRequestIdentity,
         requestSnapshot: ManualIncomeRequestSnapshot,
         createdAt: kotlin.time.Instant,
+        occurrenceClaim: RecurringBillOccurrenceClaimRef?,
         createFormalTransaction: () -> DomainResult<ConfirmedManualIncomeCommit>,
     ): ConfirmedManualIncomeResult {
         commitOnceInvoked = true
-        return delegate.commitOnce(identity, requestSnapshot, createdAt, createFormalTransaction)
+        return delegate.commitOnce(identity, requestSnapshot, createdAt, occurrenceClaim, createFormalTransaction)
     }
 }
 

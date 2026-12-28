@@ -612,6 +612,13 @@ class QuickEntryOneTapCoordinator(
                     outcome = QuickEntryOneTapOutcome.Failed("请求标识冲突，请重新保存模板"),
                     currency = currency,
                 )
+            is ConfirmedManualExpenseResult.OccurrenceClaimConflict ->
+                markFailedDefinite(
+                    intent = intent,
+                    expectedState = QuickEntryOneTapIntentState.UNKNOWN_COMMIT,
+                    outcome = QuickEntryOneTapOutcome.Failed("这一期周期账单已被其他记录占用或关联"),
+                    currency = currency,
+                )
         }
     }
 
@@ -652,6 +659,13 @@ class QuickEntryOneTapCoordinator(
                     intent = intent,
                     expectedState = QuickEntryOneTapIntentState.UNKNOWN_COMMIT,
                     outcome = QuickEntryOneTapOutcome.Failed("请求标识冲突，请重新保存模板"),
+                    currency = currency,
+                )
+            is ConfirmedManualIncomeResult.OccurrenceClaimConflict ->
+                markFailedDefinite(
+                    intent = intent,
+                    expectedState = QuickEntryOneTapIntentState.UNKNOWN_COMMIT,
+                    outcome = QuickEntryOneTapOutcome.Failed("这一期周期账单已被其他记录占用或关联"),
                     currency = currency,
                 )
         }

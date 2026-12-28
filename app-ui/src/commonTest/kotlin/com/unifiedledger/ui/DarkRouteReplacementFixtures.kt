@@ -412,7 +412,7 @@ internal fun darkRouteFacadeWithRouteStatus(
     val readPort = darkRouteNoopStateReadPort()
     val resolver = ResolveManualExpenseCommitStatus(readPort)
     val commitPort =
-        ConfirmedManualExpenseCommitPort { _, _, _, _ ->
+        ConfirmedManualExpenseCommitPort { _, _, _, _, _ ->
             ConfirmedManualExpenseResult.Rejected(DomainViolation.InvalidOrdinaryExpense)
         }
     val tracker = CommitOnceInvocationTracker(commitPort)

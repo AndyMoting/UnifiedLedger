@@ -486,6 +486,20 @@ class DesktopCatalogMigrationTest {
         // CURRENT schema, so both tables (and their guard triggers) go before 44.sqm recreates them.
         driver.execute(null, "DROP TABLE IF EXISTS transaction_annotation_original_amount", 0)
         driver.execute(null, "DROP TABLE IF EXISTS manual_create_request_original_amount", 0)
+        // ... and the B14 recurring-bill owners (45.sqm): the look-alike is built from the CURRENT
+        // schema, so all nine recurring owner tables must go or 45.sqm aborts on already-present
+        // tables. Children are dropped before their parents.
+        listOf(
+            "recurring_bill_occurrence_link",
+            "recurring_bill_auto_post_attempt",
+            "recurring_bill_draft",
+            "recurring_bill_reminder",
+            "recurring_bill_match_candidate",
+            "recurring_bill_occurrence_claim",
+            "recurring_bill_occurrence",
+            "recurring_bill_plan_revision",
+            "recurring_bill_plan",
+        ).forEach { table -> driver.execute(null, "DROP TABLE IF EXISTS $table", 0) }
     }
 
     private fun JdbcSqliteDriver.hasTableForMigrationTest(table: String): Boolean {

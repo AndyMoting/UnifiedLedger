@@ -602,6 +602,20 @@ object SpineDiagnostics {
             "candidate",
             ImportDiagnosticLocation(null, null, null, candidateId),
         )
+
+    /**
+     * B14 (T19): the import candidate is an accepted recurring-bill match candidate whose
+     * occurrence is already linked, claimed by another entry, or no longer eligible for the
+     * accepted match. Confirming would double-book the occurrence, so it is refused with zero
+     * formal writes and the occurrence claim rolls back with the import claim.
+     */
+    fun recurringBillClaimConflict(candidateId: ImportCandidateId): ImportDiagnostic =
+        ImportDiagnosticRecord(
+            "RECURRING_BILL_OCCURRENCE_CLAIM_CONFLICT",
+            "conflict",
+            "candidate",
+            ImportDiagnosticLocation(null, null, null, candidateId),
+        )
 }
 
 enum class ImportReturnedIdKind { SOURCE, EVIDENCE, CANDIDATE, CONFIRMATION, TRANSACTION }

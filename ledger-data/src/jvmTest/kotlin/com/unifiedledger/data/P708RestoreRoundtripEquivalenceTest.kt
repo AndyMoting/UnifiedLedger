@@ -113,6 +113,9 @@ import com.unifiedledger.domain.Posting
 import com.unifiedledger.domain.PostingId
 import com.unifiedledger.domain.PostingSet
 import com.unifiedledger.domain.PostingSetId
+import com.unifiedledger.domain.RecurringBillDate
+import com.unifiedledger.domain.RecurringBillOccurrenceKey
+import com.unifiedledger.domain.RecurringBillPlanId
 import com.unifiedledger.domain.TagId
 import com.unifiedledger.domain.Transaction
 import com.unifiedledger.domain.TransactionAnnotation
@@ -411,6 +414,24 @@ class P708RestoreRoundtripEquivalenceTest {
         listOf("transaction_annotation_original_amount", "manual_create_request_original_amount")
 
     /**
+     * B-14 v46 recurring bill owner tables: plan/revision/occurrence rows plus the claim, match
+     * candidate, active link, reminder, open draft and auto-post attempt children. Seeded at the
+     * current schema only and compared value-for-value across the VACUUM INTO snapshot roundtrip.
+     */
+    private val recurringBillOwnerTables =
+        listOf(
+            "recurring_bill_plan",
+            "recurring_bill_plan_revision",
+            "recurring_bill_occurrence",
+            "recurring_bill_occurrence_claim",
+            "recurring_bill_match_candidate",
+            "recurring_bill_occurrence_link",
+            "recurring_bill_reminder",
+            "recurring_bill_draft",
+            "recurring_bill_auto_post_attempt",
+        )
+
+    /**
      * Every owner table the fixture writes, compared with `SELECT *` on the leg whose source and
      * snapshot are both at the current schema (v35). One list keeps the legs from drifting apart.
      */
@@ -418,7 +439,7 @@ class P708RestoreRoundtripEquivalenceTest {
         preV34SurvivorTables + annotationOwnerTables + manualRequestTables + budgetOwnerTables +
             catalogOwnerTables + confirmedExpenseReceiptTables + preferenceAndCounterpartyTables + voidRestoreTables +
             importIntakeTables + importConfirmTables + mixedPaymentGroupTables + duplicateReviewTables +
-            reconciliationTables + noteUpdateReceiptTables + quickEntryTemplateTables + originalAmountOwnerTables
+            reconciliationTables + noteUpdateReceiptTables + quickEntryTemplateTables + originalAmountOwnerTables + recurringBillOwnerTables
 
     /**
      * The v34 and rollback owner set: everything in [currentSchemaOwnerTables] except the
@@ -497,6 +518,7 @@ class P708RestoreRoundtripEquivalenceTest {
                 assertBothBudgetHistoriesReadBack(snapshotDriver)
                 assertCatalogOwnersReadBackNonVacuously(snapshotDriver)
                 assertConfirmPathOwnersReadBack(snapshotDriver)
+                assertRecurringBillOwnersReadBack(snapshotDriver)
             }
         } finally {
             dir.deleteRecursively()
@@ -534,6 +556,13 @@ class P708RestoreRoundtripEquivalenceTest {
                 assertBothBudgetHistoriesReadBack(isolated)
                 assertCatalogOwnersReadBackNonVacuously(isolated)
                 assertConfirmPathOwnersReadBack(isolated)
+                recurringBillOwnerTables.forEach { table ->
+                    assertEquals(
+                        0L,
+                        countOn(isolated, "SELECT count(*) FROM $table"),
+                        "the v45 edge creates $table empty on a v34 -> v46 migration",
+                    )
+                }
                 assertValueIdentical(
                     source.path,
                     snapshot.path,
@@ -704,7 +733,7 @@ class P708RestoreRoundtripEquivalenceTest {
      * outside the set BEFORE it migrates, so passing 41 with this exact set proves both halves of
      * the gate that the restore whitelist carries.
      */
-    private val v41SupportedSourceVersions = setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L, 41L, 42L, 43L, 44L)
+    private val v41SupportedSourceVersions = setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L, 41L, 42L, 43L, 44L, 45L)
 
     /**
      * The v41 projection of `import_source_record`: every column a genuine v41 file carries.
@@ -724,7 +753,7 @@ class P708RestoreRoundtripEquivalenceTest {
      * P7-08 08.D A04, the v41 leg — the newest conditional-admission ring of the restore whitelist.
      *
      * The legs above stop at v33/v34, and this class registers only those two rings. The schema has
-     * since reached v44 through the additive `41.sqm`–`43.sqm` edges, so the v41 ring needs the same evidence:
+     * since reached v46 through the additive `41.sqm`–`45.sqm` edges, so the v41 ring needs the same evidence:
      * a library that carries real rows must cross the edge with every owner intact and every row
      * value-identical. Unlike those legs — which reverse-engineer an older file from the fresh
      * schema — this one builds a GENUINE v41 file: the v1 baseline DDL and its rows
@@ -741,7 +770,7 @@ class P708RestoreRoundtripEquivalenceTest {
      * `41.sqm`'s two guards read.
      *
      * The supply chain is the real restore chain: `VACUUM INTO` the seeded file, run the same
-     * strict isolated migration the preflight runs (41 -> 44 through the `41.sqm`–`43.sqm` edges),
+     * strict isolated migration the preflight runs (41 -> 46 through the `41.sqm`–`45.sqm` edges),
      * then assert the migrated outcome,
      * the three post-migration validations of 06.C section 6.4 (foreign keys, integrity, domain),
      * the user-checkable owner counts of 06.D section 5.5 field 6 and one row count per seeded
@@ -775,11 +804,11 @@ class P708RestoreRoundtripEquivalenceTest {
                 }
                 // The strict path migrates the v41 file onto the current schema and stamps it.
                 assertEquals(
-                    StrictMigrationResult.Migrated(41L, 45L),
+                    StrictMigrationResult.Migrated(41L, 46L),
                     migrateIsolatedSnapshotStrictlyOn(isolated, 41L, v41SupportedSourceVersions),
-                    "the strict path must migrate the v41 snapshot onto the v45 schema through all additive edges",
+                    "the strict path must migrate the v41 snapshot onto the v46 schema through all additive edges",
                 )
-                assertEquals(45L, readAuthoritativeUserVersionOn(isolated), "the strict helper stamps the target version")
+                assertEquals(46L, readAuthoritativeUserVersionOn(isolated), "the strict helper stamps the target version")
                 // The edge's whole write surface is now present and nothing else moved: the guard
                 // count is 2 -> 4 (the UPDATE pair stays, the INSERT pair lands).
                 assertEquals(2L, sessionItemInsertGuardCountOn(isolated), "the v42 INSERT guard pair must land")
@@ -826,7 +855,7 @@ class P708RestoreRoundtripEquivalenceTest {
                     assertEquals(
                         tableCountsBefore.getValue(table),
                         countOn(isolated, "SELECT count(*) FROM $table"),
-                        "$table row count moved across the v41 -> v44 migration chain",
+                        "$table row count moved across the v41 -> v46 migration chain",
                     )
                 }
                 // The session row itself: the intake default is still 1 and the explicit v41
@@ -926,11 +955,11 @@ class P708RestoreRoundtripEquivalenceTest {
                     "the snapshot starts on the v43 schema",
                 )
                 assertEquals(
-                    StrictMigrationResult.Migrated(43L, 45L),
+                    StrictMigrationResult.Migrated(43L, 46L),
                     migrateIsolatedSnapshotStrictlyOn(isolated, 43L, v41SupportedSourceVersions),
-                    "the strict path must migrate a genuine v43 snapshot onto the v45 schema",
+                    "the strict path must migrate a genuine v43 snapshot onto the v46 schema",
                 )
-                assertEquals(45L, readAuthoritativeUserVersionOn(isolated))
+                assertEquals(46L, readAuthoritativeUserVersionOn(isolated))
                 assertTrue(foreignKeyCheckOn(isolated).ok, "every seeded v43 foreign key must still hold after the edge")
                 assertEquals(listOf("ok"), readIntegrityCheckRowsOn(isolated), "the migrated v43 copy must pass integrity_check")
                 quickEntryTemplateTables.forEach { table ->
@@ -1016,9 +1045,9 @@ class P708RestoreRoundtripEquivalenceTest {
                 assertEquals(
                     StrictMigrationResult.Migrated(44L, LedgerDatabase.Schema.version),
                     migrateIsolatedSnapshotStrictlyOn(isolated, 44L, v41SupportedSourceVersions),
-                    "the strict path must migrate a genuine v44 snapshot onto the v45 schema",
+                    "the strict path must migrate a genuine v44 snapshot onto the v46 schema",
                 )
-                assertEquals(45L, readAuthoritativeUserVersionOn(isolated))
+                assertEquals(46L, readAuthoritativeUserVersionOn(isolated))
                 originalAmountOwnerTables.forEach { table ->
                     assertEquals(
                         1L,
@@ -1072,11 +1101,11 @@ class P708RestoreRoundtripEquivalenceTest {
                 )
             JdbcSqliteDriver("jdbc:sqlite:${migrated.path}", migrationSqliteProperties()).use { driver ->
                 assertEquals(
-                    StrictMigrationResult.Migrated(44L, 45L),
+                    StrictMigrationResult.Migrated(44L, 46L),
                     migrateIsolatedSnapshotStrictlyOn(driver, 44L, v41SupportedSourceVersions),
-                    "the strict path must migrate a genuine v44 snapshot onto the v45 schema",
+                    "the strict path must migrate a genuine v44 snapshot onto the v46 schema",
                 )
-                assertEquals(45L, readAuthoritativeUserVersionOn(driver))
+                assertEquals(46L, readAuthoritativeUserVersionOn(driver))
                 val database = LedgerDatabase(driver)
                 val store = SqlDelightTransactionAnnotationStore(database, driver)
                 val requestSnapshot = canonicalTransactionAnnotationSnapshot(transactionId, emptyList(), null, value)
@@ -1877,16 +1906,100 @@ class P708RestoreRoundtripEquivalenceTest {
             seedBudgetChain(database, driver)
             if (stage == Stage.V35) {
                 seedQuickEntryTemplateChain(ledgerId, database)
+                seedRecurringBillChain(driver)
             }
         }
+    }
+
+    /**
+     * Seeds every recurring bill owner table with at least one valid row rooted in the catalog and
+     * the seeded `tx-annotated` expense. Used only for the current-schema (Stage.V35) leg so the
+     * snapshot roundtrip proves all nine tables and their parent/child relationships survive
+     * value-for-value; the older stages never carried these tables until `45.sqm` creates them.
+     */
+    private fun seedRecurringBillChain(driver: JdbcSqliteDriver) {
+        val planId = RecurringBillPlanId("plan-roundtrip")
+        val linkedKey =
+            RecurringBillOccurrenceKey(
+                ledgerId = LedgerId(ledgerId),
+                planId = planId,
+                scheduledDate = RecurringBillDate(2026, 3, 5),
+            ).value
+        val draftKey =
+            RecurringBillOccurrenceKey(
+                ledgerId = LedgerId(ledgerId),
+                planId = planId,
+                scheduledDate = RecurringBillDate(2026, 4, 5),
+            ).value
+        listOf(
+            "INSERT INTO recurring_bill_plan(ledger_id, plan_id, name, current_revision, created_at, updated_at) " +
+                "VALUES ('$ledgerId', '${planId.value}', 'roundtrip plan', 1, '2026-03-05T00:00:00Z', '2026-03-05T00:00:00Z')",
+            "INSERT INTO recurring_bill_plan_revision(ledger_id, plan_id, revision, cadence, anchor_date, amount_kind, " +
+                "fixed_amount_minor, currency_code, currency_precision, handling_mode, auto_post_authorized, paused, " +
+                "effective_from, effective_until, payment_account_id, category_id, note, created_at) VALUES " +
+                "('$ledgerId', '${planId.value}', 1, 'MONTHLY', '2026-03-05', 'FIXED', 3580, 'CNY', 2, " +
+                "'REMIND_ONLY', 0, 0, '2026-03-05', NULL, 'asset-payment-local', 'cat-local', 'monthly bill', " +
+                "'2026-03-05T00:00:00Z')",
+            "INSERT INTO recurring_bill_occurrence(ledger_id, plan_id, occurrence_key, scheduled_date, plan_revision, " +
+                "stage, auto_post_eligible, is_overdue_no_backfill, created_at, updated_at) VALUES " +
+                "('$ledgerId', '${planId.value}', '$linkedKey', '2026-03-05', 1, 'LINKED_CONFIRMED', 0, 0, " +
+                "'2026-03-05T00:00:00Z', '2026-03-05T02:00:00Z')",
+            "INSERT INTO recurring_bill_occurrence(ledger_id, plan_id, occurrence_key, scheduled_date, plan_revision, " +
+                "stage, auto_post_eligible, is_overdue_no_backfill, created_at, updated_at) VALUES " +
+                "('$ledgerId', '${planId.value}', '$draftKey', '2026-04-05', 1, 'DRAFT_READY', 0, 0, " +
+                "'2026-04-05T00:00:00Z', '2026-04-05T01:00:00Z')",
+            "INSERT INTO recurring_bill_occurrence_claim(ledger_id, plan_id, occurrence_key, claim_id, claimant_kind, " +
+                "request_id, claim_state, resulting_transaction_id, claimed_at, updated_at) VALUES " +
+                "('$ledgerId', '${planId.value}', '$linkedKey', 'claim-roundtrip', 'MANUAL', 'req-annotated', " +
+                "'COMMITTED', 'tx-annotated', '2026-03-05T02:00:00Z', '2026-03-05T02:00:00Z')",
+            "INSERT INTO recurring_bill_match_candidate(ledger_id, candidate_id, plan_id, occurrence_key, transaction_id, " +
+                "import_candidate_id, evidence_kind, state, evidence_ref, created_at, decided_at) VALUES " +
+                "('$ledgerId', 'candidate-accepted-roundtrip', '${planId.value}', '$linkedKey', 'tx-annotated', NULL, " +
+                "'EXACT_REFERENCE', 'ACCEPTED', 'tx-annotated', '2026-03-05T01:00:00Z', '2026-03-05T01:30:00Z')",
+            "INSERT INTO recurring_bill_match_candidate(ledger_id, candidate_id, plan_id, occurrence_key, transaction_id, " +
+                "import_candidate_id, evidence_kind, state, evidence_ref, created_at, decided_at) VALUES " +
+                "('$ledgerId', 'candidate-pending-roundtrip', '${planId.value}', '$draftKey', NULL, NULL, " +
+                "'AMOUNT_ONLY', 'PENDING', NULL, '2026-04-05T00:30:00Z', NULL)",
+            "INSERT INTO recurring_bill_occurrence_link(ledger_id, link_id, plan_id, occurrence_key, transaction_id, " +
+                "link_state, link_source, match_candidate_id, linked_at, revoked_at) VALUES " +
+                "('$ledgerId', 'link-roundtrip', '${planId.value}', '$linkedKey', 'tx-annotated', 'ACTIVE', " +
+                "'MANUAL_CONFIRM', 'candidate-accepted-roundtrip', '2026-03-05T02:00:00Z', NULL)",
+            "INSERT INTO recurring_bill_reminder(ledger_id, reminder_id, plan_id, occurrence_key, reminded_at, " +
+                "acknowledged_at, created_at) VALUES " +
+                "('$ledgerId', 'reminder-roundtrip', '${planId.value}', '$linkedKey', '2026-03-05T01:00:00Z', " +
+                "'2026-03-05T01:30:00Z', '2026-03-05T01:00:00Z')",
+            "INSERT INTO recurring_bill_draft(ledger_id, draft_id, plan_id, occurrence_key, request_id, amount_minor, " +
+                "currency_code, currency_precision, category_id, payment_account_id, occurred_at, note, draft_state, " +
+                "created_at, updated_at) VALUES " +
+                "('$ledgerId', 'draft-roundtrip', '${planId.value}', '$draftKey', 'recurring-bill-draft-roundtrip', " +
+                "3580, 'CNY', 2, 'cat-local', 'asset-payment-local', '2026-04-04T16:00:00Z', 'monthly bill', 'OPEN', " +
+                "'2026-04-05T00:00:00Z', '2026-04-05T01:00:00Z')",
+            "INSERT INTO recurring_bill_auto_post_attempt(ledger_id, attempt_id, plan_id, occurrence_key, request_id, " +
+                "plan_revision, state, transaction_id, created_at, updated_at) VALUES " +
+                "('$ledgerId', 'attempt-roundtrip', '${planId.value}', '$linkedKey', 'recurring-bill-auto-roundtrip', " +
+                "1, 'COMMITTED', 'tx-annotated', '2026-03-05T00:00:00Z', '2026-03-05T02:00:00Z')",
+        ).forEach { sql -> driver.execute(null, sql, 0) }
+    }
+
+    private fun assertRecurringBillOwnersReadBack(driver: SqlDriver) {
+        recurringBillOwnerTables.forEach { table ->
+            assertTrue(
+                countOn(driver, "SELECT count(*) FROM $table") > 0L,
+                "$table must carry a seeded recurring row across the snapshot",
+            )
+        }
+        assertEquals(1L, countOn(driver, "SELECT count(*) FROM recurring_bill_occurrence_link WHERE link_id = 'link-roundtrip' AND link_state = 'ACTIVE' AND transaction_id = 'tx-annotated'"))
+        assertEquals(1L, countOn(driver, "SELECT count(*) FROM recurring_bill_occurrence_claim WHERE claim_id = 'claim-roundtrip' AND claim_state = 'COMMITTED' AND resulting_transaction_id = 'tx-annotated'"))
+        assertEquals(1L, countOn(driver, "SELECT count(*) FROM recurring_bill_auto_post_attempt WHERE attempt_id = 'attempt-roundtrip' AND state = 'COMMITTED' AND transaction_id = 'tx-annotated'"))
     }
 
     /**
      * Seeds a GENUINE v41 library: the v1 baseline DDL and its rows ([VERSION_ONE_STATEMENTS]) are
      * migrated up the whole chain with `Schema.migrate(driver, 1, 41)` and the file is stamped 41,
      * then the owners are written through the current product writers. A v41 file differs from the
-     * v44 schema only by the additive edges (`41.sqm`'s INSERT triggers, `42.sqm`'s five
-     * nullable readable columns and `43.sqm`'s two quick-entry template tables), so every statement those writers
+     * v46 schema only by the additive edges (`41.sqm`'s INSERT triggers, `42.sqm`'s five
+     * nullable readable columns, `43.sqm`'s two quick-entry template tables and the `44.sqm`/`45.sqm`
+     * original-amount and recurring-bill tables), so every statement those writers
      * emit runs unchanged here.
      *
      * Owners: the v1 baseline expense chain the migration chain itself carries (`ledger-a`), one
@@ -2985,12 +3098,27 @@ class P708RestoreRoundtripEquivalenceTest {
         listOf("account_link_key", "remark_text", "payment_method_text", "item_text", "counterparty_text").forEach { column ->
             driver.execute(null, "ALTER TABLE import_source_record DROP COLUMN $column", 0)
         }
-        // ... and the B12 quick-entry template owners (`43.sqm`): both tables come from the
+        // ... and the B12 quick-entry template owners (43.sqm): both tables come from the
         // CURRENT schema fixture, so they must go before the pre-v44 migration recreates them.
         driver.execute(null, "DROP TABLE IF EXISTS quick_entry_one_tap_intent", 0)
         driver.execute(null, "DROP TABLE IF EXISTS quick_entry_template", 0)
+        // ... and the B13 original-amount owners (44.sqm): both tables come from the CURRENT
+        // schema fixture, so they must go before the pre-v45 migration recreates them.
         driver.execute(null, "DROP TABLE IF EXISTS transaction_annotation_original_amount", 0)
         driver.execute(null, "DROP TABLE IF EXISTS manual_create_request_original_amount", 0)
+        // ... and the B14 recurring-bill owners (45.sqm): the fixture is built from the CURRENT
+        // schema, so every child table must go before the v46 edge recreates it.
+        listOf(
+            "recurring_bill_occurrence_link",
+            "recurring_bill_auto_post_attempt",
+            "recurring_bill_draft",
+            "recurring_bill_reminder",
+            "recurring_bill_match_candidate",
+            "recurring_bill_occurrence_claim",
+            "recurring_bill_occurrence",
+            "recurring_bill_plan_revision",
+            "recurring_bill_plan",
+        ).forEach { table -> driver.execute(null, "DROP TABLE IF EXISTS $table", 0) }
     }
 
     private fun stageVersion(stage: Stage): Long =

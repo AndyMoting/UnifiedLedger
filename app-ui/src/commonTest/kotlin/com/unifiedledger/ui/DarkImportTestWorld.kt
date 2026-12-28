@@ -306,7 +306,7 @@ class DarkImportTestWorld(
             )
         val tracker =
             CommitOnceInvocationTracker(
-                ConfirmedManualExpenseCommitPort { _, _, _, _ ->
+                ConfirmedManualExpenseCommitPort { _, _, _, _, _ ->
                     ConfirmedManualExpenseResult.Rejected(DomainViolation.InvalidOrdinaryExpense)
                 },
             )

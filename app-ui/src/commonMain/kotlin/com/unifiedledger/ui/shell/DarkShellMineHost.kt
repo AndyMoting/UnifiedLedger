@@ -13,6 +13,7 @@ internal fun DarkShellMineScreenHost(
     backupRestoreGateway: DarkBackupRestoreGateway?,
     catalogGateway: DarkCatalogGateway?,
     tagMerchantGateway: DarkTagMerchantGateway?,
+    recurringBillGateway: DarkRecurringBillGateway? = null,
     ledgerGenerationKey: Int,
     restoreConfirmHost: DarkBackupRestoreHost?,
     pendingOperationsHost: DarkPendingOperationsHost,
@@ -205,6 +206,7 @@ internal fun DarkShellMineScreenHost(
             },
             onReady = { if (currentShowMine.value) onMineReadyChange(true) },
             tagMerchantGateway = tagMerchantGateway,
+            recurringBillGateway = recurringBillGateway,
             onDataChanged = { incrementDataVersion() },
             onOpenRecycleBin = { onShowRecycleBinChange(true) },
         )

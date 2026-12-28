@@ -199,7 +199,7 @@ private class UnknownHarness : AutoCloseable {
         identity: ManualLendingRequestIdentity,
         snapshot: ManualLendingRequestSnapshot,
         create: () -> DomainResult<ConfirmedManualLendingCommit>,
-    ): ConfirmedManualLendingResult = lendingPort.commitOnce(identity, snapshot, Instant.parse("2026-03-01T00:05:00Z"), create)
+    ): ConfirmedManualLendingResult = lendingPort.commitOnce(identity, snapshot, Instant.parse("2026-03-01T00:05:00Z"), null, create)
 
     fun createCounterparty(name: String): CounterpartyId {
         val id = CounterpartyId("cp-${name.lowercase()}")

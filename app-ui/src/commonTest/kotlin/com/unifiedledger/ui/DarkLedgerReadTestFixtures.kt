@@ -403,7 +403,7 @@ internal fun darkLedgerReadFacadeFor(
 ): P503LedgerFacade {
     val resolver = ResolveManualExpenseCommitStatus(port)
     val commitPort =
-        ConfirmedManualExpenseCommitPort { _, _, _, _ ->
+        ConfirmedManualExpenseCommitPort { _, _, _, _, _ ->
             ConfirmedManualExpenseResult.Rejected(DomainViolation.InvalidOrdinaryExpense)
         }
     val tracker = CommitOnceInvocationTracker(commitPort)

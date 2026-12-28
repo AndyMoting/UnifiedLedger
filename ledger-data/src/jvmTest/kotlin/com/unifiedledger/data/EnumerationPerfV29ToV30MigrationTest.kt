@@ -28,7 +28,7 @@ import kotlin.test.assertTrue
 class EnumerationPerfV29ToV30MigrationTest {
     @Test
     fun versionThirtyIsCurrent() {
-        assertEquals(45L, LedgerDatabase.Schema.version)
+        assertEquals(46L, LedgerDatabase.Schema.version)
     }
 
     @Test
@@ -40,9 +40,22 @@ class EnumerationPerfV29ToV30MigrationTest {
             JdbcSqliteDriver(url, migrationProperties()).use { driver ->
                 LedgerDatabase.Schema.create(driver)
                 driver.execute(null, "PRAGMA foreign_keys = OFF", 0)
-                // B13 original-amount owners were added at v45, after this simulated v29 surface.
-                driver.execute(null, "DROP TABLE transaction_annotation_original_amount", 0)
-                driver.execute(null, "DROP TABLE manual_create_request_original_amount", 0)
+                // B12/B13/B14 owners were added after this simulated historical surface.
+                listOf(
+                    "recurring_bill_occurrence_link",
+                    "recurring_bill_auto_post_attempt",
+                    "recurring_bill_draft",
+                    "recurring_bill_reminder",
+                    "recurring_bill_match_candidate",
+                    "recurring_bill_occurrence_claim",
+                    "recurring_bill_occurrence",
+                    "recurring_bill_plan_revision",
+                    "recurring_bill_plan",
+                    "quick_entry_one_tap_intent",
+                    "quick_entry_template",
+                    "transaction_annotation_original_amount",
+                    "manual_create_request_original_amount",
+                ).forEach { table -> driver.execute(null, "DROP TABLE IF EXISTS $table", 0) }
                 driver.execute(null, "DROP INDEX import_duplicate_candidate_subject_idx", 0)
                 driver.execute(null, "PRAGMA user_version = 29", 0)
             }
@@ -80,9 +93,22 @@ class EnumerationPerfV29ToV30MigrationTest {
             JdbcSqliteDriver(migratedUrl, migrationProperties()).use { driver ->
                 LedgerDatabase.Schema.create(driver)
                 driver.execute(null, "PRAGMA foreign_keys = OFF", 0)
-                // B13 original-amount owners were added at v45, after this simulated v29 surface.
-                driver.execute(null, "DROP TABLE transaction_annotation_original_amount", 0)
-                driver.execute(null, "DROP TABLE manual_create_request_original_amount", 0)
+                // B12/B13/B14 owners were added after this simulated historical surface.
+                listOf(
+                    "recurring_bill_occurrence_link",
+                    "recurring_bill_auto_post_attempt",
+                    "recurring_bill_draft",
+                    "recurring_bill_reminder",
+                    "recurring_bill_match_candidate",
+                    "recurring_bill_occurrence_claim",
+                    "recurring_bill_occurrence",
+                    "recurring_bill_plan_revision",
+                    "recurring_bill_plan",
+                    "quick_entry_one_tap_intent",
+                    "quick_entry_template",
+                    "transaction_annotation_original_amount",
+                    "manual_create_request_original_amount",
+                ).forEach { table -> driver.execute(null, "DROP TABLE IF EXISTS $table", 0) }
                 driver.execute(null, "DROP INDEX import_duplicate_candidate_subject_idx", 0)
                 driver.execute(null, "PRAGMA user_version = 29", 0)
                 LedgerDatabase.Schema.migrate(driver, 29, 30)
@@ -128,9 +154,22 @@ class EnumerationPerfV29ToV30MigrationTest {
             JdbcSqliteDriver(url, migrationProperties()).use { driver ->
                 LedgerDatabase.Schema.create(driver)
                 driver.execute(null, "PRAGMA foreign_keys = OFF", 0)
-                // B13 original-amount owners were added at v45, after this simulated v29 surface.
-                driver.execute(null, "DROP TABLE transaction_annotation_original_amount", 0)
-                driver.execute(null, "DROP TABLE manual_create_request_original_amount", 0)
+                // B12/B13/B14 owners were added after this simulated historical surface.
+                listOf(
+                    "recurring_bill_occurrence_link",
+                    "recurring_bill_auto_post_attempt",
+                    "recurring_bill_draft",
+                    "recurring_bill_reminder",
+                    "recurring_bill_match_candidate",
+                    "recurring_bill_occurrence_claim",
+                    "recurring_bill_occurrence",
+                    "recurring_bill_plan_revision",
+                    "recurring_bill_plan",
+                    "quick_entry_one_tap_intent",
+                    "quick_entry_template",
+                    "transaction_annotation_original_amount",
+                    "manual_create_request_original_amount",
+                ).forEach { table -> driver.execute(null, "DROP TABLE IF EXISTS $table", 0) }
                 driver.execute(null, "DROP INDEX import_duplicate_candidate_subject_idx", 0)
                 driver.execute(null, "PRAGMA user_version = 29", 0)
                 // Occupy the index name slot so 29.sqm's CREATE INDEX aborts inside the

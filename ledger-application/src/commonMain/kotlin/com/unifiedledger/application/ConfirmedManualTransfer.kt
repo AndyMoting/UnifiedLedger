@@ -94,6 +94,10 @@ sealed interface ConfirmedManualTransferResult {
     data class Rejected(
         val violation: DomainViolation,
     ) : ConfirmedManualTransferResult
+
+    data class OccurrenceClaimConflict(
+        val claim: RecurringBillOccurrenceClaimRef,
+    ) : ConfirmedManualTransferResult
 }
 
 /**
@@ -108,8 +112,17 @@ fun interface ConfirmedManualTransferCommitPort {
         identity: ManualTransferRequestIdentity,
         requestSnapshot: ManualTransferRequestSnapshot,
         createdAt: Instant,
+        occurrenceClaim: RecurringBillOccurrenceClaimRef?,
         createFormalTransaction: () -> DomainResult<ConfirmedManualTransferCommit>,
     ): ConfirmedManualTransferResult
+
+    /** Non-SAM overload preserving the pre-recurring-bill call shape without a default SAM argument. */
+    fun commitOnce(
+        identity: ManualTransferRequestIdentity,
+        requestSnapshot: ManualTransferRequestSnapshot,
+        createdAt: Instant,
+        createFormalTransaction: () -> DomainResult<ConfirmedManualTransferCommit>,
+    ): ConfirmedManualTransferResult = commitOnce(identity, requestSnapshot, createdAt, null, createFormalTransaction)
 }
 
 class ExecuteConfirmedManualTransfer(
@@ -117,7 +130,10 @@ class ExecuteConfirmedManualTransfer(
     private val idSource: ConfirmedManualTransferIdSource,
     private val createFormalTransaction: ConfirmedTransferTransactionFactory,
 ) {
-    fun execute(request: ExplicitlyConfirmedManualTransfer): ConfirmedManualTransferResult {
+    fun execute(
+        request: ExplicitlyConfirmedManualTransfer,
+        occurrenceClaim: RecurringBillOccurrenceClaimRef? = null,
+    ): ConfirmedManualTransferResult {
         val identity = ManualTransferRequestIdentity(request.ledgerId, request.requestId)
         val snapshot =
             ManualTransferRequestSnapshot(
@@ -133,7 +149,7 @@ class ExecuteConfirmedManualTransfer(
                 merchantId = request.merchantId,
                 originalAmountInfo = request.originalAmountInfo,
             )
-        return commitPort.commitOnce(identity, snapshot, request.createdAt) {
+        return commitPort.commitOnce(identity, snapshot, request.createdAt, occurrenceClaim) {
             createFormalTransaction.create(snapshot, idSource.next())
         }
     }

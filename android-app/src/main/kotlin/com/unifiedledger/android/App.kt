@@ -89,6 +89,7 @@ import com.unifiedledger.application.QuerySearchPage
 import com.unifiedledger.application.QueryTagMerchantFilterPage
 import com.unifiedledger.application.QueryWidgetMonthlySnapshot
 import com.unifiedledger.application.QuickEntryOneTapCoordinator
+import com.unifiedledger.application.RecurringBillOperations
 import com.unifiedledger.application.RefundReceiptFormalFactory
 import com.unifiedledger.application.ReplaceConfirmedImportRoute
 import com.unifiedledger.application.ReplaceImportCandidateRoute
@@ -158,6 +159,7 @@ import com.unifiedledger.data.SqlDelightMonthlyContributionReadAdapter
 import com.unifiedledger.data.SqlDelightP408ReconciliationStore
 import com.unifiedledger.data.SqlDelightP801AccountReconciliationReadAdapter
 import com.unifiedledger.data.SqlDelightQuickEntryTemplateAdapter
+import com.unifiedledger.data.SqlDelightRecurringBillStore
 import com.unifiedledger.data.SqlDelightSearchReadAdapter
 import com.unifiedledger.data.SqlDelightTagMerchantFilterReadAdapter
 import com.unifiedledger.data.createAndroidLedgerDatabase
@@ -886,11 +888,13 @@ internal class AndroidRestoreUseCases(
  * `42.sqm` edge a v42 backup must pass. The B12 v44 quick-entry-template slice extends it to
  * include 43, the immediately preceding version whose `43.sqm` edge a v43 backup must pass. The
  * B13 original-currency annotation slice extends it to include 44, the immediately preceding
- * version whose `44.sqm` additive edge a v44 backup must pass.
+ * version whose `44.sqm` additive edge a v44 backup must pass. The B14 recurring-bills slice
+ * extends it to include 45, the immediately preceding version whose `45.sqm` additive edge a v45
+ * backup must pass.
  * The set remains a spec-recognised EXPLICIT set, never
  * automatically derived.
  */
-internal val RESTORE_SUPPORTED_SOURCE_VERSIONS: Set<Long> = setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L, 41L, 42L, 43L, 44L)
+internal val RESTORE_SUPPORTED_SOURCE_VERSIONS: Set<Long> = setOf(1L, 31L, 32L, 33L, 34L, 35L, 36L, 37L, 38L, 39L, 40L, 41L, 42L, 43L, 44L, 45L)
 
 /**
  * The product's fixed single-ledger identity. F-8: ONE constant, used both by [buildLedgerGraph]
@@ -1597,6 +1601,8 @@ internal fun buildLedgerGraph(
             idSource = UuidV7CatalogItemIdSource(UuidV7Generator(::secureRandomBytes)),
             referenceProbe = handle.tagMerchantCatalogStore,
         )
+    val recurringBills =
+        RecurringBillOperations(SqlDelightRecurringBillStore(database), ledgerClock, executeConfirmed, resolver)
     val facade =
         P503LedgerFacade(
             ledgerId = ledgerId,
@@ -1774,6 +1780,7 @@ internal fun buildLedgerGraph(
             // P8-03 i2b (D-312; spec sections 2.2/4): the manual refund-receipt surface.
             readManualRefundCandidates = readManualRefundCandidates,
             resolveManualRefundCommitStatus = resolveManualRefundCommitStatus,
+            recurringBills = recurringBills,
         )
     // A-PERF (spec section 2.1): the Android bootstrap-completion trigger point — the graph is
     // built (catalog bootstrap done), so SQLite's official open-time pattern runs once here, in

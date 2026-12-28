@@ -219,7 +219,7 @@ class Rg02RawJsonEndToEndTest {
             val execute =
                 ExecuteManualIncomeSave(
                     ExecuteConfirmedManualIncome(
-                        ConfirmedManualIncomeCommitPort { _, _, _, _ ->
+                        ConfirmedManualIncomeCommitPort { _, _, _, _, _ ->
                             commitCalls++
                             error("contract-invalid mutation must not commit")
                         },
@@ -389,9 +389,9 @@ class Rg02RawJsonEndToEndTest {
             val sqlPort = SqlDelightConfirmedManualIncomeCommitPort(database, driver)
             val executeConfirmed =
                 ExecuteConfirmedManualIncome(
-                    ConfirmedManualIncomeCommitPort { identity, snapshot, createdAt, callback ->
+                    ConfirmedManualIncomeCommitPort { identity, snapshot, createdAt, _, callback ->
                         commitPortCalls++
-                        sqlPort.commitOnce(identity, snapshot, createdAt, callback)
+                        sqlPort.commitOnce(identity, snapshot, createdAt, null, callback)
                     },
                     ConfirmedManualIncomeIdSource { invalidIds(operation.sourceId) },
                     ConfirmedIncomeTransactionFactory { snapshot, ids ->
