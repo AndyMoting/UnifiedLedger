@@ -291,6 +291,48 @@ internal fun darkLedgerTodayLocateIntent(
 }
 
 /**
+ * B10-T16 focused-day request sync with the shell's requested month. A newer month-only
+ * navigation (requestedMonth differs from the focused day's month) supersedes the pending focus
+ * instead of yanking the user back to the target month; a missing month lets the request seed it.
+ */
+internal sealed interface DarkLedgerFocusMonthSync {
+    data object None : DarkLedgerFocusMonthSync
+
+    data class RequestMonth(
+        val month: YearMonth,
+    ) : DarkLedgerFocusMonthSync
+
+    data object ClearStaleFocus : DarkLedgerFocusMonthSync
+}
+
+internal fun darkLedgerFocusMonthSync(
+    requestedFocusDate: LocalDate?,
+    requestedMonth: YearMonth?,
+): DarkLedgerFocusMonthSync {
+    val targetDate = requestedFocusDate ?: return DarkLedgerFocusMonthSync.None
+    val targetMonth = YearMonth(targetDate.year, targetDate.month)
+    return when {
+        requestedMonth == null -> DarkLedgerFocusMonthSync.RequestMonth(targetMonth)
+        requestedMonth != targetMonth -> DarkLedgerFocusMonthSync.ClearStaleFocus
+        else -> DarkLedgerFocusMonthSync.None
+    }
+}
+
+/**
+ * A terminal month-load failure clears the pending focused-day request only when that request
+ * belongs to the failed month (or had no month constraint yet). A different month's failure must
+ * not discard a still-valid request that is about to seed its own month.
+ */
+internal fun darkLedgerShouldClearFocusOnMonthFailure(
+    requestedFocusDate: LocalDate?,
+    requestedMonth: YearMonth?,
+): Boolean {
+    val targetDate = requestedFocusDate ?: return false
+    val targetMonth = YearMonth(targetDate.year, targetDate.month)
+    return requestedMonth == null || requestedMonth == targetMonth
+}
+
+/**
  * B06-T08: Today empty card quick-entry target retained until the refreshed month snapshot lands.
  * It survives the sheet closing after a successful write (dataVersion advanced) and is discarded
  * when the sheet closes without a write (cancel) or when dataVersion/midnight changes stale it.

@@ -90,6 +90,12 @@ class CatalogConsumerSession(
     var queryLedgerFlowPage: QueryLedgerFlowPage = QueryLedgerFlowPage(readPort, ledgerId)
         private set
 
+    /**
+     * B10-T16 (B10-16-02): the bounded annual active-day presence query. It has no catalog
+     * dependency, so it is built once from the session's read port and ledger id.
+     */
+    val queryYearActiveDays: QueryYearActiveDays = QueryYearActiveDays(readPort, ledgerId)
+
     /** P7-03.C/D: the read-only transaction detail projection on the same catalog version. */
     var queryTransactionDetail: QueryTransactionDetail = QueryTransactionDetail(readPort, ledgerId, authority.catalog)
         private set

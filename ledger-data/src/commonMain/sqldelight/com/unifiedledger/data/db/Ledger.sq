@@ -13397,6 +13397,31 @@ WHERE tx.ledger_id = :ledger_id
   AND version.statistics_at_epoch_nanos >= :start_epoch_nanos
   AND version.statistics_at_epoch_nanos < :end_exclusive_epoch_nanos;
 
+-- B10-T16 (B10-16-02): the bounded year-presence read. It reuses the exact effective/current-
+-- version predicate and numeric statistics window index of ledgerFlowPageInWindow, but returns
+-- only the distinct numeric statistics instants inside [start, end) so the APPLICATION layer
+-- buckets them into Asia/Shanghai natural days with checked day windows (statistics_at text may
+-- carry arbitrary offsets and is never sliced by SQL). One year read = one bounded query; no
+-- per-day fanout and no amount/posting join.
+effectiveStatisticsNanosInWindow:
+SELECT DISTINCT version.statistics_at_epoch_nanos AS statistics_at_epoch_nanos
+FROM transaction_version AS version
+JOIN ledger_transaction AS tx
+  ON tx.ledger_id = version.ledger_id
+ AND tx.transaction_id = version.transaction_id
+JOIN ledger_transaction_current_version AS current_version
+  ON current_version.ledger_id = tx.ledger_id
+ AND current_version.transaction_id = tx.transaction_id
+ AND current_version.current_version_id = version.version_id
+JOIN transaction_effective_state AS effective
+  ON effective.ledger_id = tx.ledger_id
+ AND effective.transaction_id = tx.transaction_id
+ AND effective.is_effective = 1
+WHERE version.ledger_id = :ledger_id
+  AND version.statistics_at_epoch_nanos >= :start_epoch_nanos
+  AND version.statistics_at_epoch_nanos < :end_exclusive_epoch_nanos
+ORDER BY version.statistics_at_epoch_nanos;
+
 -- DEF-B (D-268): exact per-kind counts for the Analysis tab. `tx.kind`, NOT the entry-row
 -- COALESCE(canonical_kind, kind): the summary keeps its pre-D-268 semantics.
 activityKindCounts:

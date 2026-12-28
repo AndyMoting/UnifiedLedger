@@ -1,6 +1,9 @@
 package com.unifiedledger.android
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -86,6 +89,21 @@ class MainActivity : ComponentActivity() {
     private val cardTiltProvider: AndroidCardTiltProvider by lazy {
         AndroidCardTiltProvider(this)
     }
+    private val shellForeground = mutableStateOf(true)
+    private var clockChangeReceiverRegistered = false
+    private val clockChangeReceiver =
+        object : BroadcastReceiver() {
+            override fun onReceive(
+                context: Context?,
+                intent: Intent?,
+            ) {
+                when (intent?.action) {
+                    Intent.ACTION_TIMEZONE_CHANGED,
+                    Intent.ACTION_TIME_CHANGED,
+                    -> shellResumeNonce.value += 1
+                }
+            }
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // D-203 startup trace: the earliest application-code point of the cold-start path.
@@ -323,6 +341,7 @@ class MainActivity : ComponentActivity() {
                             BackHandler(enabled = enabled, onBack = back)
                         },
                         appResumeNonce = shellResumeNonce.value,
+                        appForeground = shellForeground.value,
                         onExit = { finish() },
                     )
                 } else {
@@ -365,15 +384,36 @@ class MainActivity : ComponentActivity() {
      */
     override fun onResume() {
         super.onResume()
+        shellForeground.value = true
         shellResumeNonce.value += 1
         cardTiltProvider.setForeground(true)
+        registerClockChangeReceiver()
         ledgerProcessHolderFor(this)?.externalNavigationChannel?.onHostResumed(this)
     }
 
     override fun onPause() {
+        unregisterClockChangeReceiver()
         super.onPause()
         cardTiltProvider.setForeground(false)
+        shellForeground.value = false
         ledgerProcessHolderFor(this)?.externalNavigationChannel?.onHostPaused(this)
+    }
+
+    private fun registerClockChangeReceiver() {
+        if (clockChangeReceiverRegistered) return
+        val filter =
+            IntentFilter().apply {
+                addAction(Intent.ACTION_TIMEZONE_CHANGED)
+                addAction(Intent.ACTION_TIME_CHANGED)
+            }
+        registerReceiver(clockChangeReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        clockChangeReceiverRegistered = true
+    }
+
+    private fun unregisterClockChangeReceiver() {
+        if (!clockChangeReceiverRegistered) return
+        unregisterReceiver(clockChangeReceiver)
+        clockChangeReceiverRegistered = false
     }
 
     /**

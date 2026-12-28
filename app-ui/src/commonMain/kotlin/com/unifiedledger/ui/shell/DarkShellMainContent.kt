@@ -42,6 +42,79 @@ import ui.feice.mochi.effect.glass.LocalMochiBackdrop
 import ui.feice.mochi.effect.glass.MochiBackdrop
 import kotlin.time.Clock
 
+/** The shell foreground header/avatar is suppressed while a Calendar overlay owns the screen. */
+internal fun darkShellForegroundHeaderVisible(
+    showMineAvatar: Boolean,
+    calendarOverlayOpen: Boolean,
+): Boolean = showMineAvatar && !calendarOverlayOpen
+
+/** A focused-day request must not survive after the user leaves the Ledger tab. */
+internal fun darkShellShouldClearLedgerFocusDate(
+    selectedTab: DarkShellTab,
+    requestedFocusDate: LocalDate?,
+): Boolean = selectedTab != DarkShellTab.LEDGER && requestedFocusDate != null
+
+private fun darkShellOpenLedgerMonth(
+    month: YearMonth,
+    navigation: DarkShellNavigation,
+    remaining6Wiring: DarkShellRemaining6Wiring,
+    showMine: Boolean,
+    onLedgerRequestedMonthChange: (YearMonth?) -> Unit,
+    onLedgerRequestedFocusDateChange: (LocalDate?) -> Unit,
+    onSelectedTabChange: (DarkShellTab) -> Unit,
+    onMineReadyChange: (Boolean) -> Unit,
+    onInsightsNestedBackHandlerChange: ((() -> Boolean)?) -> Unit,
+    onShowMineChange: (Boolean) -> Unit,
+) {
+    if (remaining6Wiring.effectiveShellBusyState.blocksDock) return
+    val next = navigation.selectTab(DarkShellTab.LEDGER)
+    onLedgerRequestedFocusDateChange(null)
+    onLedgerRequestedMonthChange(month)
+    onSelectedTabChange(next.selectedTab)
+    if (showMine && !next.showMine) onMineReadyChange(false)
+    onInsightsNestedBackHandlerChange(null)
+    onShowMineChange(next.showMine)
+}
+
+private fun darkShellOpenLedgerDay(
+    date: LocalDate,
+    navigation: DarkShellNavigation,
+    remaining6Wiring: DarkShellRemaining6Wiring,
+    showMine: Boolean,
+    onLedgerRequestedMonthChange: (YearMonth?) -> Unit,
+    onLedgerRequestedFocusDateChange: (LocalDate?) -> Unit,
+    onSelectedTabChange: (DarkShellTab) -> Unit,
+    onMineReadyChange: (Boolean) -> Unit,
+    onInsightsNestedBackHandlerChange: ((() -> Boolean)?) -> Unit,
+    onShowMineChange: (Boolean) -> Unit,
+) {
+    if (remaining6Wiring.effectiveShellBusyState.blocksDock) return
+    val next = navigation.selectTab(DarkShellTab.LEDGER)
+    onLedgerRequestedMonthChange(YearMonth(date.year, date.monthNumber))
+    onLedgerRequestedFocusDateChange(date)
+    onSelectedTabChange(next.selectedTab)
+    if (showMine && !next.showMine) onMineReadyChange(false)
+    onInsightsNestedBackHandlerChange(null)
+    onShowMineChange(next.showMine)
+}
+
+@Composable
+private fun rememberDarkShellCalendarState(
+    calendarGateway: CalendarReadGateway?,
+    ledgerGenerationKey: Int,
+    ledgerRequestedMonth: YearMonth?,
+    dataVersion: Int,
+): CalendarScreenState {
+    val calendarFallbackMonth = remember { MonthlyBuckets.currentMonth(LedgerClock { Clock.System.now() }) }
+    return rememberCalendarScreenState(
+        calendarGateway = calendarGateway,
+        ledgerGenerationKey = ledgerGenerationKey,
+        ledgerActiveMonth = ledgerRequestedMonth,
+        fallbackMonth = calendarFallbackMonth,
+        dataVersion = dataVersion,
+    )
+}
+
 @Composable
 internal fun DarkLedgerShellScaffold(
     modifier: Modifier,
@@ -141,7 +214,13 @@ internal fun DarkLedgerShellScaffold(
     onDetailNestedBackHandlerChange: ((() -> Boolean)?) -> Unit = {},
     calendarRequestedDate: LocalDate? = null,
     onCalendarRequestedDateChange: (LocalDate?) -> Unit = {},
+    calendarNestedBackHandler: (() -> Boolean)? = null,
+    onCalendarNestedBackHandlerChange: ((() -> Boolean)?) -> Unit = {},
+    ledgerRequestedFocusDate: LocalDate? = null,
+    onLedgerRequestedFocusDateChange: (LocalDate?) -> Unit = {},
     appResumeNonce: Int = 0,
+    appForeground: Boolean = true,
+    clockChangeNonce: Int = 0,
 ) {
     val hoistedUnknownState =
         darkShellHoistedUnknownState(hoistedUnknownRequestsEncoded, hoistedUnknownRouteRequestsEncoded, hoistedBatchUnknownItemEncoded, hoistedBatchConfirmedAt)
@@ -243,15 +322,7 @@ internal fun DarkLedgerShellScaffold(
                 contentBottomClearance = contentBottomClearance,
             )
         val backdrop = rememberQuietGlassBackdrop()
-        val calendarFallbackMonth = remember { MonthlyBuckets.currentMonth(LedgerClock { Clock.System.now() }) }
-        val calendarState =
-            rememberCalendarScreenState(
-                calendarGateway = calendarGateway,
-                ledgerGenerationKey = ledgerGenerationKey,
-                ledgerActiveMonth = ledgerRequestedMonth,
-                fallbackMonth = calendarFallbackMonth,
-                dataVersion = dataVersion,
-            )
+        val calendarState = rememberDarkShellCalendarState(calendarGateway, ledgerGenerationKey, ledgerRequestedMonth, dataVersion)
 
         val topOverlay =
             DarkShellOverlayBackHandler(
@@ -269,6 +340,7 @@ internal fun DarkLedgerShellScaffold(
                 insightsBackHandler = insightsNestedBackHandler,
                 detailNestedBackHandler = detailNestedBackHandler,
                 ledgerBackHandler = ledgerNestedBackHandler,
+                calendarBackHandler = calendarNestedBackHandler,
                 shellBusyState = remaining6Wiring.effectiveShellBusyState,
                 routeReplacementDismissBlocked = remaining6Wiring.routeReplacementDismissBlocked,
                 detailSubmitting = detailSubmitting,
@@ -304,6 +376,7 @@ internal fun DarkLedgerShellScaffold(
         val openMine: () -> Unit = {
             if (!remaining6Wiring.effectiveShellBusyState.blocksMineEntry) {
                 val next = navigation.openMine()
+                onLedgerRequestedFocusDateChange(null)
                 onSelectedTabChange(next.selectedTab)
                 if (!showMine) onMineReadyChange(false)
                 onShowRecycleBinChange(false)
@@ -404,6 +477,8 @@ internal fun DarkLedgerShellScaffold(
                     budgetUnknownFreezeHolder = budgetUnknownFreezeHolder,
                     onBudgetSheetOpenChanged = { budgetSheetOpen = it },
                     ledgerRequestedMonth = ledgerRequestedMonth,
+                    ledgerRequestedFocusDate = ledgerRequestedFocusDate,
+                    onLedgerRequestedFocusDateChange = onLedgerRequestedFocusDateChange,
                     insightsRequestedMonth = insightsRequestedMonth,
                     backdrop = backdrop,
                     shellTiltModality = shellTiltModality,
@@ -417,14 +492,10 @@ internal fun DarkLedgerShellScaffold(
                     onBudgetBusyChanged = { busy -> onUpdateShellBusyState { it.copy(budgetSubmitting = busy) } },
                     onOpenTransaction = { transactionId -> onSelectedDetailIdChange(transactionId.value) },
                     onOpenLedgerMonth = { month ->
-                        if (!remaining6Wiring.effectiveShellBusyState.blocksDock) {
-                            val next = navigation.selectTab(DarkShellTab.LEDGER)
-                            onLedgerRequestedMonthChange(month)
-                            onSelectedTabChange(next.selectedTab)
-                            if (showMine && !next.showMine) onMineReadyChange(false)
-                            onInsightsNestedBackHandlerChange(null)
-                            onShowMineChange(next.showMine)
-                        }
+                        darkShellOpenLedgerMonth(month, navigation, remaining6Wiring, showMine, onLedgerRequestedMonthChange, onLedgerRequestedFocusDateChange, onSelectedTabChange, onMineReadyChange, onInsightsNestedBackHandlerChange, onShowMineChange)
+                    },
+                    onOpenLedgerDay = { date ->
+                        darkShellOpenLedgerDay(date, navigation, remaining6Wiring, showMine, onLedgerRequestedMonthChange, onLedgerRequestedFocusDateChange, onSelectedTabChange, onMineReadyChange, onInsightsNestedBackHandlerChange, onShowMineChange)
                     },
                     onSwipeVoid = swipeVoidHost::onSwipeVoid,
                     onOpenSearch = { onShowSearchChange(true) },
@@ -446,8 +517,13 @@ internal fun DarkLedgerShellScaffold(
                     onLedgerNestedBackHandlerChange = onLedgerNestedBackHandlerChange,
                     calendarRequestedDate = calendarRequestedDate,
                     onCalendarRequestedDateChange = onCalendarRequestedDateChange,
+                    calendarNestedBackHandler = calendarNestedBackHandler,
+                    onCalendarNestedBackHandlerChange = onCalendarNestedBackHandlerChange,
                     showEntrySheet = showEntrySheet,
                     appResumeNonce = appResumeNonce,
+                    appForeground = appForeground,
+                    clockChangeNonce = clockChangeNonce,
+                    ambientCovered = topOverlay != null || budgetSheetOpen,
                 )
             }
 
@@ -709,6 +785,7 @@ internal fun DarkLedgerShellMainContent(
     onBudgetBusyChanged: ((Boolean) -> Unit)? = null,
     onOpenTransaction: (TransactionId) -> Unit,
     onOpenLedgerMonth: (YearMonth) -> Unit = {},
+    onOpenLedgerDay: (LocalDate) -> Unit = {},
     onSwipeVoid: (TransactionId) -> Unit = {},
     onOpenSearch: () -> Unit,
     onOpenRecycleBin: (() -> Unit)?,
@@ -721,13 +798,21 @@ internal fun DarkLedgerShellMainContent(
     backdrop: MochiBackdrop? = null,
     calendarRequestedDate: LocalDate? = null,
     onCalendarRequestedDateChange: (LocalDate?) -> Unit = {},
+    calendarNestedBackHandler: (() -> Boolean)? = null,
+    onCalendarNestedBackHandlerChange: ((() -> Boolean)?) -> Unit = {},
+    ledgerRequestedFocusDate: LocalDate? = null,
+    onLedgerRequestedFocusDateChange: (LocalDate?) -> Unit = {},
     showEntrySheet: Boolean = false,
     appResumeNonce: Int = 0,
     shellTiltModality: CardTiltModality = CardTiltModality(),
+    appForeground: Boolean = true,
+    clockChangeNonce: Int = 0,
+    ambientCovered: Boolean = false,
 ) {
     val activeLedgerId = readGateway?.ledgerId?.value.orEmpty()
     var showCreateAccount by rememberSaveable { mutableStateOf(false) }
     var assetsCanCreate by rememberSaveable { mutableStateOf(false) }
+    var calendarOverlayOpen by remember { mutableStateOf(false) }
     val tabStateHolder = rememberSaveableStateHolder()
     val headerState = rememberSaveable(saver = QuietHeaderStateSaver) { QuietHeaderState() }
     val budgetSheetLauncher = remember { DarkBudgetSheetLauncher() }
@@ -816,9 +901,12 @@ internal fun DarkLedgerShellMainContent(
             assetsCanCreate = false
         }
     }
-    LaunchedEffect(selectedTab, calendarRequestedDate) {
+    LaunchedEffect(selectedTab, calendarRequestedDate, ledgerRequestedFocusDate) {
         if (selectedTab != DarkShellTab.CALENDAR && calendarRequestedDate != null) {
             onCalendarRequestedDateChange(null)
+        }
+        if (darkShellShouldClearLedgerFocusDate(selectedTab, ledgerRequestedFocusDate)) {
+            onLedgerRequestedFocusDateChange(null)
         }
     }
     val density = LocalDensity.current
@@ -860,6 +948,8 @@ internal fun DarkLedgerShellMainContent(
                                             ledgerGenerationKey = ledgerGenerationKey,
                                             requestedMonth = ledgerRequestedMonth,
                                             onRequestedMonthChange = onRequestedMonthChange,
+                                            requestedFocusDate = ledgerRequestedFocusDate,
+                                            onRequestedFocusDateConsumed = { onLedgerRequestedFocusDateChange(null) },
                                             onOpenTransaction = onOpenTransaction,
                                             onOpenRecycleBin = onOpenRecycleBin,
                                             onSwipeVoid = onSwipeVoid,
@@ -885,6 +975,14 @@ internal fun DarkLedgerShellMainContent(
                                             onRequestedDateConsumed = { onCalendarRequestedDateChange(null) },
                                             onOpenTransaction = onOpenTransaction,
                                             onOpenLedgerMonth = onOpenLedgerMonth,
+                                            onOpenLedgerDay = onOpenLedgerDay,
+                                            calendarGateway = calendarGateway,
+                                            onCalendarNestedBackHandlerChanged = onCalendarNestedBackHandlerChange,
+                                            ambientForeground = appForeground,
+                                            ambientCovered = ambientCovered,
+                                            appResumeNonce = appResumeNonce,
+                                            clockChangeNonce = clockChangeNonce,
+                                            onOverlayOpenChanged = { calendarOverlayOpen = it },
                                             onHeaderStateChange = { title, progress ->
                                                 headerState.update(DarkShellTab.CALENDAR, title, progress)
                                             },
@@ -936,7 +1034,7 @@ internal fun DarkLedgerShellMainContent(
                             .fillMaxSize()
                             .windowInsetsPadding(WindowInsets.statusBars),
                 ) {
-                    if (showMineAvatar) {
+                    if (darkShellForegroundHeaderVisible(showMineAvatar = showMineAvatar, calendarOverlayOpen = calendarOverlayOpen)) {
                         if (tabContent == null) {
                             val compactTitle = headerState.title(selectedTab)
                             QuietCompactHeaderTitle(

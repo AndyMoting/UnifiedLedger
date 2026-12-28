@@ -225,4 +225,75 @@ class DarkShellNestedBackTest {
             ),
         )
     }
+
+    @Test
+    fun calendarNestedBackHandlerRunsOnlyOnTheCalendarTabBelowShellOverlaysAndMine() {
+        val calendarBackHandler = { true }
+        val calendarNested =
+            assertIs<DarkShellAndroidBackAction.InvokeCalendarNested>(
+                darkShellAndroidBackAction(
+                    topOverlay = null,
+                    showMine = false,
+                    selectedTab = DarkShellTab.CALENDAR,
+                    accountNestedBackHandler = null,
+                    insightsNestedBackHandler = null,
+                    calendarNestedBackHandler = calendarBackHandler,
+                ),
+            )
+        assertSame(calendarBackHandler, calendarNested.handler)
+        assertEquals(true, calendarNested.handler())
+
+        // Modal shell overlays still dismiss before the calendar's annual matrix / appearance sheet.
+        assertEquals(
+            DarkShellOverlay.DETAIL,
+            assertIs<DarkShellAndroidBackAction.DismissOverlay>(
+                darkShellAndroidBackAction(
+                    topOverlay = DarkShellOverlay.DETAIL,
+                    showMine = false,
+                    selectedTab = DarkShellTab.CALENDAR,
+                    accountNestedBackHandler = null,
+                    insightsNestedBackHandler = null,
+                    calendarNestedBackHandler = calendarBackHandler,
+                ),
+            ).overlay,
+        )
+        assertEquals(
+            DarkShellAndroidBackAction.Unhandled,
+            darkShellAndroidBackAction(
+                topOverlay = null,
+                showMine = true,
+                selectedTab = DarkShellTab.CALENDAR,
+                accountNestedBackHandler = null,
+                insightsNestedBackHandler = null,
+                calendarNestedBackHandler = calendarBackHandler,
+            ),
+        )
+        // Other tabs never inherit the Calendar handler.
+        listOf(DarkShellTab.LEDGER, DarkShellTab.ASSETS, DarkShellTab.INSIGHTS).forEach { tab ->
+            assertEquals(
+                DarkShellAndroidBackAction.Unhandled,
+                darkShellAndroidBackAction(
+                    topOverlay = null,
+                    showMine = false,
+                    selectedTab = tab,
+                    accountNestedBackHandler = null,
+                    insightsNestedBackHandler = null,
+                    calendarNestedBackHandler = calendarBackHandler,
+                ),
+                "tab $tab must not inherit the Calendar nested handler",
+            )
+        }
+        // Without an open Calendar modal the tab/app fallback remains unchanged.
+        assertEquals(
+            DarkShellAndroidBackAction.Unhandled,
+            darkShellAndroidBackAction(
+                topOverlay = null,
+                showMine = false,
+                selectedTab = DarkShellTab.CALENDAR,
+                accountNestedBackHandler = null,
+                insightsNestedBackHandler = null,
+                calendarNestedBackHandler = null,
+            ),
+        )
+    }
 }

@@ -168,6 +168,8 @@ internal fun DarkAppearanceSection(
                     },
             )
         }
+        MochiHorizontalDivider(color = colors.line)
+        CalendarAmbientSettingsSection(preferences = preferences)
     }
 }
 

@@ -216,4 +216,36 @@ class AppearancePreferencesTest {
         assertTrue(CARD_FACE_LEGACY_KEY_PREFIX != CARD_FACE_SCOPED_KEY_PREFIX)
         assertFalse(first.startsWith(CARD_FACE_LEGACY_KEY_PREFIX))
     }
+
+    @Test
+    fun ambientModeDefaultsOffRoundTripsAndIsSnapshotObservable() {
+        val preferences = InMemoryAppearancePreferences()
+        assertEquals(AmbientMode.Off, preferences.ambientMode())
+        var ambientReads = 0
+        Snapshot.observe(readObserver = { ambientReads++ }) { preferences.ambientMode() }
+        for (mode in AmbientMode.entries) {
+            preferences.setAmbientMode(mode)
+            assertEquals(mode, preferences.ambientMode())
+        }
+        preferences.setAmbientMode(AmbientMode.Off)
+        assertEquals(AmbientMode.Off, preferences.ambientMode())
+        assertTrue(ambientReads > 0, "the ambient read did not reach the snapshot system")
+        // Ambient is isolated from the other appearance preferences and can be rebuilt from state.
+        val saved = InMemoryAppearancePreferences(appearance = AppearanceMode.Dark, amountMasked = true, ambientMode = AmbientMode.Rain)
+        val restored =
+            InMemoryAppearancePreferences(
+                appearance = saved.appearance(),
+                amountMasked = saved.amountMasked(),
+                reducedMotion = saved.reducedMotion(),
+                hapticFeedback = saved.hapticFeedback(),
+                soundFeedback = saved.soundFeedback(),
+                ambientMode = saved.ambientMode(),
+            )
+        assertEquals(AmbientMode.Rain, restored.ambientMode())
+        assertEquals(AppearanceMode.Dark, restored.appearance())
+        assertTrue(restored.amountMasked())
+        restored.setAmbientMode(AmbientMode.Night)
+        assertEquals(AppearanceMode.Dark, restored.appearance(), "ambient writes must not change appearance")
+        assertTrue(restored.amountMasked(), "ambient writes must not change the privacy mask")
+    }
 }

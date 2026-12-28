@@ -19,6 +19,7 @@ internal fun DarkShellOverlayBackHandler(
     insightsBackHandler: (() -> Boolean)?,
     detailNestedBackHandler: (() -> Boolean)? = null,
     ledgerBackHandler: (() -> Boolean)? = null,
+    calendarBackHandler: (() -> Boolean)? = null,
     shellBusyState: DarkShellBusyState,
     routeReplacementDismissBlocked: Boolean,
     detailSubmitting: Boolean,
@@ -58,6 +59,7 @@ internal fun DarkShellOverlayBackHandler(
             insightsNestedBackHandler = insightsBackHandler,
             detailNestedBackHandler = detailNestedBackHandler,
             ledgerNestedBackHandler = ledgerBackHandler,
+            calendarNestedBackHandler = calendarBackHandler,
         )
     backHandler(action != DarkShellAndroidBackAction.Unhandled) {
         when (action) {
@@ -78,6 +80,9 @@ internal fun DarkShellOverlayBackHandler(
                 if (!detailSubmitting && !action.handler()) onDismissDetail()
             }
             is DarkShellAndroidBackAction.InvokeLedgerNested -> {
+                action.handler()
+            }
+            is DarkShellAndroidBackAction.InvokeCalendarNested -> {
                 action.handler()
             }
             is DarkShellAndroidBackAction.DismissOverlay -> {

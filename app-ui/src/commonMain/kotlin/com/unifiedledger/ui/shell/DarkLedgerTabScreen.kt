@@ -92,6 +92,8 @@ fun DarkLedgerTabScreen(
     modifier: Modifier = Modifier,
     requestedMonth: YearMonth? = null,
     onRequestedMonthChange: (YearMonth) -> Unit = {},
+    requestedFocusDate: LocalDate? = null,
+    onRequestedFocusDateConsumed: () -> Unit = {},
     onOpenSearch: (() -> Unit)? = null,
     onOpenRecycleBin: (() -> Unit)? = null,
     onSwipeVoid: (TransactionId) -> Unit = {},
@@ -126,6 +128,12 @@ fun DarkLedgerTabScreen(
     val latestLedgerGenerationKey = rememberUpdatedState(ledgerGenerationKey)
     val latestLedgerId = rememberUpdatedState(ledgerId)
     val latestGateway = rememberUpdatedState(readGateway)
+    val latestRequestedFocusDate = rememberUpdatedState(requestedFocusDate)
+    val latestRequestedMonth = rememberUpdatedState(requestedMonth)
+    val latestOnRequestedFocusDateConsumed = rememberUpdatedState(onRequestedFocusDateConsumed)
+    val clearPendingFocusedDate: () -> Unit = {
+        if (latestRequestedFocusDate.value != null) latestOnRequestedFocusDateConsumed.value()
+    }
     LaunchedEffect(loading, loadError, monthData, onHeaderStateChange) {
         if (onHeaderStateChange != null && (loading || loadError != null || monthData == null)) {
             onHeaderStateChange("", 0f)
@@ -150,6 +158,9 @@ fun DarkLedgerTabScreen(
                     result = null,
                 )
             loadError = DARK_LEDGER_NOT_READY_MESSAGE
+            if (darkLedgerShouldClearFocusOnMonthFailure(latestRequestedFocusDate.value, latestRequestedMonth.value)) {
+                clearPendingFocusedDate()
+            }
             return@LaunchedEffect
         }
         val keepLoadedContent =
@@ -204,6 +215,9 @@ fun DarkLedgerTabScreen(
                 loadingMore = false
                 loadMoreError = null
                 loadError = outcome.message
+                if (darkLedgerShouldClearFocusOnMonthFailure(latestRequestedFocusDate.value, latestRequestedMonth.value)) {
+                    clearPendingFocusedDate()
+                }
                 return@LaunchedEffect
             }
             DarkLedgerMonthLandingOutcome.Land -> Unit
@@ -236,7 +250,24 @@ fun DarkLedgerTabScreen(
                 pendingTodayLocate = null
                 loadingMore = false
                 loadError = result.message
+                if (darkLedgerShouldClearFocusOnMonthFailure(latestRequestedFocusDate.value, latestRequestedMonth.value)) {
+                    clearPendingFocusedDate()
+                }
             }
+        }
+    }
+
+    // B10-T16: navigating from a Calendar active transfer-only day requests both the target month
+    // and a one-shot focused day. Switch the month first; LoadedContent consumes the focus only
+    // after the fresh target-month snapshot has landed.
+    LaunchedEffect(requestedFocusDate, requestedMonth) {
+        val targetDate = requestedFocusDate ?: return@LaunchedEffect
+        pendingTodayLocate = null
+        retainedTodayEmptyQuickEntry = null
+        when (val sync = darkLedgerFocusMonthSync(targetDate, requestedMonth)) {
+            DarkLedgerFocusMonthSync.None -> Unit
+            is DarkLedgerFocusMonthSync.RequestMonth -> onRequestedMonthChange(sync.month)
+            DarkLedgerFocusMonthSync.ClearStaleFocus -> latestOnRequestedFocusDateConsumed.value()
         }
     }
 
@@ -326,6 +357,7 @@ fun DarkLedgerTabScreen(
     val onTodayLocate: () -> Unit = {
         val current = monthData
         if (current != null) {
+            clearPendingFocusedDate()
             val intent = darkLedgerTodayLocateIntent(clockToday = readGateway?.currentReportingDate(), data = current)
             liveReportingToday = intent.targetDate
             todayLocateSequence += 1L
@@ -339,6 +371,7 @@ fun DarkLedgerTabScreen(
     val onManualMonthRequest: (YearMonth) -> Unit = { targetMonth ->
         pendingTodayLocate = null
         retainedTodayEmptyQuickEntry = null
+        clearPendingFocusedDate()
         onRequestedMonthChange(targetMonth)
     }
 
@@ -403,6 +436,8 @@ fun DarkLedgerTabScreen(
                         onOpenCalendarDate = onOpenCalendarDate,
                         onOpenQuickEntry = onOpenQuickEntry,
                         onFocusedDayBackHandlerChanged = onFocusedDayBackHandlerChanged,
+                        requestedFocusDate = requestedFocusDate,
+                        onRequestedFocusDateConsumed = onRequestedFocusDateConsumed,
                     )
                 }
             }
@@ -441,6 +476,8 @@ private fun DarkLedgerLoadedContent(
     onOpenCalendarDate: (LocalDate) -> Unit,
     onOpenQuickEntry: (() -> Unit)?,
     onFocusedDayBackHandlerChanged: ((() -> Boolean)?) -> Unit = {},
+    requestedFocusDate: LocalDate? = null,
+    onRequestedFocusDateConsumed: () -> Unit = {},
 ) {
     val colors = DarkLedgerTheme.colors
     val masked = LocalAmountMask.current
@@ -754,6 +791,27 @@ private fun DarkLedgerLoadedContent(
         val plan = darkLedgerTodayPlan(data = data, loadedItems = data.items, today = pending.targetDate)
         applyTodayPlan(plan, currentPrefixKeys)
         onTodayLocateHandled(pending.sequence)
+    }
+
+    val latestOnRequestedFocusDateConsumed = rememberUpdatedState(onRequestedFocusDateConsumed)
+    LaunchedEffect(
+        requestedFocusDate,
+        data.month,
+        snapshotFresh,
+        dataVersion,
+        ledgerGenerationKey,
+        data.dayGroups,
+    ) {
+        val targetDate = requestedFocusDate ?: return@LaunchedEffect
+        val targetMonth = YearMonth(targetDate.year, targetDate.month)
+        if (data.month != targetMonth) return@LaunchedEffect
+        if (!snapshotFresh) return@LaunchedEffect
+        focusedDayLoadMoreJob?.cancel()
+        focusedDayLoadMoreJob = null
+        todayEmptyDate = null
+        focusedDayPaging = focusedDayPaging.enter(targetDate)
+        focusedDayState = DarkFocusedDayState.Loading(targetDate)
+        latestOnRequestedFocusDateConsumed.value()
     }
 
     DarkTodayEmptyQuickEntryEffects(

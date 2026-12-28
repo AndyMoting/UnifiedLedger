@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.unifiedledger.ui.AmbientMode
 import com.unifiedledger.ui.AppearanceMode
 import com.unifiedledger.ui.AppearancePreferences
 import com.unifiedledger.ui.CARD_FACE_LEGACY_KEY_PREFIX
@@ -44,6 +45,9 @@ class AndroidAppearancePreferences(
     private var soundFeedbackValue: Boolean by mutableStateOf(store.getBoolean(KEY_SOUND_FEEDBACK, false))
     private var dashboardLayoutValue: String? by mutableStateOf(store.getString(KEY_DASHBOARD_LAYOUT, null))
     private var mountainAppearanceEncoded: String? by mutableStateOf(store.getString(KEY_LEDGER_MOUNTAIN, null))
+    private var ambientModeValue: AmbientMode by mutableStateOf(
+        AmbientMode.fromStored(runCatching { store.getString(KEY_AMBIENT_MODE, null) }.getOrNull()),
+    )
     private val cardFaces =
         mutableStateMapOf<String, String>().apply {
             store.all.forEach { (key, value) ->
@@ -123,6 +127,13 @@ class AndroidAppearancePreferences(
         if (encoded == null) edit.remove(KEY_LEDGER_MOUNTAIN).apply() else edit.putString(KEY_LEDGER_MOUNTAIN, encoded).apply()
     }
 
+    override fun ambientMode(): AmbientMode = ambientModeValue
+
+    override fun setAmbientMode(mode: AmbientMode) {
+        ambientModeValue = mode
+        store.edit().putString(KEY_AMBIENT_MODE, mode.storedToken).apply()
+    }
+
     override fun accountCardFace(accountId: String): String? = cardFaces[accountId]
 
     override fun setAccountCardFace(
@@ -191,6 +202,7 @@ class AndroidAppearancePreferences(
         const val KEY_SOUND_FEEDBACK: String = "appearance.soundFeedback"
         const val KEY_DASHBOARD_LAYOUT: String = "insights.dashboardLayout"
         const val KEY_LEDGER_MOUNTAIN: String = "appearance.ledgerMountain"
+        const val KEY_AMBIENT_MODE: String = "calendar.offlineAmbientMode"
         const val CARD_FACE_KEY_PREFIX: String = "account_card_face_"
     }
 }

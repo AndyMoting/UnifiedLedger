@@ -151,6 +151,15 @@ interface AppearancePreferences {
     fun ledgerMountainAppearance(): String? = null
 
     fun setLedgerMountainAppearance(encoded: String?) {}
+
+    /**
+     * B10-T15 (B10-15-01): the Calendar offline atmosphere preference. It is stored under an
+     * isolated appearance key and fails closed to [AmbientMode.Off] on null/unknown/corrupt
+     * values. Default methods keep existing platform wiring and test fakes source-compatible.
+     */
+    fun ambientMode(): AmbientMode = AmbientMode.Off
+
+    fun setAmbientMode(mode: AmbientMode) {}
 }
 
 /** Result of a card-face preference write after authoritative read-back verification. */
@@ -219,6 +228,7 @@ class InMemoryAppearancePreferences(
     hapticFeedback: Boolean = true,
     soundFeedback: Boolean = false,
     dashboardLayout: String? = null,
+    ambientMode: AmbientMode = AmbientMode.Off,
 ) : AppearancePreferences {
     // Snapshot state, not plain fields (D-374 决定 11): a settings surface reads these through the port
     // inside composition, so a setter must invalidate the reader.
@@ -232,6 +242,7 @@ class InMemoryAppearancePreferences(
     private val cardFaces = mutableStateMapOf<String, String>()
     private var mountainAppearanceEncoded: String? by mutableStateOf(null)
     private val scopedCardFaces = mutableStateMapOf<String, String>()
+    private var ambientModeValue: AmbientMode by mutableStateOf(ambientMode)
 
     override fun appearance(): AppearanceMode = appearanceMode
 
@@ -279,6 +290,12 @@ class InMemoryAppearancePreferences(
 
     override fun setLedgerMountainAppearance(encoded: String?) {
         mountainAppearanceEncoded = encoded
+    }
+
+    override fun ambientMode(): AmbientMode = ambientModeValue
+
+    override fun setAmbientMode(mode: AmbientMode) {
+        ambientModeValue = mode
     }
 
     override fun accountCardFace(accountId: String): String? = cardFaces[accountId]

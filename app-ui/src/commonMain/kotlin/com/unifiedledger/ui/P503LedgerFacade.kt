@@ -69,6 +69,7 @@ import com.unifiedledger.application.QueryTagMerchantFilterPage
 import com.unifiedledger.application.QueryTransactionDetail
 import com.unifiedledger.application.QueryTransactionVersionHistory
 import com.unifiedledger.application.QueryWidgetMonthlySnapshot
+import com.unifiedledger.application.QueryYearActiveDays
 import com.unifiedledger.application.ReplaceConfirmedImportRoute
 import com.unifiedledger.application.ReplaceImportCandidateRoute
 import com.unifiedledger.application.ResolveImportRouteReplacementCommitStatus
@@ -483,6 +484,14 @@ class P503LedgerFacade(
      */
     val queryLedgerFlowPage: QueryLedgerFlowPage?
         get() = session?.queryLedgerFlowPage ?: fallbackQueryLedgerFlowPage
+
+    /**
+     * B10-T16 (B10-16-02): the bounded annual active-day presence query. Session-only, like the
+     * P8-06 reads: a legacy facade without a session exposes no year read (typing Unavailable
+     * instead of pretending an empty year).
+     */
+    val queryYearActiveDays: QueryYearActiveDays?
+        get() = session?.queryYearActiveDays
 
     /** P7-03.B/C: the unified monthly projection; follows [refreshCatalog] when a session is injected. */
     val queryMonthlyActivity: QueryMonthlyActivity?

@@ -5,6 +5,8 @@ import com.unifiedledger.application.P806SnapshotFailure
 import com.unifiedledger.application.P806SnapshotResult
 import com.unifiedledger.application.P806TransactionCursor
 import com.unifiedledger.application.P806Window
+import com.unifiedledger.application.YearPresence
+import com.unifiedledger.application.YearPresenceResult
 import com.unifiedledger.domain.LedgerId
 import com.unifiedledger.ui.Generation
 import com.unifiedledger.ui.LeaseOutcome
@@ -71,6 +73,12 @@ interface CalendarReadGateway {
         window: P806Window,
         cursor: P806TransactionCursor? = null,
     ): CalendarReadResult<CalendarDayData> = CalendarReadResult.Failed(CalendarReadFailure.UNAVAILABLE)
+
+    /**
+     * B10-T16 (B10-16-03): one bounded year-presence read. A read failure is a typed
+     * [CalendarReadResult.Failed], NEVER an empty [YearPresence].
+     */
+    suspend fun loadYearPresence(year: Int): CalendarReadResult<YearPresence> = CalendarReadResult.Failed(CalendarReadFailure.UNAVAILABLE)
 }
 
 /** The generation/catalog capture returned while the report lease is held. */
@@ -159,6 +167,33 @@ class LedgerLeaseCalendarGateway(
                 withContext(Dispatchers.IO) {
                     leaseScope.leasedReportRead { facade, generation ->
                         readDayInLease(facade, generation, window, cursor)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                return CalendarReadResult.Failed(CalendarReadFailure.READ_FAILED)
+            }
+        return landCalendarReadOutcome(
+            outcome = outcome,
+            isCurrentGeneration = { generation -> leaseScope.isCurrentGeneration(generation) },
+            currentCatalogVersion = leaseScope.currentCatalogVersion,
+            unavailable = { CalendarReadResult.Failed(CalendarReadFailure.UNAVAILABLE) },
+        )
+    }
+
+    /**
+     * B10-T16: the bounded year active-day read follows the same acquire-first lease, generation
+     * and catalog-version landing rules as the month/day reads. Exactly one application query (and
+     * one bounded SQL range read) runs per requested year — never a per-day fanout.
+     */
+    override suspend fun loadYearPresence(year: Int): CalendarReadResult<YearPresence> {
+        if (!available) return CalendarReadResult.Failed(CalendarReadFailure.UNAVAILABLE)
+        val outcome =
+            try {
+                withContext(Dispatchers.IO) {
+                    leaseScope.leasedReportRead { facade, generation ->
+                        readYearPresenceInLease(facade, generation, year)
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -282,6 +317,51 @@ class LedgerLeaseCalendarGateway(
                         }
                         is P806SnapshotResult.Failed ->
                             CalendarReadResult.Failed(calendarFailureFor(snapshot.failure))
+                    }
+            }
+        return CalendarReadCapture(
+            generation = generation,
+            catalogVersion = catalogVersion,
+            result = landed,
+        )
+    }
+
+    private fun readYearPresenceInLease(
+        facade: P503LedgerFacade,
+        generation: Generation,
+        year: Int,
+    ): CalendarReadCapture<YearPresence> {
+        val query =
+            facade.queryYearActiveDays
+                ?: return CalendarReadCapture(
+                    generation = generation,
+                    catalogVersion = facade.currentCatalogVersion,
+                    result = CalendarReadResult.Failed(CalendarReadFailure.UNAVAILABLE),
+                )
+        val catalogVersion = facade.currentCatalogVersion
+        val result = query.query(year)
+        val landed =
+            when {
+                !leaseScope.isCurrentGeneration(generation) ->
+                    CalendarReadResult.Failed(CalendarReadFailure.GENERATION_CHANGED)
+                facade.currentCatalogVersion != catalogVersion ->
+                    CalendarReadResult.Failed(CalendarReadFailure.CATALOG_UPDATED)
+                else ->
+                    when (result) {
+                        is YearPresenceResult.Success -> {
+                            val presence = result.presence
+                            if (
+                                presence.year == year &&
+                                presence.dates.size <= com.unifiedledger.application.P806_MAX_YEAR_DAYS &&
+                                presence.dates.all { date -> date.year == year }
+                            ) {
+                                CalendarReadResult.Ready(presence)
+                            } else {
+                                CalendarReadResult.Failed(CalendarReadFailure.INVALID_PAYLOAD)
+                            }
+                        }
+                        YearPresenceResult.Unavailable ->
+                            CalendarReadResult.Failed(CalendarReadFailure.READ_FAILED)
                     }
             }
         return CalendarReadCapture(

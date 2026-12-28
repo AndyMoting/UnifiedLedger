@@ -289,6 +289,36 @@ class SqlDelightLedgerCurrentStateReadAdapter(
             ).executeAsOne()
             .toInt()
 
+    /**
+     * B10-T16 (B10-16-02): one bounded year-window read of effective, current-version numeric
+     * statistics instants. Same fail-loud projection probe and effective/current-version
+     * predicate as [loadLedgerFlowPageInWindow]; the SQL range rides
+     * transaction_version_statistics_at_range_idx. Callers bucket the instants by application
+     * Asia/Shanghai day windows — the raw statistics_at text is never inspected here.
+     */
+    override fun loadEffectiveStatisticsNanosInWindow(
+        ledgerId: LedgerId,
+        startEpochNanosInclusive: Long,
+        endExclusiveEpochNanos: Long,
+    ): List<Long> {
+        val missingProjection =
+            database.ledgerQueries.statisticsAtProjectionMissingForLedger(ledgerId.value).executeAsOne()
+        check(missingProjection == 0L) {
+            "statisticsAtProjectionMissing: $missingProjection transaction_version row(s) without the numeric projection"
+        }
+        return database.ledgerQueries
+            .effectiveStatisticsNanosInWindow(
+                ledger_id = ledgerId.value,
+                start_epoch_nanos = startEpochNanosInclusive,
+                end_exclusive_epoch_nanos = endExclusiveEpochNanos,
+            ).executeAsList()
+            .map { row ->
+                checkNotNull(row.statistics_at_epoch_nanos) {
+                    "year-presence row without the numeric projection"
+                }
+            }
+    }
+
     override fun findManualExpenseByRequest(
         ledgerId: LedgerId,
         requestId: RequestId,
