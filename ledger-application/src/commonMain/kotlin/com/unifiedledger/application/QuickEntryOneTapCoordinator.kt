@@ -165,12 +165,15 @@ class QuickEntryOneTapCoordinator(
         val currency = intentCurrency(intent.ledgerId, intent.accountId, intent.currencyCode, catalog)
         val receipt =
             if (currency == null) {
-                val raw = rawReceiptTransactionId(intent)
-                when {
-                    raw != null -> ReceiptCheck.Committed(raw)
-                    intent.state == QuickEntryOneTapIntentState.FAILED_DEFINITE ->
-                        return QuickEntryOneTapRecheckOutcome.FailedDefinite(intent)
-                    else -> return QuickEntryOneTapRecheckOutcome.Unavailable(intent)
+                when (val probe = probeReceipt(intent)) {
+                    is ReceiptCheck.Committed -> probe
+                    ReceiptCheck.SnapshotConflict -> ReceiptCheck.SnapshotConflict
+                    ReceiptCheck.Absent, ReceiptCheck.Unavailable ->
+                        if (intent.state == QuickEntryOneTapIntentState.FAILED_DEFINITE) {
+                            return QuickEntryOneTapRecheckOutcome.FailedDefinite(intent)
+                        } else {
+                            return QuickEntryOneTapRecheckOutcome.Unavailable(intent)
+                        }
                 }
             } else {
                 checkReceipt(intent, currency)
@@ -243,6 +246,8 @@ class QuickEntryOneTapCoordinator(
                         when (val checked = recheckPersisted(persisted, catalog)) {
                             is QuickEntryOneTapRecheckOutcome.Committed ->
                                 QuickEntryOneTapOutcome.Committed(checked.intent)
+                            is QuickEntryOneTapRecheckOutcome.SnapshotConflict ->
+                                QuickEntryOneTapOutcome.Failed("记录与冻结内容不一致，请核对账户明细")
                             else -> QuickEntryOneTapOutcome.UnknownCommit(persisted)
                         }
                     QuickEntryOneTapIntentState.PENDING_DISPATCH ->
@@ -301,9 +306,10 @@ class QuickEntryOneTapCoordinator(
     }
 
     /**
-     * Explicit user abandonment of a pending/unknown intent. A real receipt always wins and is
-     * settled as COMMITTED first; otherwise the row becomes the terminal FAILED_DEFINITE state so
-     * the template is unblocked.
+     * Explicit user abandonment of a pending/unknown intent. A snapshot-equivalent real receipt
+     * always wins and is settled as COMMITTED first; a conflicting receipt for the same request
+     * id never settles COMMITTED and the row becomes terminal FAILED_DEFINITE; otherwise the row
+     * becomes terminal FAILED_DEFINITE so the template is unblocked.
      */
     fun abandonIntent(
         ledgerId: LedgerId,
@@ -328,9 +334,41 @@ class QuickEntryOneTapCoordinator(
                 if (persisted.state == QuickEntryOneTapIntentState.COMMITTED) {
                     return@runOneTapTransaction QuickEntryOneTapOutcome.Committed(persisted)
                 }
-                val receipt = rawReceiptTransactionId(persisted)
-                if (receipt != null) {
-                    return@runOneTapTransaction settleCommitted(persisted, receipt)
+                when (val receipt = probeReceipt(persisted)) {
+                    is ReceiptCheck.Committed ->
+                        return@runOneTapTransaction settleCommitted(persisted, receipt.transactionId)
+                    ReceiptCheck.SnapshotConflict -> {
+                        if (persisted.state == QuickEntryOneTapIntentState.FAILED_DEFINITE) {
+                            return@runOneTapTransaction QuickEntryOneTapOutcome.FailedDefinite(persisted)
+                        }
+                        val conflictUpdated =
+                            updateStateGuarded(
+                                intent = persisted,
+                                expectedState = persisted.state,
+                                state = QuickEntryOneTapIntentState.FAILED_DEFINITE,
+                                resultingTransactionId = null,
+                            )
+                        return@runOneTapTransaction when (conflictUpdated?.state) {
+                            QuickEntryOneTapIntentState.FAILED_DEFINITE ->
+                                QuickEntryOneTapOutcome.FailedDefinite(conflictUpdated)
+                            QuickEntryOneTapIntentState.COMMITTED ->
+                                QuickEntryOneTapOutcome.Committed(conflictUpdated)
+                            else -> {
+                                val current = conflictUpdated ?: persisted
+                                when (val late = probeReceipt(current)) {
+                                    is ReceiptCheck.Committed ->
+                                        settleCommitted(current, late.transactionId)
+                                    ReceiptCheck.SnapshotConflict ->
+                                        QuickEntryOneTapOutcome.Failed("记录与冻结内容不一致，请核对账户明细")
+                                    ReceiptCheck.Absent, ReceiptCheck.Unavailable ->
+                                        QuickEntryOneTapOutcome.UnknownCommit(
+                                            current.copy(state = QuickEntryOneTapIntentState.UNKNOWN_COMMIT),
+                                        )
+                                }
+                            }
+                        }
+                    }
+                    ReceiptCheck.Absent, ReceiptCheck.Unavailable -> Unit
                 }
                 if (persisted.state == QuickEntryOneTapIntentState.FAILED_DEFINITE) {
                     return@runOneTapTransaction QuickEntryOneTapOutcome.Abandoned(persisted)
@@ -349,11 +387,12 @@ class QuickEntryOneTapCoordinator(
                         QuickEntryOneTapOutcome.Committed(updated)
                     else -> {
                         val current = updated ?: persisted.copy(state = QuickEntryOneTapIntentState.UNKNOWN_COMMIT)
-                        val lateReceipt = rawReceiptTransactionId(current)
-                        if (lateReceipt != null) {
-                            settleCommitted(current, lateReceipt)
-                        } else {
-                            QuickEntryOneTapOutcome.UnknownCommit(current)
+                        when (val late = probeReceipt(current)) {
+                            is ReceiptCheck.Committed -> settleCommitted(current, late.transactionId)
+                            ReceiptCheck.SnapshotConflict ->
+                                QuickEntryOneTapOutcome.Failed("记录与冻结内容不一致，请核对账户明细")
+                            ReceiptCheck.Absent, ReceiptCheck.Unavailable ->
+                                QuickEntryOneTapOutcome.UnknownCommit(current)
                         }
                     }
                 }
@@ -426,8 +465,12 @@ class QuickEntryOneTapCoordinator(
         }
         val currency = intentCurrency(persisted.ledgerId, persisted.accountId, persisted.currencyCode, catalog)
         if (currency == null) {
-            val rawReceipt = rawReceiptTransactionId(persisted)
-            if (rawReceipt != null) return settleCommitted(persisted, rawReceipt)
+            when (val probe = probeReceipt(persisted)) {
+                is ReceiptCheck.Committed -> return settleCommitted(persisted, probe.transactionId)
+                ReceiptCheck.SnapshotConflict ->
+                    return QuickEntryOneTapOutcome.Failed("记录与冻结内容不一致，请核对账户明细")
+                ReceiptCheck.Absent, ReceiptCheck.Unavailable -> Unit
+            }
             return if (mode == DispatchMode.AUTO) {
                 markFailedDefinite(
                     intent = persisted,
@@ -495,7 +538,7 @@ class QuickEntryOneTapCoordinator(
             // keep it together with the UNKNOWN outcome. Otherwise rethrow so the enclosing
             // transaction rolls back the claim and every partial accounting write; the caller
             // then records UNKNOWN_COMMIT in a fresh transaction.
-            if (rawReceiptTransactionId(persisted) != null) {
+            if (probeReceipt(persisted) is ReceiptCheck.Committed) {
                 settleUnknownInsideTransaction(persisted)
             } else {
                 throw failure
@@ -642,8 +685,12 @@ class QuickEntryOneTapCoordinator(
                 ReceiptCheck.SnapshotConflict ->
                     return QuickEntryOneTapOutcome.Failed("记录与冻结内容不一致，请核对账户明细")
                 ReceiptCheck.Unavailable -> {
-                    val raw = rawReceiptTransactionId(intent)
-                    if (raw != null) return settleCommitted(intent, raw)
+                    when (val probe = probeReceipt(intent)) {
+                        is ReceiptCheck.Committed -> return settleCommitted(intent, probe.transactionId)
+                        ReceiptCheck.SnapshotConflict ->
+                            return QuickEntryOneTapOutcome.Failed("记录与冻结内容不一致，请核对账户明细")
+                        ReceiptCheck.Absent, ReceiptCheck.Unavailable -> Unit
+                    }
                     return QuickEntryOneTapOutcome.UnknownCommit(intent.copy(state = QuickEntryOneTapIntentState.UNKNOWN_COMMIT))
                 }
                 ReceiptCheck.Absent -> Unit
@@ -655,11 +702,12 @@ class QuickEntryOneTapCoordinator(
             QuickEntryOneTapIntentState.FAILED_DEFINITE -> outcome
             else -> {
                 val current = updated ?: intent.copy(state = QuickEntryOneTapIntentState.UNKNOWN_COMMIT)
-                val lateReceipt = rawReceiptTransactionId(current)
-                if (lateReceipt != null) {
-                    settleCommitted(current, lateReceipt)
-                } else {
-                    QuickEntryOneTapOutcome.UnknownCommit(current)
+                when (val late = probeReceipt(current)) {
+                    is ReceiptCheck.Committed -> settleCommitted(current, late.transactionId)
+                    ReceiptCheck.SnapshotConflict ->
+                        QuickEntryOneTapOutcome.Failed("记录与冻结内容不一致，请核对账户明细")
+                    ReceiptCheck.Absent, ReceiptCheck.Unavailable ->
+                        QuickEntryOneTapOutcome.UnknownCommit(current)
                 }
             }
         }
@@ -852,11 +900,15 @@ class QuickEntryOneTapCoordinator(
             else -> ReceiptCheck.Unavailable
         }
 
-    private fun rawReceiptTransactionId(intent: QuickEntryOneTapIntent): TransactionId? =
+    private fun probeReceipt(intent: QuickEntryOneTapIntent): ReceiptCheck =
         try {
-            templates.findOneTapIntentReceiptTransactionId(intent.ledgerId, intent.requestId, intent.entryKind)
+            when (val lookup = templates.findOneTapIntentReceiptLookup(intent.ledgerId, intent.requestId, intent.entryKind)) {
+                is QuickEntryOneTapReceiptLookup.Matching -> ReceiptCheck.Committed(lookup.transactionId)
+                QuickEntryOneTapReceiptLookup.Conflict -> ReceiptCheck.SnapshotConflict
+                QuickEntryOneTapReceiptLookup.Absent -> ReceiptCheck.Absent
+            }
         } catch (failure: Exception) {
-            null
+            ReceiptCheck.Unavailable
         }
 
     private fun oneTapTemplateRevocationIssues(

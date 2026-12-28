@@ -162,7 +162,10 @@ internal fun DarkQuickEntryTemplatesStrip(
                 scope = state.actionScope,
                 onDismiss = { recoveryPrompt = null },
                 onCommitted = { state.onCommitted() },
-                onOpenPrefill = { prefill -> state.onOpenPrefill(prefill) },
+                onOpenPrefill = { prefill ->
+                    recoveryPrompt = null
+                    state.onOpenPrefill(prefill)
+                },
             )
         }
     }

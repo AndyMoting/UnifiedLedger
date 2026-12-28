@@ -172,15 +172,43 @@ interface QuickEntryTemplatePort {
         )
 
     /**
+     * Snapshot-aware receipt probe for a persisted one-tap intent. [ledgerId], [requestId] and
+     * [entryKind] only locate candidate receipts; a receipt is reported as
+     * [QuickEntryOneTapReceiptLookup.Matching] only when its manual request row matches every
+     * frozen snapshot field of the persisted intent (amount, currency, account, category,
+     * occurred_at, note and the empty annotation set). A receipt with the same request identity
+     * but any different snapshot field is [QuickEntryOneTapReceiptLookup.Conflict] and must never
+     * settle the intent as COMMITTED.
+     */
+    fun findOneTapIntentReceiptLookup(
+        ledgerId: LedgerId,
+        requestId: RequestId,
+        entryKind: QuickEntryKind,
+    ): QuickEntryOneTapReceiptLookup =
+        findOneTapIntentReceiptTransactionId(ledgerId, requestId, entryKind)
+            ?.let { QuickEntryOneTapReceiptLookup.Matching(it) }
+            ?: QuickEntryOneTapReceiptLookup.Absent
+
+    /**
      * Looks up the real committed accounting receipt transaction id for a one-tap request id.
-     * Used only as a vocabulary-independent receipt existence check (for example when the
-     * catalog no longer resolves the frozen snapshot).
+     * Implementations should return a transaction id only for a snapshot-equivalent receipt;
+     * [findOneTapIntentReceiptLookup] additionally distinguishes a conflicting receipt.
      */
     fun findOneTapIntentReceiptTransactionId(
         ledgerId: LedgerId,
         requestId: RequestId,
         entryKind: QuickEntryKind,
     ): TransactionId? = null
+}
+
+sealed interface QuickEntryOneTapReceiptLookup {
+    data class Matching(
+        val transactionId: TransactionId,
+    ) : QuickEntryOneTapReceiptLookup
+
+    data object Conflict : QuickEntryOneTapReceiptLookup
+
+    data object Absent : QuickEntryOneTapReceiptLookup
 }
 
 sealed interface QuickEntryOneTapOutcome {

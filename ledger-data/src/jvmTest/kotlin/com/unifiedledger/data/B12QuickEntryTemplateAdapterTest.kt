@@ -15,12 +15,14 @@ import com.unifiedledger.application.ConfirmedManualIncomeCommit
 import com.unifiedledger.application.ConfirmedManualIncomeCommitIds
 import com.unifiedledger.application.ConfirmedManualIncomeCommitPort
 import com.unifiedledger.application.ConfirmedManualIncomeIdSource
+import com.unifiedledger.application.ConfirmedManualIncomeResult
 import com.unifiedledger.application.DEFAULT_EXPENSE_LEAF_ID
 import com.unifiedledger.application.DEFAULT_MANAGEABLE_ACCOUNT_ID
 import com.unifiedledger.application.ExecuteConfirmedManualExpense
 import com.unifiedledger.application.ExecuteConfirmedManualIncome
 import com.unifiedledger.application.ExplicitManualSave
 import com.unifiedledger.application.ExplicitlyConfirmedManualExpense
+import com.unifiedledger.application.ExplicitlyConfirmedManualIncome
 import com.unifiedledger.application.LedgerClock
 import com.unifiedledger.application.LedgerCurrentStateReadPort
 import com.unifiedledger.application.ManualExpenseCommitRecord
@@ -2285,6 +2287,199 @@ class B12QuickEntryTemplateAdapterTest {
         }
     }
 
+    @Test
+    fun conflictingReceiptWithSameRequestIdentityNeverSettlesIntentCommitted() {
+        for (income in listOf(false, true)) {
+            for (mode in 0..2) {
+                withAdapter(seed = if (income) incomeCatalogSeed() else defaultCatalogSeed()) { database, driver, adapter ->
+                    val stamp = Instant.parse("2026-03-07T02:00:00Z")
+                    val template =
+                        assertIs<QuickEntryTemplateSaveResult.Saved>(
+                            adapter.createTemplate(
+                                ledgerId,
+                                if (income) incomeOneTapDraft() else oneTapDraft(),
+                                "tpl-conflict",
+                                stamp,
+                            ),
+                        ).template
+                    val baseIntent =
+                        if (income) {
+                            validIntent(
+                                intentId = "intent-conflict",
+                                requestId = "request-conflict",
+                                templateId = "tpl-conflict",
+                            ).copy(
+                                entryKind = QuickEntryKind.INCOME,
+                                categoryId = CategoryId(incomeCategoryId),
+                                amountMinor = 88_000L,
+                                note = "三月工资",
+                            )
+                        } else {
+                            validIntent(
+                                intentId = "intent-conflict",
+                                requestId = "request-conflict",
+                                templateId = "tpl-conflict",
+                            )
+                        }
+                    val pending =
+                        assertIs<QuickEntryOneTapReserveResult.Reserved>(
+                            adapter.reserveOneTapIntent(baseIntent, template.revision),
+                        ).intent
+                    val catalog = assertNotNull(SqlDelightCatalogStore(database, driver).load(ledgerId)).catalog
+                    val currency = catalogCurrency(catalog, pending.accountId)
+                    val conflictingAmount = if (income) Money.ofMinor(99_999L, currency) else Money.ofMinor(9_999L, currency)
+                    val paymentTable = if (income) "income" else "expense"
+                    val conflictTransactionId =
+                        if (income) {
+                            val result =
+                                assertIs<ConfirmedManualIncomeResult.Created>(
+                                    realIncomeExecute(database, driver, catalog, "conflict")
+                                        .execute(incomeRequestFor(pending, catalog).copy(amount = conflictingAmount)),
+                                )
+                            result.receipt.transactionId.value
+                        } else {
+                            val result =
+                                assertIs<ConfirmedManualExpenseResult.Created>(
+                                    realExpenseExecute(database, driver, catalog, "conflict")
+                                        .execute(expenseRequestFor(pending, catalog).copy(amount = conflictingAmount)),
+                                )
+                            result.receipt.transactionId.value
+                        }
+                    assertEquals(
+                        1L,
+                        queryCount(
+                            driver,
+                            "SELECT count(*) FROM manual_${paymentTable}_request WHERE ledger_id = '${ledgerId.value}' AND request_id = 'request-conflict' AND amount_minor = ${conflictingAmount.minorUnits}",
+                        ),
+                    )
+                    assertEquals(
+                        1L,
+                        queryCount(
+                            driver,
+                            "SELECT count(*) FROM confirmed_${paymentTable}_receipt WHERE ledger_id = '${ledgerId.value}' AND request_id = 'request-conflict' AND transaction_id = '$conflictTransactionId'",
+                        ),
+                    )
+                    var commitCalls = 0
+                    val coordinator =
+                        QuickEntryOneTapCoordinator(
+                            templates = adapter,
+                            confirmedExpense = forbidExpense { commitCalls += 1 },
+                            confirmedIncome = forbidIncome { commitCalls += 1 },
+                            resolveExpense = ResolveManualExpenseCommitStatus(SqlDelightLedgerCurrentStateReadAdapter(database)),
+                            resolveIncome = ResolveManualIncomeCommitStatus(SqlDelightLedgerCurrentStateReadAdapter(database)),
+                            clock = LedgerClock { Instant.parse("2026-03-07T04:00:00Z") },
+                            nextIntentId = { error("conflict recovery must not mint intent ids") },
+                            nextRequestId = { error("conflict recovery must not mint request ids") },
+                        )
+                    when (mode) {
+                        0 -> {
+                            val blockedCommit =
+                                assertNotNull(
+                                    adapter.updateOneTapIntentStateGuarded(
+                                        ledgerId = ledgerId,
+                                        expected = pending,
+                                        expectedState = QuickEntryOneTapIntentState.PENDING_DISPATCH,
+                                        state = QuickEntryOneTapIntentState.COMMITTED,
+                                        resultingTransactionId = TransactionId(conflictTransactionId),
+                                        updatedAt = stamp,
+                                    ),
+                                )
+                            assertEquals(QuickEntryOneTapIntentState.PENDING_DISPATCH, blockedCommit.state)
+                            assertNull(blockedCommit.resultingTransactionId)
+                            val abandoned = coordinator.abandonIntent(ledgerId, pending)
+                            assertFalse(abandoned is QuickEntryOneTapOutcome.Committed)
+                            val terminal = assertIs<QuickEntryOneTapOutcome.FailedDefinite>(abandoned)
+                            assertEquals(QuickEntryOneTapIntentState.FAILED_DEFINITE, terminal.intent.state)
+                            assertNull(terminal.intent.resultingTransactionId)
+                            val persisted = assertNotNull(adapter.findOneTapIntent(ledgerId, pending.intentId))
+                            assertEquals(QuickEntryOneTapIntentState.FAILED_DEFINITE, persisted.state)
+                            assertNull(persisted.resultingTransactionId)
+                        }
+                        1 -> {
+                            val checked = coordinator.recheck(ledgerId, pending, catalog)
+                            assertFalse(checked is QuickEntryOneTapRecheckOutcome.Committed)
+                            val conflict = assertIs<QuickEntryOneTapRecheckOutcome.SnapshotConflict>(checked)
+                            assertEquals(pending, conflict.intent)
+                            val recovered = coordinator.recoverPending(ledgerId, pending, catalog)
+                            assertFalse(recovered is QuickEntryOneTapOutcome.Committed)
+                            assertIs<QuickEntryOneTapOutcome.Failed>(recovered)
+                            val persisted = assertNotNull(adapter.findOneTapIntent(ledgerId, pending.intentId))
+                            assertEquals(QuickEntryOneTapIntentState.PENDING_DISPATCH, persisted.state)
+                            assertNull(persisted.resultingTransactionId)
+                        }
+                        else -> {
+                            val recovered = coordinator.recoverPending(ledgerId, pending, emptyCatalog())
+                            assertFalse(recovered is QuickEntryOneTapOutcome.Committed)
+                            assertIs<QuickEntryOneTapOutcome.Failed>(recovered)
+                            val checked = coordinator.recheck(ledgerId, pending, emptyCatalog())
+                            assertFalse(checked is QuickEntryOneTapRecheckOutcome.Committed)
+                            assertIs<QuickEntryOneTapRecheckOutcome.SnapshotConflict>(checked)
+                            val persisted = assertNotNull(adapter.findOneTapIntent(ledgerId, pending.intentId))
+                            assertEquals(QuickEntryOneTapIntentState.PENDING_DISPATCH, persisted.state)
+                            assertNull(persisted.resultingTransactionId)
+
+                            driver.execute(
+                                null,
+                                "UPDATE quick_entry_one_tap_intent SET state = 'FAILED_DEFINITE', resulting_transaction_id = NULL WHERE ledger_id = '${ledgerId.value}' AND intent_id = 'intent-conflict'",
+                                0,
+                            )
+                            val legacy = assertNotNull(adapter.findOneTapIntent(ledgerId, pending.intentId))
+                            assertEquals(QuickEntryOneTapIntentState.FAILED_DEFINITE, legacy.state)
+                            val repaired = coordinator.recheck(ledgerId, legacy, emptyCatalog())
+                            assertFalse(repaired is QuickEntryOneTapRecheckOutcome.Committed)
+                            assertIs<QuickEntryOneTapRecheckOutcome.FailedDefinite>(repaired)
+                            val stillLegacy = assertNotNull(adapter.findOneTapIntent(ledgerId, pending.intentId))
+                            assertEquals(QuickEntryOneTapIntentState.FAILED_DEFINITE, stillLegacy.state)
+                            assertNull(stillLegacy.resultingTransactionId)
+                        }
+                    }
+                    assertEquals(0, commitCalls)
+                    assertEquals(
+                        1L,
+                        queryCount(driver, "SELECT count(*) FROM ledger_transaction WHERE ledger_id = '${ledgerId.value}'"),
+                    )
+                    assertEquals(
+                        1L,
+                        queryCount(
+                            driver,
+                            "SELECT count(*) FROM confirmed_${paymentTable}_receipt WHERE ledger_id = '${ledgerId.value}' AND request_id = 'request-conflict'",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun unauthorizedOneTapUpdateIsRejectedBeforeSqliteCheckConstraint() {
+        withAdapter { _, driver, adapter ->
+            val stamp = Instant.parse("2026-03-07T02:00:00Z")
+            val original =
+                assertIs<QuickEntryTemplateSaveResult.Saved>(
+                    adapter.createTemplate(ledgerId, oneTapDraft(), "tpl-one-tap-auth", stamp),
+                ).template
+            val rejected =
+                assertIs<QuickEntryTemplateSaveResult.Rejected>(
+                    adapter.updateTemplate(
+                        ledgerId,
+                        "tpl-one-tap-auth",
+                        original.toDraft().copy(oneTapAuthorized = false),
+                        expectedRevision = original.revision,
+                        now = stamp,
+                    ),
+                )
+            assertTrue(QuickEntryTemplateIssue.ONE_TAP_NOT_AUTHORIZED in rejected.issues)
+            assertEquals(original, adapter.findTemplate(ledgerId, "tpl-one-tap-auth"))
+            assertEquals(
+                1L,
+                queryCount(
+                    driver,
+                    "SELECT count(*) FROM quick_entry_template WHERE ledger_id = '${ledgerId.value}' AND template_id = 'tpl-one-tap-auth' AND execution_mode = 'ONE_TAP' AND one_tap_authorized = 1 AND revision = 1",
+                ),
+            )
+        }
+    }
+
     private fun forbidExpense(onCall: () -> Unit = {}): ExecuteConfirmedManualExpense =
         ExecuteConfirmedManualExpense(
             commitPort =
@@ -2474,6 +2669,24 @@ class B12QuickEntryTemplateAdapterTest {
             amount = Money.ofMinor(intent.amountMinor, catalogCurrency(catalog, intent.accountId)),
             categoryId = intent.categoryId,
             paymentAccountId = intent.accountId,
+            occurredAt = intent.occurredAt,
+            note = intent.note.orEmpty(),
+            tagIds = emptySet(),
+            merchantId = null,
+            createdAt = intent.createdAt,
+            confirmation = ExplicitManualSave,
+        )
+
+    private fun incomeRequestFor(
+        intent: QuickEntryOneTapIntent,
+        catalog: LedgerCatalog,
+    ): ExplicitlyConfirmedManualIncome =
+        ExplicitlyConfirmedManualIncome(
+            ledgerId = intent.ledgerId,
+            requestId = intent.requestId,
+            amount = Money.ofMinor(intent.amountMinor, catalogCurrency(catalog, intent.accountId)),
+            categoryId = intent.categoryId,
+            receivingAccountId = intent.accountId,
             occurredAt = intent.occurredAt,
             note = intent.note.orEmpty(),
             tagIds = emptySet(),

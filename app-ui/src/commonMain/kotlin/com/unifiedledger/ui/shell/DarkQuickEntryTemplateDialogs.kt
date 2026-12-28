@@ -51,13 +51,14 @@ internal fun DarkQuickEntryTemplateManagerDialog(
     var message by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf<QuickEntryTemplate?>(null) }
     var recoveryPrompt by remember { mutableStateOf<DarkQuickEntryRecoveryPrompt?>(null) }
+    val recoveryHandoff = remember { DarkQuickEntryTemplateManagerHandoff() }
     val recheckBusy = controller.recheckInFlightIntentId != null
 
     fun launchAction(block: suspend () -> Unit) {
         if (mutating) return
+        mutating = true
+        message = null
         scope.launch {
-            mutating = true
-            message = null
             try {
                 block()
             } finally {
@@ -247,9 +248,34 @@ internal fun DarkQuickEntryTemplateManagerDialog(
             },
             onOpenPrefill = { prefill ->
                 recoveryPrompt = null
-                state.onOpenPrefill(prefill)
+                recoveryHandoff.openDraft(
+                    prefill = prefill,
+                    closeManager = onDismiss,
+                    openPrefill = state.onOpenPrefill,
+                )
             },
         )
+    }
+}
+
+/**
+ * One-shot handoff from the template manager recovery dialog to the quick-entry prefill sheet.
+ * Closing the manager before opening the sheet prevents it from covering the recovered draft,
+ * and the delivered latch stops a stale second click from replacing the first draft.
+ */
+internal class DarkQuickEntryTemplateManagerHandoff {
+    private var delivered: Boolean = false
+
+    fun openDraft(
+        prefill: DarkQuickEntryPrefill,
+        closeManager: () -> Unit,
+        openPrefill: (DarkQuickEntryPrefill) -> Unit,
+    ): Boolean {
+        if (delivered) return false
+        delivered = true
+        closeManager()
+        openPrefill(prefill)
+        return true
     }
 }
 
@@ -268,14 +294,15 @@ internal fun DarkQuickEntryOneTapRecoveryDialog(
     val colors = DarkLedgerTheme.colors
     val intent = prompt.intent
     var busy by remember(intent.intentId, intent.updatedAt) { mutableStateOf(false) }
+    var handedOff by remember(intent.intentId, intent.updatedAt) { mutableStateOf(false) }
     var message by remember(intent.intentId, prompt.message) {
         mutableStateOf(prompt.message ?: darkQuickEntryRecoveryGuidance(intent, prompt.issues))
     }
 
     fun launchAction(block: suspend () -> Unit) {
-        if (busy) return
+        if (busy || handedOff) return
+        busy = true
         scope.launch {
-            busy = true
             try {
                 block()
             } finally {
@@ -373,12 +400,18 @@ internal fun DarkQuickEntryOneTapRecoveryDialog(
                             launchAction {
                                 when (val outcome = controller.abandonIntent(intent)) {
                                     is DarkQuickEntryOneTapOutcome.Abandoned -> {
-                                        onOpenPrefill(controller.prefillForIntent(intent).copy(notice = "已转为草稿，未自动记账"))
-                                        onDismiss()
+                                        if (!handedOff) {
+                                            handedOff = true
+                                            onOpenPrefill(controller.prefillForIntent(intent).copy(notice = "已转为草稿，未自动记账"))
+                                            onDismiss()
+                                        }
                                     }
                                     is DarkQuickEntryOneTapOutcome.FailedDefinite -> {
-                                        onOpenPrefill(controller.prefillForIntent(intent).copy(notice = "已转为草稿，未自动记账"))
-                                        onDismiss()
+                                        if (!handedOff) {
+                                            handedOff = true
+                                            onOpenPrefill(controller.prefillForIntent(intent).copy(notice = "已转为草稿，未自动记账"))
+                                            onDismiss()
+                                        }
                                     }
                                     is DarkQuickEntryOneTapOutcome.Committed -> {
                                         onCommitted()

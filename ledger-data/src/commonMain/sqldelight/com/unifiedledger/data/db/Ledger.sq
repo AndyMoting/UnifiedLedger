@@ -15631,9 +15631,10 @@ INSERT INTO quick_entry_one_tap_intent(
   created_at, updated_at
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
--- Terminal states are immutable: only a still-unresolved row may be advanced, and a
--- FAILED_DEFINITE transition is refused while any committed accounting receipt exists for the
--- same request id (the SQL-side split-brain guard).
+-- Terminal states are immutable: only a still-unresolved row may be advanced. A FAILED_DEFINITE
+-- transition is refused while an equivalent committed accounting receipt (full frozen snapshot
+-- match, not just request id) exists for the same ledger/request/entry kind; a receipt whose
+-- manual request snapshot differs is a conflicting receipt, not proof this intent committed.
 updateQuickEntryOneTapIntent:
 UPDATE quick_entry_one_tap_intent
 SET state = ?, resulting_transaction_id = ?, updated_at = ?
@@ -15644,19 +15645,56 @@ WHERE ledger_id = ? AND intent_id = ?
     OR (
       NOT EXISTS (
         SELECT 1 FROM confirmed_expense_receipt AS receipt
-        WHERE receipt.ledger_id = quick_entry_one_tap_intent.ledger_id
+        JOIN manual_expense_request AS request
+          ON request.ledger_id = receipt.ledger_id
+         AND request.request_id = receipt.request_id
+        WHERE quick_entry_one_tap_intent.entry_kind = 'EXPENSE'
+          AND receipt.ledger_id = quick_entry_one_tap_intent.ledger_id
           AND receipt.request_id = quick_entry_one_tap_intent.request_id
+          AND request.amount_minor = quick_entry_one_tap_intent.amount_minor
+          AND request.currency_code = quick_entry_one_tap_intent.currency_code
+          AND request.currency_precision = COALESCE(
+            (SELECT catalog.currency_precision FROM catalog_account AS catalog
+             WHERE catalog.ledger_id = quick_entry_one_tap_intent.ledger_id
+               AND catalog.account_id = quick_entry_one_tap_intent.account_id),
+            request.currency_precision)
+          AND request.category_id = quick_entry_one_tap_intent.category_id
+          AND request.payment_account_id = quick_entry_one_tap_intent.account_id
+          AND request.occurred_at = quick_entry_one_tap_intent.occurred_at
+          AND request.note = COALESCE(quick_entry_one_tap_intent.note, '')
+          AND request.confirmation_marker = 'explicit_manual_save'
+          AND (request.annotation_tag_ids IS NULL OR request.annotation_tag_ids = '')
+          AND request.annotation_merchant_id IS NULL
       )
       AND NOT EXISTS (
         SELECT 1 FROM confirmed_income_receipt AS receipt
-        WHERE receipt.ledger_id = quick_entry_one_tap_intent.ledger_id
+        JOIN manual_income_request AS request
+          ON request.ledger_id = receipt.ledger_id
+         AND request.request_id = receipt.request_id
+        WHERE quick_entry_one_tap_intent.entry_kind = 'INCOME'
+          AND receipt.ledger_id = quick_entry_one_tap_intent.ledger_id
           AND receipt.request_id = quick_entry_one_tap_intent.request_id
+          AND request.amount_minor = quick_entry_one_tap_intent.amount_minor
+          AND request.currency_code = quick_entry_one_tap_intent.currency_code
+          AND request.currency_precision = COALESCE(
+            (SELECT catalog.currency_precision FROM catalog_account AS catalog
+             WHERE catalog.ledger_id = quick_entry_one_tap_intent.ledger_id
+               AND catalog.account_id = quick_entry_one_tap_intent.account_id),
+            request.currency_precision)
+          AND request.category_id = quick_entry_one_tap_intent.category_id
+          AND request.receiving_account_id = quick_entry_one_tap_intent.account_id
+          AND request.occurred_at = quick_entry_one_tap_intent.occurred_at
+          AND request.note = COALESCE(quick_entry_one_tap_intent.note, '')
+          AND request.confirmation_marker = 'explicit_manual_save'
+          AND (request.annotation_tag_ids IS NULL OR request.annotation_tag_ids = '')
+          AND request.annotation_merchant_id IS NULL
       )
     )
   );
 
--- Guarded write: verifies the full persisted frozen identity, the expected current state and
--- (for FAILED_DEFINITE) the absence of a committed accounting receipt before advancing.
+-- Guarded write: verifies the full persisted frozen identity, the expected current state and,
+-- for FAILED_DEFINITE, the absence of a snapshot-equivalent committed accounting receipt.
+-- A COMMITTED write may never settle over a receipt whose manual request snapshot differs.
 updateQuickEntryOneTapIntentGuarded:
 UPDATE quick_entry_one_tap_intent
 SET state = :next_state,
@@ -15681,13 +15719,116 @@ WHERE ledger_id = :ledger_id
     OR (
       NOT EXISTS (
         SELECT 1 FROM confirmed_expense_receipt AS receipt
-        WHERE receipt.ledger_id = quick_entry_one_tap_intent.ledger_id
+        JOIN manual_expense_request AS request
+          ON request.ledger_id = receipt.ledger_id
+         AND request.request_id = receipt.request_id
+        WHERE quick_entry_one_tap_intent.entry_kind = 'EXPENSE'
+          AND receipt.ledger_id = quick_entry_one_tap_intent.ledger_id
           AND receipt.request_id = quick_entry_one_tap_intent.request_id
+          AND request.amount_minor = quick_entry_one_tap_intent.amount_minor
+          AND request.currency_code = quick_entry_one_tap_intent.currency_code
+          AND request.currency_precision = COALESCE(
+            (SELECT catalog.currency_precision FROM catalog_account AS catalog
+             WHERE catalog.ledger_id = quick_entry_one_tap_intent.ledger_id
+               AND catalog.account_id = quick_entry_one_tap_intent.account_id),
+            request.currency_precision)
+          AND request.category_id = quick_entry_one_tap_intent.category_id
+          AND request.payment_account_id = quick_entry_one_tap_intent.account_id
+          AND request.occurred_at = quick_entry_one_tap_intent.occurred_at
+          AND request.note = COALESCE(quick_entry_one_tap_intent.note, '')
+          AND request.confirmation_marker = 'explicit_manual_save'
+          AND (request.annotation_tag_ids IS NULL OR request.annotation_tag_ids = '')
+          AND request.annotation_merchant_id IS NULL
       )
       AND NOT EXISTS (
         SELECT 1 FROM confirmed_income_receipt AS receipt
-        WHERE receipt.ledger_id = quick_entry_one_tap_intent.ledger_id
+        JOIN manual_income_request AS request
+          ON request.ledger_id = receipt.ledger_id
+         AND request.request_id = receipt.request_id
+        WHERE quick_entry_one_tap_intent.entry_kind = 'INCOME'
+          AND receipt.ledger_id = quick_entry_one_tap_intent.ledger_id
           AND receipt.request_id = quick_entry_one_tap_intent.request_id
+          AND request.amount_minor = quick_entry_one_tap_intent.amount_minor
+          AND request.currency_code = quick_entry_one_tap_intent.currency_code
+          AND request.currency_precision = COALESCE(
+            (SELECT catalog.currency_precision FROM catalog_account AS catalog
+             WHERE catalog.ledger_id = quick_entry_one_tap_intent.ledger_id
+               AND catalog.account_id = quick_entry_one_tap_intent.account_id),
+            request.currency_precision)
+          AND request.category_id = quick_entry_one_tap_intent.category_id
+          AND request.receiving_account_id = quick_entry_one_tap_intent.account_id
+          AND request.occurred_at = quick_entry_one_tap_intent.occurred_at
+          AND request.note = COALESCE(quick_entry_one_tap_intent.note, '')
+          AND request.confirmation_marker = 'explicit_manual_save'
+          AND (request.annotation_tag_ids IS NULL OR request.annotation_tag_ids = '')
+          AND request.annotation_merchant_id IS NULL
+      )
+    )
+  )
+  AND (
+    :next_state <> 'COMMITTED'
+    OR (
+      (
+        NOT EXISTS (
+          SELECT 1 FROM confirmed_expense_receipt AS receipt
+          WHERE quick_entry_one_tap_intent.entry_kind = 'EXPENSE'
+            AND receipt.ledger_id = quick_entry_one_tap_intent.ledger_id
+            AND receipt.request_id = quick_entry_one_tap_intent.request_id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM confirmed_income_receipt AS receipt
+          WHERE quick_entry_one_tap_intent.entry_kind = 'INCOME'
+            AND receipt.ledger_id = quick_entry_one_tap_intent.ledger_id
+            AND receipt.request_id = quick_entry_one_tap_intent.request_id
+        )
+      )
+      OR EXISTS (
+        SELECT 1 FROM confirmed_expense_receipt AS receipt
+        JOIN manual_expense_request AS request
+          ON request.ledger_id = receipt.ledger_id
+         AND request.request_id = receipt.request_id
+        WHERE quick_entry_one_tap_intent.entry_kind = 'EXPENSE'
+          AND receipt.ledger_id = quick_entry_one_tap_intent.ledger_id
+          AND receipt.request_id = quick_entry_one_tap_intent.request_id
+          AND receipt.transaction_id = :resulting_transaction_id
+          AND request.amount_minor = quick_entry_one_tap_intent.amount_minor
+          AND request.currency_code = quick_entry_one_tap_intent.currency_code
+          AND request.currency_precision = COALESCE(
+            (SELECT catalog.currency_precision FROM catalog_account AS catalog
+             WHERE catalog.ledger_id = quick_entry_one_tap_intent.ledger_id
+               AND catalog.account_id = quick_entry_one_tap_intent.account_id),
+            request.currency_precision)
+          AND request.category_id = quick_entry_one_tap_intent.category_id
+          AND request.payment_account_id = quick_entry_one_tap_intent.account_id
+          AND request.occurred_at = quick_entry_one_tap_intent.occurred_at
+          AND request.note = COALESCE(quick_entry_one_tap_intent.note, '')
+          AND request.confirmation_marker = 'explicit_manual_save'
+          AND (request.annotation_tag_ids IS NULL OR request.annotation_tag_ids = '')
+          AND request.annotation_merchant_id IS NULL
+      )
+      OR EXISTS (
+        SELECT 1 FROM confirmed_income_receipt AS receipt
+        JOIN manual_income_request AS request
+          ON request.ledger_id = receipt.ledger_id
+         AND request.request_id = receipt.request_id
+        WHERE quick_entry_one_tap_intent.entry_kind = 'INCOME'
+          AND receipt.ledger_id = quick_entry_one_tap_intent.ledger_id
+          AND receipt.request_id = quick_entry_one_tap_intent.request_id
+          AND receipt.transaction_id = :resulting_transaction_id
+          AND request.amount_minor = quick_entry_one_tap_intent.amount_minor
+          AND request.currency_code = quick_entry_one_tap_intent.currency_code
+          AND request.currency_precision = COALESCE(
+            (SELECT catalog.currency_precision FROM catalog_account AS catalog
+             WHERE catalog.ledger_id = quick_entry_one_tap_intent.ledger_id
+               AND catalog.account_id = quick_entry_one_tap_intent.account_id),
+            request.currency_precision)
+          AND request.category_id = quick_entry_one_tap_intent.category_id
+          AND request.receiving_account_id = quick_entry_one_tap_intent.account_id
+          AND request.occurred_at = quick_entry_one_tap_intent.occurred_at
+          AND request.note = COALESCE(quick_entry_one_tap_intent.note, '')
+          AND request.confirmation_marker = 'explicit_manual_save'
+          AND (request.annotation_tag_ids IS NULL OR request.annotation_tag_ids = '')
+          AND request.annotation_merchant_id IS NULL
       )
     )
   );
@@ -15715,7 +15856,8 @@ WHERE ledger_id = :ledger_id
   AND state IN ('PENDING_DISPATCH', 'UNKNOWN_COMMIT');
 
 -- Receipt-aware repair: a real committed receipt always wins over a legacy FAILED_DEFINITE
--- row carrying the same frozen identity.
+-- row carrying the same frozen identity, but only when the receipt's manual request row equals
+-- every frozen snapshot field of the intent.
 repairQuickEntryOneTapIntentCommitted:
 UPDATE quick_entry_one_tap_intent
 SET state = 'COMMITTED',
@@ -15739,24 +15881,118 @@ WHERE ledger_id = :ledger_id
       quick_entry_one_tap_intent.entry_kind = 'EXPENSE'
       AND EXISTS (
         SELECT 1 FROM confirmed_expense_receipt AS receipt
+        JOIN manual_expense_request AS request
+          ON request.ledger_id = receipt.ledger_id
+         AND request.request_id = receipt.request_id
         WHERE receipt.ledger_id = quick_entry_one_tap_intent.ledger_id
           AND receipt.request_id = quick_entry_one_tap_intent.request_id
           AND receipt.transaction_id = :resulting_transaction_id
+          AND request.amount_minor = quick_entry_one_tap_intent.amount_minor
+          AND request.currency_code = quick_entry_one_tap_intent.currency_code
+          AND request.currency_precision = COALESCE(
+            (SELECT catalog.currency_precision FROM catalog_account AS catalog
+             WHERE catalog.ledger_id = quick_entry_one_tap_intent.ledger_id
+               AND catalog.account_id = quick_entry_one_tap_intent.account_id),
+            request.currency_precision)
+          AND request.category_id = quick_entry_one_tap_intent.category_id
+          AND request.payment_account_id = quick_entry_one_tap_intent.account_id
+          AND request.occurred_at = quick_entry_one_tap_intent.occurred_at
+          AND request.note = COALESCE(quick_entry_one_tap_intent.note, '')
+          AND request.confirmation_marker = 'explicit_manual_save'
+          AND (request.annotation_tag_ids IS NULL OR request.annotation_tag_ids = '')
+          AND request.annotation_merchant_id IS NULL
       )
     )
     OR (
       quick_entry_one_tap_intent.entry_kind = 'INCOME'
       AND EXISTS (
         SELECT 1 FROM confirmed_income_receipt AS receipt
+        JOIN manual_income_request AS request
+          ON request.ledger_id = receipt.ledger_id
+         AND request.request_id = receipt.request_id
         WHERE receipt.ledger_id = quick_entry_one_tap_intent.ledger_id
           AND receipt.request_id = quick_entry_one_tap_intent.request_id
           AND receipt.transaction_id = :resulting_transaction_id
+          AND request.amount_minor = quick_entry_one_tap_intent.amount_minor
+          AND request.currency_code = quick_entry_one_tap_intent.currency_code
+          AND request.currency_precision = COALESCE(
+            (SELECT catalog.currency_precision FROM catalog_account AS catalog
+             WHERE catalog.ledger_id = quick_entry_one_tap_intent.ledger_id
+               AND catalog.account_id = quick_entry_one_tap_intent.account_id),
+            request.currency_precision)
+          AND request.category_id = quick_entry_one_tap_intent.category_id
+          AND request.receiving_account_id = quick_entry_one_tap_intent.account_id
+          AND request.occurred_at = quick_entry_one_tap_intent.occurred_at
+          AND request.note = COALESCE(quick_entry_one_tap_intent.note, '')
+          AND request.confirmation_marker = 'explicit_manual_save'
+          AND (request.annotation_tag_ids IS NULL OR request.annotation_tag_ids = '')
+          AND request.annotation_merchant_id IS NULL
       )
     )
   );
 
--- Raw receipt existence probe keyed by the frozen request id and entry kind.
-selectQuickEntryOneTapReceiptByRequest:
+-- Snapshot-aware receipt probe: a receipt is associated with the persisted intent only when its
+-- manual request row matches every frozen snapshot field (amount, currency, account, category,
+-- occurred_at, note, empty annotation set). Any other receipt for the same request id is a
+-- conflicting receipt and must never settle the intent as COMMITTED.
+selectQuickEntryOneTapMatchingReceiptByRequest:
+SELECT receipt.transaction_id
+FROM confirmed_expense_receipt AS receipt
+JOIN manual_expense_request AS request
+  ON request.ledger_id = receipt.ledger_id
+ AND request.request_id = receipt.request_id
+JOIN quick_entry_one_tap_intent AS intent
+  ON intent.ledger_id = receipt.ledger_id
+ AND intent.request_id = receipt.request_id
+WHERE :entry_kind = 'EXPENSE'
+  AND receipt.ledger_id = :ledger_id
+  AND receipt.request_id = :request_id
+  AND intent.entry_kind = 'EXPENSE'
+  AND request.amount_minor = intent.amount_minor
+  AND request.currency_code = intent.currency_code
+  AND request.currency_precision = COALESCE(
+    (SELECT catalog.currency_precision FROM catalog_account AS catalog
+     WHERE catalog.ledger_id = intent.ledger_id
+       AND catalog.account_id = intent.account_id),
+    request.currency_precision)
+  AND request.category_id = intent.category_id
+  AND request.payment_account_id = intent.account_id
+  AND request.occurred_at = intent.occurred_at
+  AND request.note = COALESCE(intent.note, '')
+  AND request.confirmation_marker = 'explicit_manual_save'
+  AND (request.annotation_tag_ids IS NULL OR request.annotation_tag_ids = '')
+  AND request.annotation_merchant_id IS NULL
+UNION ALL
+SELECT receipt.transaction_id
+FROM confirmed_income_receipt AS receipt
+JOIN manual_income_request AS request
+  ON request.ledger_id = receipt.ledger_id
+ AND request.request_id = receipt.request_id
+JOIN quick_entry_one_tap_intent AS intent
+  ON intent.ledger_id = receipt.ledger_id
+ AND intent.request_id = receipt.request_id
+WHERE :entry_kind = 'INCOME'
+  AND receipt.ledger_id = :ledger_id
+  AND receipt.request_id = :request_id
+  AND intent.entry_kind = 'INCOME'
+  AND request.amount_minor = intent.amount_minor
+  AND request.currency_code = intent.currency_code
+  AND request.currency_precision = COALESCE(
+    (SELECT catalog.currency_precision FROM catalog_account AS catalog
+     WHERE catalog.ledger_id = intent.ledger_id
+       AND catalog.account_id = intent.account_id),
+    request.currency_precision)
+  AND request.category_id = intent.category_id
+  AND request.receiving_account_id = intent.account_id
+  AND request.occurred_at = intent.occurred_at
+  AND request.note = COALESCE(intent.note, '')
+  AND request.confirmation_marker = 'explicit_manual_save'
+  AND (request.annotation_tag_ids IS NULL OR request.annotation_tag_ids = '')
+  AND request.annotation_merchant_id IS NULL;
+
+-- Raw receipt existence probe keyed by ledger, request id and entry kind; used only to classify
+-- a receipt that failed the snapshot-equivalence probe as a conflict.
+selectQuickEntryOneTapAnyReceiptByRequest:
 SELECT transaction_id
 FROM confirmed_expense_receipt
 WHERE ledger_id = :ledger_id AND request_id = :request_id AND :entry_kind = 'EXPENSE'

@@ -160,6 +160,11 @@ fun validateQuickEntryTemplateUpdateDraft(
     val amount = normalized.amountMinor
     if (amount != null && amount <= 0L) issues += QuickEntryTemplateIssue.AMOUNT_INVALID
     if (validateEntryNote(normalized.note.orEmpty()) != null) issues += QuickEntryTemplateIssue.NOTE_TOO_LONG
+    // The persisted schema CHECK requires ONE_TAP to carry one-tap authorization. Clearing the
+    // authorization is only a valid restrictive transition when the mode also leaves ONE_TAP.
+    if (normalized.executionMode == QuickEntryExecutionMode.ONE_TAP && !normalized.oneTapAuthorized) {
+        issues += QuickEntryTemplateIssue.ONE_TAP_NOT_AUTHORIZED
+    }
     return if (issues.isEmpty()) {
         QuickEntryTemplateValidation.Valid
     } else {

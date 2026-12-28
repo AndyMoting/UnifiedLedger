@@ -77,6 +77,7 @@ import com.unifiedledger.ui.theme.DarkLedgerColors
 import com.unifiedledger.ui.theme.DarkLedgerTheme
 import com.unifiedledger.ui.theme.ledgerAmountColor
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -110,6 +111,8 @@ fun DarkLedgerTabScreen(
     entryGateway: DarkEntryGateway? = null,
     onOpenQuickEntryPrefill: ((DarkQuickEntryPrefill) -> Unit)? = null,
     onQuickEntryTemplateCommitted: () -> Unit = {},
+    quickEntryActionScope: CoroutineScope? = null,
+    quickEntryTemplateController: DarkQuickEntryTemplatesController? = null,
 ) {
     val colors = DarkLedgerTheme.colors
     val preset = LocalUiStylePreset.current
@@ -127,7 +130,11 @@ fun DarkLedgerTabScreen(
     var todayLocateSequence by remember(ledgerGenerationKey) { mutableStateOf(0L) }
     var liveReportingToday by remember(ledgerGenerationKey) { mutableStateOf<LocalDate?>(null) }
     val scope = rememberCoroutineScope()
-    val templateController = remember(entryGateway, ledgerGenerationKey) { DarkQuickEntryTemplatesController(entryGateway) }
+    val templateActionScope = quickEntryActionScope ?: scope
+    val templateController =
+        remember(entryGateway, ledgerGenerationKey, quickEntryTemplateController) {
+            quickEntryTemplateController ?: DarkQuickEntryTemplatesController(entryGateway)
+        }
     var templateOptions by remember(entryGateway, ledgerGenerationKey) { mutableStateOf<DarkEntryOptions?>(null) }
     LaunchedEffect(entryGateway, dataVersion, ledgerGenerationKey, quickEntryActive) {
         val gw = entryGateway
@@ -147,7 +154,7 @@ fun DarkLedgerTabScreen(
                 options = templateOptions ?: darkQuickEntryRecoveryOptions(),
                 onOpenPrefill = { prefill -> onOpenQuickEntryPrefill?.invoke(prefill) },
                 onCommitted = onQuickEntryTemplateCommitted,
-                actionScope = scope,
+                actionScope = templateActionScope,
             )
         } else {
             null

@@ -11,7 +11,9 @@ import com.unifiedledger.application.QuickEntryTemplateValidation
 import com.unifiedledger.application.RequestId
 import com.unifiedledger.application.quickEntryOneTapAdmissionIssues
 import com.unifiedledger.application.quickEntryOneTapExecutionIssues
+import com.unifiedledger.application.toDraft
 import com.unifiedledger.application.validateQuickEntryTemplateDraft
+import com.unifiedledger.application.validateQuickEntryTemplateUpdateDraft
 import com.unifiedledger.domain.Account
 import com.unifiedledger.domain.AccountId
 import com.unifiedledger.domain.AccountKind
@@ -36,6 +38,7 @@ import com.unifiedledger.ui.shell.DarkQuickEntryOneTapIntentsResult
 import com.unifiedledger.ui.shell.DarkQuickEntryOneTapOutcome
 import com.unifiedledger.ui.shell.DarkQuickEntryOneTapRecheckOutcome
 import com.unifiedledger.ui.shell.DarkQuickEntryPrefill
+import com.unifiedledger.ui.shell.DarkQuickEntryTemplateManagerHandoff
 import com.unifiedledger.ui.shell.DarkQuickEntryTemplateMutationOutcome
 import com.unifiedledger.ui.shell.DarkQuickEntryTemplateSaveOutcome
 import com.unifiedledger.ui.shell.DarkQuickEntryTemplatesController
@@ -204,6 +207,106 @@ class B12QuickEntryTemplateUiTest {
         assertEquals("a1", categorySelection.sourceAccountId)
         assertNull(categorySelection.categoryId)
     }
+
+    @Test
+    fun unauthorizedOneTapRetainingModeIsRejectedByRestrictiveUpdateValidation() {
+        val catalog = catalog()
+        val existing = oneTapTemplate()
+        val invalidDraft = existing.toDraft().copy(oneTapAuthorized = false)
+        assertEquals(QuickEntryExecutionMode.ONE_TAP, invalidDraft.executionMode)
+        assertFalse(invalidDraft.oneTapAuthorized)
+        val validation =
+            assertIs<QuickEntryTemplateValidation.Invalid>(
+                validateQuickEntryTemplateUpdateDraft(ledgerId, existing, invalidDraft, catalog),
+            )
+        assertTrue(QuickEntryTemplateIssue.ONE_TAP_NOT_AUTHORIZED in validation.issues)
+
+        val revokedDraft =
+            existing.toDraft().copy(
+                executionMode = QuickEntryExecutionMode.PREFILL,
+                oneTapAuthorized = false,
+            )
+        assertIs<QuickEntryTemplateValidation.Valid>(
+            validateQuickEntryTemplateUpdateDraft(ledgerId, existing, revokedDraft, catalog),
+        )
+    }
+
+    @Test
+    fun managerRecoveryDraftHandoffClosesManagerOnceBeforeOpeningTheSheet() {
+        val prefill =
+            DarkQuickEntryPrefill(
+                kind = DarkEntryKind.EXPENSE,
+                sourceAccountId = accountCash,
+                categoryId = expenseCategory,
+                amountMinor = 3_580L,
+                currencyCode = "CNY",
+                note = "豆浆",
+                notice = "已转为草稿，未自动记账",
+            )
+        val events = mutableListOf<String>()
+        val handoff = DarkQuickEntryTemplateManagerHandoff()
+        assertTrue(
+            handoff.openDraft(
+                prefill = prefill,
+                closeManager = { events += "close-manager" },
+                openPrefill = { opened -> events += "open-sheet:${opened.notice}" },
+            ),
+        )
+        assertEquals(
+            listOf("close-manager", "open-sheet:已转为草稿，未自动记账"),
+            events,
+            "the manager dialog must close before the recovered draft opens in the sheet",
+        )
+        assertFalse(
+            handoff.openDraft(
+                prefill = prefill,
+                closeManager = { events += "second-close" },
+                openPrefill = { events += "second-open" },
+            ),
+        )
+        assertEquals(listOf("close-manager", "open-sheet:已转为草稿，未自动记账"), events)
+    }
+
+    @Test
+    fun convertingUnresolvedIntentToDraftClosesManagerAndBlocksSecondTrigger() =
+        runBlocking {
+            val gateway = FakeQuickEntryGateway(options)
+            val pending = intent(QuickEntryOneTapIntentState.UNKNOWN_COMMIT)
+            gateway.unresolvedResult = DarkQuickEntryOneTapIntentsResult.Loaded(listOf(pending))
+            gateway.abandonOutcome =
+                DarkQuickEntryOneTapOutcome.Abandoned(
+                    pending.copy(state = QuickEntryOneTapIntentState.FAILED_DEFINITE),
+                    "已放弃这笔记录",
+                )
+            val controller = DarkQuickEntryTemplatesController(gateway)
+            controller.refresh()
+            val handoff = DarkQuickEntryTemplateManagerHandoff()
+            var managerOpen = true
+            var openedPrefill: DarkQuickEntryPrefill? = null
+            val outcome = controller.abandonIntent(pending)
+            assertIs<DarkQuickEntryOneTapOutcome.Abandoned>(outcome)
+            assertEquals(1, gateway.abandonCalls)
+            val draft = controller.prefillForIntent(pending).copy(notice = "已转为草稿，未自动记账")
+            assertTrue(
+                handoff.openDraft(
+                    prefill = draft,
+                    closeManager = { managerOpen = false },
+                    openPrefill = { openedPrefill = it },
+                ),
+            )
+            assertFalse(managerOpen)
+            assertEquals(draft, openedPrefill)
+            assertFalse(
+                handoff.openDraft(
+                    prefill = draft.copy(note = "另一个"),
+                    closeManager = { managerOpen = true },
+                    openPrefill = { openedPrefill = it },
+                ),
+            )
+            assertFalse(managerOpen)
+            assertEquals(draft, openedPrefill)
+            assertEquals(1, gateway.abandonCalls)
+        }
 
     @Test
     fun focusedPrefilledMathFieldStaysMasked() {

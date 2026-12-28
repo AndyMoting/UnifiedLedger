@@ -4,6 +4,7 @@ import com.unifiedledger.application.QuickEntryExecutionMode
 import com.unifiedledger.application.QuickEntryKind
 import com.unifiedledger.application.QuickEntryOneTapIntent
 import com.unifiedledger.application.QuickEntryOneTapIntentState
+import com.unifiedledger.application.QuickEntryOneTapReceiptLookup
 import com.unifiedledger.application.QuickEntryOneTapReserveResult
 import com.unifiedledger.application.QuickEntryTemplate
 import com.unifiedledger.application.QuickEntryTemplateDraft
@@ -179,13 +180,43 @@ class SqlDelightQuickEntryTemplateAdapter(
             .selectQuickEntryOneTapIntentByRequest(ledgerId.value, requestId.value, ::mapQuickEntryOneTapIntent)
             .executeAsOneOrNull()
 
+    override fun findOneTapIntentReceiptLookup(
+        ledgerId: LedgerId,
+        requestId: RequestId,
+        entryKind: QuickEntryKind,
+    ): QuickEntryOneTapReceiptLookup =
+        database.transactionWithResult {
+            val matching =
+                database.ledgerQueries
+                    .selectQuickEntryOneTapMatchingReceiptByRequest(
+                        ledger_id = ledgerId.value,
+                        request_id = requestId.value,
+                        entry_kind = entryKind.name,
+                    ).executeAsOneOrNull()
+            if (matching != null) {
+                return@transactionWithResult QuickEntryOneTapReceiptLookup.Matching(TransactionId(matching))
+            }
+            val any =
+                database.ledgerQueries
+                    .selectQuickEntryOneTapAnyReceiptByRequest(
+                        ledger_id = ledgerId.value,
+                        request_id = requestId.value,
+                        entry_kind = entryKind.name,
+                    ).executeAsOneOrNull()
+            if (any != null) {
+                QuickEntryOneTapReceiptLookup.Conflict
+            } else {
+                QuickEntryOneTapReceiptLookup.Absent
+            }
+        }
+
     override fun findOneTapIntentReceiptTransactionId(
         ledgerId: LedgerId,
         requestId: RequestId,
         entryKind: QuickEntryKind,
     ): TransactionId? =
         database.ledgerQueries
-            .selectQuickEntryOneTapReceiptByRequest(
+            .selectQuickEntryOneTapMatchingReceiptByRequest(
                 ledger_id = ledgerId.value,
                 request_id = requestId.value,
                 entry_kind = entryKind.name,
